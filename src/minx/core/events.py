@@ -79,11 +79,14 @@ class _StallWatchdog:
 
     The threshold lives in Settings (user-approved); 0 disables. Resets on
     every event, so each distinct stall notifies once, walking a shuffled
-    pool of lines so consecutive stalls never sound alike.
+    pool of lines so consecutive stalls never sound alike. A stall inside an
+    open text or reasoning line passes silently: a status line there would
+    tear the streamed paragraph and desync the renderer's column tracking.
     """
 
-    def __init__(self, threshold: float) -> None:
+    def __init__(self, threshold: float, ctx: StreamContext) -> None:
         self.threshold = threshold
+        self._ctx = ctx
         self._lines = random.sample(_STALL_LINES, len(_STALL_LINES))
         self._notices = 0
         self._last = time.monotonic()
@@ -109,9 +112,10 @@ class _StallWatchdog:
         while True:
             silent = time.monotonic() - self._last
             if silent >= self.threshold and not self._notified:
-                ui.status(self._lines[self._notices % len(self._lines)])
-                self._notices += 1
-                self._notified = True
+                if not (self._ctx.text_open or self._ctx.dim_open):
+                    ui.status(self._lines[self._notices % len(self._lines)])
+                    self._notices += 1
+                self._notified = True  # a mid-line stall is consumed, not deferred
             wait = self.threshold if self._notified else self.threshold - silent
             if self._stop.wait(wait):
                 return
@@ -119,7 +123,7 @@ class _StallWatchdog:
 
 def render_stream(stream, ctx: StreamContext):
     """Consumes the event iterator; returns the final Response or None on error."""
-    watchdog = _StallWatchdog(ctx.settings.stall_notice_seconds).start()
+    watchdog = _StallWatchdog(ctx.settings.stall_notice_seconds, ctx).start()
     md = markdown.MarkdownStream(ui.color_enabled(), width=ui.wrap_width())
     try:
         final = _consume(stream, ctx, md, watchdog)

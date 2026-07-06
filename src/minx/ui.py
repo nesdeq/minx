@@ -62,6 +62,15 @@ def _wrapped_lines(text: str, width: int | None, initial: str, subsequent: str) 
     ) or [initial]
 
 
+def _hard_wrapped(token: str, width: int | None, indent: str) -> list[str]:
+    """Chunk an unbreakable token (a URL) to the width under a hanging indent;
+    left to the terminal, its continuation lines would drop to column 0."""
+    if width is None or width <= len(indent) + 1:
+        return [indent + token]
+    room = width - len(indent)
+    return [indent + token[i:i + room] for i in range(0, len(token), room)] or [indent]
+
+
 def paint(text: str, *codes: str) -> str:
     if not _color or not codes:
         return text
@@ -221,7 +230,8 @@ def print_citations(citations: list[dict]) -> None:
             indent = " " * len(label)
             for line in _wrapped_lines(title, width, label, indent):
                 _line(paint(line, DIM))
-            _line(paint(indent, DIM) + paint(url, DIM, CYAN))  # url on its own line
+            for chunk in _hard_wrapped(url, width, indent):  # url on its own line(s)
+                _line(paint(chunk, DIM, CYAN))
     if cited_files:
         _line(paint("  files cited: " + ", ".join(cited_files.values()), DIM))
 
