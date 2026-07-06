@@ -7,6 +7,7 @@ types are ignored for forward compatibility.
 
 from __future__ import annotations
 
+import random
 import threading
 import time
 from dataclasses import dataclass, field
@@ -56,15 +57,35 @@ _ITEM_ADDED_LABELS = {
 }
 
 
+# Stall notices, one per silence; a shuffled walk keeps repeats apart.
+_STALL_LINES = (
+    "the model is thinking. allegedly.",
+    "somewhere, a GPU sweats...",
+    "tokens en route. on foot, apparently.",
+    "still nothing. the silence is load-bearing.",
+    "it's not ignoring you. it's 'reasoning'.",
+    "any second now. probably.",
+    "still chewing. big bite, apparently.",
+    "your request is very important to the model.",
+    "counting to infinity, back shortly.",
+    "the model read your message and went quiet.",
+    "rummaging through its weights...",
+    "hold on, it's having a moment.",
+)
+
+
 class _StallWatchdog:
-    """One dim notice when the stream goes silent past the threshold.
+    """One dim snark line when the stream goes silent past the threshold.
 
     The threshold lives in Settings (user-approved); 0 disables. Resets on
-    every event, so each distinct stall notifies once.
+    every event, so each distinct stall notifies once, walking a shuffled
+    pool of lines so consecutive stalls never sound alike.
     """
 
     def __init__(self, threshold: float) -> None:
         self.threshold = threshold
+        self._lines = random.sample(_STALL_LINES, len(_STALL_LINES))
+        self._notices = 0
         self._last = time.monotonic()
         self._notified = False
         self._stop = threading.Event()
@@ -88,7 +109,8 @@ class _StallWatchdog:
         while True:
             silent = time.monotonic() - self._last
             if silent >= self.threshold and not self._notified:
-                ui.status("still waiting on the model...")
+                ui.status(self._lines[self._notices % len(self._lines)])
+                self._notices += 1
                 self._notified = True
             wait = self.threshold if self._notified else self.threshold - silent
             if self._stop.wait(wait):
