@@ -51,7 +51,7 @@ docs/         API research and design notes
 | File search (vector stores) | off | `/files add <path>`, `/files store <id>` |
 | Remote MCP + approval flow | off | `--mcp 'label=url[;auth=T][;approve=never]'`, `/mcp` |
 | Reasoning effort / verbosity / summaries | effort `medium`, verbosity `low`, summaries hidden | `--effort`, `--verbosity`, `--summary` |
-| Cost + token accounting | on | `/usage`, `/tokens`, `/compact` |
+| Cost + token accounting | per-turn line off; session totals on | `--stats`, `/stats`, `/usage`, `/tokens`, `/compact` |
 | Memory: core digest (in instructions) + archive tools | mem0 backend (file fallback) | `--memory {off,file,mem0}`, `/memory`, `/remember` |
 | Memory auto-extraction (mem0, post-turn, background) | on with mem0 | `--no-auto-memory` |
 | JSONL wire log | off | `--log-json`, `/json on` |
@@ -61,7 +61,7 @@ docs/         API research and design notes
 
 `/help /exit /quit /new /model /effort /verbosity /summary /reasoning /state /system
 /tools /tool /image /mcp /files /attach /memory /remember /set /jobs /tokens
-/compact /usage /id /json /save`
+/compact /stats /usage /id /json /save`
 
 ## Constraints
 

@@ -79,6 +79,7 @@ HELP = """\
 /jobs [id]                  background shell jobs; bare lists them, id shows the log
 /tokens                     count input tokens for the current prompt prefix
 /compact                    compact history (stateless mode only)
+/stats [on|off]             show or hide the per-turn token/cost line
 /usage                      session totals
 /id                         state, response ids, cache key
 /json [on|off]              JSONL request/response logging
@@ -474,6 +475,14 @@ def _compact(repl, arg: str):
     )
 
 
+def _stats(repl, arg: str):
+    if arg in ("on", "off"):
+        repl.settings.stats = arg == "on"
+        ui.status(f"per-turn stats {'shown' if arg == 'on' else 'hidden'}")
+    else:
+        ui.info(f"per-turn stats: {'on' if repl.settings.stats else 'off'}")
+
+
 def _usage(repl, arg: str):
     ui.info(repl.usage.summary())
 
@@ -524,6 +533,7 @@ _COMMANDS = {
     "jobs": _jobs,
     "tokens": _tokens,
     "compact": _compact,
+    "stats": _stats,
     "usage": _usage,
     "id": _id,
     "json": _json,

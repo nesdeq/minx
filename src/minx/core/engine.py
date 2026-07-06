@@ -182,8 +182,9 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
 
             web_calls = sum(1 for i in final.output if i.type == "web_search_call")
             repl.usage.add(final.usage, settings.model, web_calls, len(ctx.saved_images))
-            session_cost = repl.usage.cost if repl.usage.cost_complete else None
-            ui.print_usage(final.usage, settings.model, web_calls, session_cost)
+            if settings.stats:
+                session_cost = repl.usage.cost if repl.usage.cost_complete else None
+                ui.print_usage(final.usage, settings.model, web_calls, session_cost)
 
             if final.output_text:
                 repl.transcript.append(("minx", final.output_text))

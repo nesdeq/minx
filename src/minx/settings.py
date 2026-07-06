@@ -163,6 +163,7 @@ class Settings:
     ci_memory_limit: str | None = None  # code_interpreter container memory
     out_dir: Path = field(default_factory=lambda: Path("minx-out"))
     show_reasoning: bool = False  # user default 2026-07-06; gates both display and the summary request
+    stats: bool = False  # per-turn token/cost line; session totals stay at /usage and exit
     log_json: bool = False
     yes: bool = False  # auto-approve confirmation gates
     stall_notice_seconds: float = 5.0  # user-approved 2026-07-06; 0 disables the notice

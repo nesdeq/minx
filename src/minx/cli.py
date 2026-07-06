@@ -106,6 +106,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                    help="disable model-created tools (create_tool)")
     p.add_argument("--reasoning", action=argparse.BooleanOptionalAction, default=None,
                    help="show reasoning summaries (default off)")
+    p.add_argument("--stats", action="store_true",
+                   help="print the per-turn token/cost line (default off; /stats toggles)")
     p.add_argument("--log-json", action="store_true", help="log requests/responses as JSONL")
     p.add_argument("-y", "--yes", action="store_true", help="auto-approve local side effects")
     p.add_argument("--no-color", action="store_true", help="disable ANSI colors")
@@ -211,6 +213,8 @@ def build_settings(args: argparse.Namespace) -> Settings:
         s.usertools = False
     if args.reasoning is not None:
         s.show_reasoning = args.reasoning
+    if args.stats:
+        s.stats = True
     if args.log_json:
         s.log_json = True
     if args.yes:
