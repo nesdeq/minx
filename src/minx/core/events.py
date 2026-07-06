@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass, field
 
 from minx.core import content
+from minx.core import markdown
 from minx import ui
 from minx.settings import Settings
 
@@ -98,14 +99,15 @@ def render_stream(stream, ctx: StreamContext):
     """Consumes the event iterator; returns the final Response or None on error."""
     final = None
     watchdog = _StallWatchdog(ctx.settings.stall_notice_seconds).start()
+    md = markdown.MarkdownStream(ui.color_enabled())
     try:
-        final = _consume(stream, ctx, watchdog)
+        final = _consume(stream, ctx, md, watchdog)
     finally:
         watchdog.stop()
     return final
 
 
-def _consume(stream, ctx: StreamContext, watchdog: "_StallWatchdog | None" = None):
+def _consume(stream, ctx: StreamContext, md, watchdog: "_StallWatchdog | None" = None):
     final = None
     for event in stream:
         if watchdog is not None:
@@ -117,9 +119,10 @@ def _consume(stream, ctx: StreamContext, watchdog: "_StallWatchdog | None" = Non
                 ui.write_reply_prefix()
                 ctx.prefix_printed = True
             ctx.text_open = True
-            ui.write_delta(event.delta)
+            ui.write_delta(md.feed(event.delta))
 
         elif etype == "response.output_text.done":
+            ui.write_delta(md.flush())
             _break_text(ctx)
 
         elif etype == "response.output_text.annotation.added":

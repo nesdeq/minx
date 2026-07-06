@@ -28,6 +28,10 @@ def set_color(enabled: bool) -> None:
     _color = enabled
 
 
+def color_enabled() -> bool:
+    return _color
+
+
 def paint(text: str, *codes: str) -> str:
     if not _color or not codes:
         return text
