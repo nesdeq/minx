@@ -1,0 +1,56 @@
+# minx
+
+OpenAI Responses API chat harness, CLI only. Default model: `gpt-5.1`.
+Deep reference: [openai.md](openai.md). Analysis notes: [API_NOTES.md](API_NOTES.md).
+
+## Setup
+
+```sh
+python -m venv .venv
+.venv/bin/pip install -r requirements.txt
+export OPENAI_API_KEY=sk-...
+```
+
+## Run
+
+```sh
+.venv/bin/python minx.py                 # REPL
+.venv/bin/python minx.py -p "question"   # one-shot
+.venv/bin/python minx.py --help          # all flags
+```
+
+## Features
+
+| Feature | Default | Control |
+|---|---|---|
+| Streaming (text, reasoning, tool status, partial images) | on | `--no-reasoning` |
+| Prompt caching (`prompt_cache_key`, `24h` retention, stats) | on | `/set cache_retention` |
+| State: `chain` / `stateless` / `conversation` | chain | `--state`, `/state` |
+| Function tools (strict): time, read_file, list_dir, calc | on | `/tool functions` |
+| Custom tool: `run_python` (approval-gated) | on | `/tool python` |
+| Web search + citations + sources | on | `--search-context`, `--allow-domain`, `--block-domain` |
+| Image gen (partials, edits, input images) -> `minx-out/` | on | `--image-*`, `/image`, `/attach` |
+| Local shell (approval-gated, timeout_ms, max_output_length) | on | `/tool shell` |
+| apply_patch (V4A engine, approval-gated) | on | `/tool apply_patch` |
+| Code interpreter (auto container, artifact download) | off | `--tool code_interpreter`, `--ci-memory` |
+| File search (vector stores) | off | `/files add <path>`, `/files store <id>` |
+| Remote MCP + approval flow | off | `--mcp 'label=url[;auth=T][;approve=never]'`, `/mcp` |
+| Reasoning effort / verbosity / summaries | model default | `--effort`, `--verbosity`, `--summary` |
+| Cost + token accounting | on | `/usage`, `/tokens`, `/compact` |
+| JSONL wire log | off | `--log-json`, `/json on` |
+| Auto-approve side effects | off | `-y` |
+
+## Slash commands
+
+`/help /new /model /effort /verbosity /summary /reasoning /state /system
+/tools /tool /image /mcp /files /attach /set /tokens /compact /usage /id
+/json /save /exit`
+
+## Constraints
+
+- `shell` + `code_interpreter`: rejected by the API in one request; minx auto-swaps.
+- `temperature` / `top_p`: honored only at reasoning effort `none` (gpt-5.1+).
+- file_search store creation needs the `vector_store.write` key scope.
+- Web search: $10 / 1k calls. Containers: billed per 20 min session.
+- Tool toggles change the prompt prefix: cache restarts next call.
+- Excluded: `computer_use` (needs display driver), `tool_search` (gpt-5.4+).

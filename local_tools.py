@@ -1,0 +1,178 @@
+"""Local tools the model can call: strict function tools plus a freeform
+custom tool that runs Python.
+
+Strict mode requires additionalProperties: false and every property listed in
+required; optional arguments are expressed as nullable types.
+"""
+
+from __future__ import annotations
+
+import ast
+import datetime as dt
+import json
+import operator
+import subprocess
+import sys
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+FUNCTION_DEFINITIONS: list[dict] = [
+    {
+        "type": "function",
+        "name": "get_local_time",
+        "description": "Current date and time, optionally in a specific IANA timezone.",
+        "strict": True,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "timezone": {
+                    "type": ["string", "null"],
+                    "description": "IANA name like Europe/Berlin; null uses the system timezone.",
+                },
+            },
+            "required": ["timezone"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "type": "function",
+        "name": "read_file",
+        "description": "Read a UTF-8 text file from the user's machine, optionally a line range.",
+        "strict": True,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Absolute or cwd-relative path."},
+                "start_line": {
+                    "type": ["integer", "null"],
+                    "description": "1-based first line to include; null starts at the top.",
+                },
+                "end_line": {
+                    "type": ["integer", "null"],
+                    "description": "1-based last line to include; null reads to the end.",
+                },
+            },
+            "required": ["path", "start_line", "end_line"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "type": "function",
+        "name": "list_dir",
+        "description": "List directory entries, marking subdirectories with a trailing slash.",
+        "strict": True,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Absolute or cwd-relative path."},
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "type": "function",
+        "name": "calc",
+        "description": "Evaluate an arithmetic expression exactly (+ - * / // % ** and parentheses).",
+        "strict": True,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "expression": {"type": "string", "description": "E.g. (2**32 - 1) / 7"},
+            },
+            "required": ["expression"],
+            "additionalProperties": False,
+        },
+    },
+]
+
+# Freeform custom tool: input arrives as raw text, not JSON.
+PYTHON_TOOL_DEFINITION: dict = {
+    "type": "custom",
+    "name": "run_python",
+    "description": (
+        "Run a Python script on the user's machine and get back stdout, stderr and "
+        "the exit code. Send raw Python source as the tool input, no markdown fences. "
+        "The user must approve every run."
+    ),
+}
+
+
+def _get_local_time(args: dict) -> str:
+    tz = args.get("timezone")
+    now = dt.datetime.now(ZoneInfo(tz)) if tz else dt.datetime.now().astimezone()
+    return now.strftime("%Y-%m-%d %H:%M:%S %Z (%z)")
+
+
+def _read_file(args: dict) -> str:
+    text = Path(args["path"]).expanduser().read_text(encoding="utf-8")
+    start, end = args.get("start_line"), args.get("end_line")
+    if start is None and end is None:
+        return text
+    lines = text.splitlines(keepends=True)
+    return "".join(lines[(start or 1) - 1 : end if end is not None else len(lines)])
+
+
+def _list_dir(args: dict) -> str:
+    entries = sorted(Path(args["path"]).expanduser().iterdir())
+    return "\n".join(e.name + ("/" if e.is_dir() else "") for e in entries) or "(empty)"
+
+
+_BIN_OPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+}
+_UNARY_OPS = {ast.USub: operator.neg, ast.UAdd: operator.pos}
+
+
+def _eval_node(node: ast.AST):
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        return node.value
+    if isinstance(node, ast.BinOp) and type(node.op) in _BIN_OPS:
+        return _BIN_OPS[type(node.op)](_eval_node(node.left), _eval_node(node.right))
+    if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPS:
+        return _UNARY_OPS[type(node.op)](_eval_node(node.operand))
+    raise ValueError(f"unsupported syntax: {type(node).__name__}")
+
+
+def _calc(args: dict) -> str:
+    return repr(_eval_node(ast.parse(args["expression"], mode="eval").body))
+
+
+_HANDLERS = {
+    "get_local_time": _get_local_time,
+    "read_file": _read_file,
+    "list_dir": _list_dir,
+    "calc": _calc,
+}
+
+
+def call_function(name: str, arguments: str) -> str:
+    """Runs one function call; errors return as strings the model can react to."""
+    try:
+        args = json.loads(arguments or "{}")
+    except json.JSONDecodeError as exc:
+        return f"error: arguments were not valid JSON: {exc}"
+    handler = _HANDLERS.get(name)
+    if handler is None:
+        return f"error: unknown function {name!r}"
+    try:
+        return handler(args)
+    except Exception as exc:
+        return f"error: {type(exc).__name__}: {exc}"
+
+
+def run_python(code: str) -> str:
+    """Executes the custom tool's Python payload; approval happens in executors."""
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    parts = [f"exit_code: {proc.returncode}"]
+    if proc.stdout:
+        parts.append(f"stdout:\n{proc.stdout}")
+    if proc.stderr:
+        parts.append(f"stderr:\n{proc.stderr}")
+    return "\n".join(parts)

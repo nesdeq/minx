@@ -1,0 +1,437 @@
+"""Slash commands: session control without leaving the REPL."""
+
+from __future__ import annotations
+
+import shlex
+from pathlib import Path
+
+from openai import APIError
+
+import conversation
+import engine
+import files
+import stores
+import ui
+from settings import (
+    CACHE_RETENTIONS,
+    EFFORTS,
+    IMAGE_BACKGROUNDS,
+    IMAGE_FORMATS,
+    IMAGE_QUALITIES,
+    IMAGE_SIZES,
+    McpServer,
+    REASONING_CONTEXTS,
+    SEARCH_CONTEXT_SIZES,
+    SERVICE_TIERS,
+    STATE_MODES,
+    SUMMARIES,
+    TOOL_CHOICES,
+    TOOL_KEYS,
+    VERBOSITIES,
+    price_for,
+)
+
+# Only the parameters POST /responses/input_tokens accepts.
+_COUNT_KEYS = (
+    "conversation",
+    "input",
+    "instructions",
+    "model",
+    "parallel_tool_calls",
+    "previous_response_id",
+    "reasoning",
+    "text",
+    "tool_choice",
+    "tools",
+)
+
+HELP = """\
+/help                       this text
+/exit, /quit                leave (Ctrl+D works too)
+/new                        reset the conversation thread
+/model [id]                 show or switch the model
+/effort [none|low|medium|high|off]   reasoning effort (off = model default)
+/verbosity [low|medium|high|off]     text verbosity
+/summary [auto|concise|detailed]     reasoning summary style
+/reasoning [on|off]         show or hide reasoning summaries
+/state [chain|stateless|conversation]  conversation state mode
+/system [text]              show or replace the system instructions
+/tools                      list tool groups and their status
+/tool <name> [on|off]       toggle one tool group
+/image [key value]          image tool settings (model size quality format
+                            background fidelity partials)
+/mcp add <label> <url> [auth <token>] [approve never]
+/mcp rm <label>             manage remote MCP servers
+/files add <path>           upload into the vector store (enables file_search)
+/files store <id>           attach an existing vector store
+/attach <path>              queue an image/PDF for the next message
+/set <key> <value>          temperature top_p max_output_tokens service_tier
+                            cache_retention reasoning_context tool_choice
+                            web_context parallel
+/tokens                     count input tokens for the current prompt prefix
+/compact                    compact history (stateless mode only)
+/usage                      session totals
+/id                         state, response ids, cache key
+/json [on|off]              JSONL request/response logging
+/save <path>                write the transcript to a file
+"""
+
+
+def handle(repl, line: str) -> bool:
+    """Dispatches one slash command; returns False when the REPL should exit."""
+    parts = line[1:].split(maxsplit=1)
+    if not parts:
+        return True
+    name, arg = parts[0].lower(), (parts[1].strip() if len(parts) > 1 else "")
+    handler = _COMMANDS.get(name)
+    if handler is None:
+        ui.warn(f"unknown command /{name}; try /help")
+        return True
+    try:
+        return handler(repl, arg) is not False
+    except APIError as exc:
+        ui.error(f"API error: {exc}")
+        return True
+    except OSError as exc:
+        ui.error(str(exc))
+        return True
+
+
+def _help(repl, arg: str):
+    ui.info(HELP)
+
+
+def _exit(repl, arg: str):
+    return False
+
+
+def _new(repl, arg: str):
+    repl.state.reset()
+    ui.status("fresh thread started")
+
+
+def _model(repl, arg: str):
+    if not arg:
+        ui.info(f"model: {repl.settings.model}")
+        return
+    repl.settings.model = arg
+    note = "" if price_for(arg) else " (no local price data; costs will not be estimated)"
+    ui.status(f"model set to {arg}{note}")
+
+
+def _choice_setter(attr: str, choices: tuple, clearable: bool = True):
+    def setter(repl, arg: str):
+        if not arg:
+            ui.info(f"{attr}: {getattr(repl.settings, attr)}")
+        elif clearable and arg in ("off", "default"):
+            setattr(repl.settings, attr, None)
+            ui.status(f"{attr} cleared (model default)")
+        elif arg in choices:
+            setattr(repl.settings, attr, arg)
+            ui.status(f"{attr} = {arg}")
+        else:
+            ui.warn(f"expected one of {', '.join(choices)}")
+
+    return setter
+
+
+def _reasoning(repl, arg: str):
+    if arg in ("on", "off"):
+        repl.settings.show_reasoning = arg == "on"
+        ui.status(f"reasoning summaries {'shown' if arg == 'on' else 'hidden'}")
+    else:
+        ui.info(f"reasoning summaries: {'on' if repl.settings.show_reasoning else 'off'}")
+
+
+def _state(repl, arg: str):
+    if not arg:
+        ui.info(repl.state.describe())
+        return
+    if arg not in STATE_MODES:
+        ui.warn(f"expected one of {', '.join(STATE_MODES)}")
+        return
+    repl.settings.state_mode = arg
+    repl.state = conversation.make_state(arg, repl.client)
+    ui.status(f"state mode = {arg} (thread reset)")
+
+
+def _system(repl, arg: str):
+    if not arg:
+        ui.info(repl.settings.instructions)
+        return
+    repl.settings.instructions = arg
+    ui.status("instructions replaced")
+
+
+def _tools(repl, arg: str):
+    for key in TOOL_KEYS:
+        mark = "on " if key in repl.settings.enabled_tools else "off"
+        extra = ""
+        if key == "file_search" and not repl.settings.vector_store_ids:
+            extra = " (needs /files add or /files store)"
+        if key == "mcp" and not repl.settings.mcp_servers:
+            extra = " (needs /mcp add)"
+        ui.info(f"  {mark}  {key}{extra}")
+
+
+def _tool(repl, arg: str):
+    words = arg.split()
+    if not words or words[0] not in TOOL_KEYS:
+        ui.warn(f"usage: /tool <{('|'.join(TOOL_KEYS))}> [on|off]")
+        return
+    key = words[0]
+    turn_on = words[1] != "off" if len(words) > 1 else key not in repl.settings.enabled_tools
+    if turn_on:
+        # The API rejects requests carrying both (mutually_exclusive_parameters).
+        rival = {"code_interpreter": "shell", "shell": "code_interpreter"}.get(key)
+        if rival and rival in repl.settings.enabled_tools:
+            repl.settings.enabled_tools.discard(rival)
+            ui.warn(f"{rival} disabled: the API rejects shell + code_interpreter together")
+        repl.settings.enabled_tools.add(key)
+    else:
+        repl.settings.enabled_tools.discard(key)
+    ui.status(f"{key} {'enabled' if turn_on else 'disabled'} (tool prefix changed; cache resets)")
+
+
+def _image(repl, arg: str):
+    img = repl.settings.image
+    if not arg:
+        ui.info(
+            f"model={img.model or '(server default)'} size={img.size} "
+            f"quality={img.quality} format={img.output_format} "
+            f"background={img.background} fidelity={img.input_fidelity or '(default)'} "
+            f"partials={img.partial_images}"
+        )
+        return
+    words = arg.split()
+    if len(words) != 2:
+        ui.warn("usage: /image <key> <value>")
+        return
+    key, value = words
+    valid = {
+        "size": IMAGE_SIZES,
+        "quality": IMAGE_QUALITIES,
+        "format": IMAGE_FORMATS,
+        "background": IMAGE_BACKGROUNDS,
+        "fidelity": ("low", "high"),
+    }
+    if key == "model":
+        img.model = None if value in ("off", "default") else value
+    elif key == "partials":
+        if value.isdigit() and 0 <= int(value) <= 3:
+            img.partial_images = int(value)
+        else:
+            ui.warn("partials must be 0-3")
+            return
+    elif key in valid:
+        if value not in valid[key] and not (key == "fidelity" and value in ("off", "default")):
+            ui.warn(f"expected one of {', '.join(valid[key])}")
+            return
+        if key == "fidelity":
+            img.input_fidelity = None if value in ("off", "default") else value
+        else:
+            setattr(img, {"format": "output_format"}.get(key, key), value)
+    else:
+        ui.warn(f"unknown image key {key!r}")
+        return
+    ui.status(f"image {key} = {value}")
+
+
+def _mcp(repl, arg: str):
+    words = shlex.split(arg)
+    if words and words[0] == "add" and len(words) >= 3:
+        label, url = words[1], words[2]
+        server = McpServer(label=label, url=url)
+        rest = words[3:]
+        while rest:
+            if rest[0] == "auth" and len(rest) > 1:
+                server.authorization = rest[1]
+                rest = rest[2:]
+            elif rest[0] == "approve" and len(rest) > 1:
+                server.require_approval = rest[1]
+                rest = rest[2:]
+            else:
+                ui.warn(f"ignored: {rest[0]}")
+                rest = rest[1:]
+        repl.settings.mcp_servers.append(server)
+        repl.settings.enabled_tools.add("mcp")
+        ui.status(f"MCP server {label} added ({server.require_approval} approval)")
+    elif words and words[0] == "rm" and len(words) == 2:
+        before = len(repl.settings.mcp_servers)
+        repl.settings.mcp_servers = [
+            s for s in repl.settings.mcp_servers if s.label != words[1]
+        ]
+        if not repl.settings.mcp_servers:
+            repl.settings.enabled_tools.discard("mcp")
+        ui.status(f"removed {before - len(repl.settings.mcp_servers)} server(s)")
+    elif not words:
+        for s in repl.settings.mcp_servers:
+            ui.info(f"  {s.label}  {s.url}  approval={s.require_approval}")
+        if not repl.settings.mcp_servers:
+            ui.info("  no MCP servers configured")
+    else:
+        ui.warn("usage: /mcp add <label> <url> [auth <token>] [approve never] | /mcp rm <label>")
+
+
+def _files(repl, arg: str):
+    words = arg.split()
+    if words and words[0] == "add" and len(words) == 2:
+        stores.add_file(repl.client, repl.settings, words[1])
+    elif words and words[0] == "store" and len(words) == 2:
+        repl.settings.vector_store_ids.append(words[1])
+        repl.settings.enabled_tools.add("file_search")
+        ui.status(f"vector store {words[1]} attached")
+    elif not words:
+        ids = repl.settings.vector_store_ids or ["(none)"]
+        ui.info("  vector stores: " + ", ".join(ids))
+    else:
+        ui.warn("usage: /files add <path> | /files store <id>")
+
+
+def _attach(repl, arg: str):
+    if not arg:
+        ui.warn("usage: /attach <path>")
+        return
+    repl.attachments.append(files.encode_attachment(arg))
+    ui.status(f"attached for next message: {arg}")
+
+
+def _set(repl, arg: str):
+    words = arg.split(maxsplit=1)
+    if len(words) != 2:
+        ui.warn("usage: /set <key> <value>")
+        return
+    key, value = words[0], words[1]
+    s = repl.settings
+    try:
+        if key == "temperature":
+            s.temperature = None if value == "off" else float(value)
+            if s.temperature is not None and not s.sampling_allowed():
+                ui.warn("temperature is only honored while reasoning effort is none")
+        elif key == "top_p":
+            s.top_p = None if value == "off" else float(value)
+            if s.top_p is not None and not s.sampling_allowed():
+                ui.warn("top_p is only honored while reasoning effort is none")
+        elif key == "max_output_tokens":
+            s.max_output_tokens = None if value == "off" else int(value)
+        elif key == "service_tier":
+            if value not in SERVICE_TIERS and value != "off":
+                ui.warn(f"expected one of {', '.join(SERVICE_TIERS)}")
+                return
+            s.service_tier = None if value == "off" else value
+        elif key == "cache_retention":
+            if value not in CACHE_RETENTIONS:
+                ui.warn(f"expected one of {', '.join(CACHE_RETENTIONS)}")
+                return
+            s.cache_retention = value
+        elif key == "reasoning_context":
+            if value not in REASONING_CONTEXTS and value != "off":
+                ui.warn(f"expected one of {', '.join(REASONING_CONTEXTS)}")
+                return
+            s.reasoning_context = None if value == "off" else value
+        elif key == "tool_choice":
+            if value not in TOOL_CHOICES:
+                ui.warn(f"expected one of {', '.join(TOOL_CHOICES)}")
+                return
+            s.tool_choice = value
+        elif key == "web_context":
+            if value not in SEARCH_CONTEXT_SIZES and value != "off":
+                ui.warn(f"expected one of {', '.join(SEARCH_CONTEXT_SIZES)}")
+                return
+            s.web_context_size = None if value == "off" else value
+        elif key == "parallel":
+            s.parallel_tool_calls = None if value == "off" else value == "true"
+        else:
+            ui.warn(f"unknown key {key!r}")
+            return
+    except ValueError as exc:
+        ui.warn(str(exc))
+        return
+    ui.status(f"{key} = {value}")
+
+
+def _tokens(repl, arg: str):
+    request = engine.build_request(
+        repl.settings, repl.state, repl.state.build_input([])
+    )
+    subset = {k: v for k, v in request.items() if k in _COUNT_KEYS}
+    result = repl.client.responses.input_tokens.count(**subset)
+    ui.info(f"input tokens for the current prefix: {result.input_tokens:,}")
+
+
+def _compact(repl, arg: str):
+    if repl.state.mode != "stateless":
+        ui.warn("/compact works in stateless mode (/state stateless); "
+                "chain and conversation modes are compacted server-side")
+        return
+    if not repl.state.history:
+        ui.info("history is empty")
+        return
+    before = len(repl.state.history)
+    result = repl.client.responses.compact(
+        model=repl.settings.model,
+        input=repl.state.history,
+        instructions=repl.settings.instructions,
+    )
+    repl.state.history = [
+        item.model_dump(mode="json", exclude_none=True, warnings=False)
+        for item in result.output
+    ]
+    ui.status(
+        f"compacted {before} -> {len(repl.state.history)} items "
+        f"({result.usage.total_tokens:,} tokens used)"
+    )
+
+
+def _usage(repl, arg: str):
+    ui.info(repl.usage.summary())
+
+
+def _id(repl, arg: str):
+    ui.info(repl.state.describe())
+    ui.info(f"prompt_cache_key: {repl.settings.cache_key}")
+    ui.info(f"cache retention: {repl.settings.cache_retention}")
+
+
+def _json(repl, arg: str):
+    if arg in ("on", "off"):
+        repl.settings.log_json = arg == "on"
+    ui.info(f"JSON logging: {'on' if repl.settings.log_json else 'off'}")
+
+
+def _save(repl, arg: str):
+    if not arg:
+        ui.warn("usage: /save <path>")
+        return
+    path = Path(arg).expanduser()
+    lines = [f"{who}: {text}\n\n" for who, text in repl.transcript]
+    path.write_text("".join(lines), encoding="utf-8")
+    ui.status(f"transcript saved to {path}")
+
+
+_COMMANDS = {
+    "help": _help,
+    "exit": _exit,
+    "quit": _exit,
+    "new": _new,
+    "model": _model,
+    "effort": _choice_setter("effort", EFFORTS),
+    "verbosity": _choice_setter("verbosity", VERBOSITIES),
+    "summary": _choice_setter("summary", SUMMARIES, clearable=False),
+    "reasoning": _reasoning,
+    "state": _state,
+    "system": _system,
+    "tools": _tools,
+    "tool": _tool,
+    "image": _image,
+    "mcp": _mcp,
+    "files": _files,
+    "attach": _attach,
+    "set": _set,
+    "tokens": _tokens,
+    "compact": _compact,
+    "usage": _usage,
+    "id": _id,
+    "json": _json,
+    "save": _save,
+}
