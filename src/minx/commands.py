@@ -12,6 +12,7 @@ from minx.core import engine
 from minx.core import content
 from minx import memory
 from minx.core import stores
+from minx.tools import jobs
 from minx import ui
 from minx.tools import usertools
 from minx.settings import (
@@ -75,6 +76,7 @@ HELP = """\
 /memory                     memory status; subcommands: list, search <q>,
                             add <text>, core <text>, forget <id|text>, reload
 /remember <text>            shorthand for /memory add
+/jobs [id]                  background shell jobs; bare lists them, id shows the log
 /tokens                     count input tokens for the current prompt prefix
 /compact                    compact history (stateless mode only)
 /usage                      session totals
@@ -420,6 +422,21 @@ def _remember(repl, arg: str):
     _memory(repl, f"add {arg}")
 
 
+def _jobs(repl, arg: str):
+    if arg:
+        if not arg.isdigit() or jobs.get(int(arg)) is None:
+            ui.warn(f"no job {arg!r}; /jobs lists them")
+            return
+        job = jobs.get(int(arg))
+        ui.show_block(jobs.read_log(job) or "(no output yet)", f"job {job.id} ({jobs.describe(job)})")
+        return
+    listed = jobs.listing()
+    for job in listed:
+        ui.info(f"  {job.id}  {jobs.describe(job)}  {job.commands[0][:60]}")
+    if not listed:
+        ui.info("  no background jobs (answer a shell approval with 'b' to start one)")
+
+
 def _tokens(repl, arg: str):
     request = engine.build_request(
         repl.settings, repl.state, repl.state.build_input([])
@@ -450,10 +467,7 @@ def _compact(repl, arg: str):
         input=repl.state.history,
         instructions=repl.settings.instructions,
     )
-    repl.state.history = [
-        item.model_dump(mode="json", exclude_none=True, warnings=False)
-        for item in result.output
-    ]
+    repl.state.history = [conversation.dump_item(item) for item in result.output]
     ui.status(
         f"compacted {before} -> {len(repl.state.history)} items "
         f"({result.usage.total_tokens:,} tokens used)"
@@ -507,6 +521,7 @@ _COMMANDS = {
     "memory": _memory,
     "remember": _remember,
     "set": _set,
+    "jobs": _jobs,
     "tokens": _tokens,
     "compact": _compact,
     "usage": _usage,

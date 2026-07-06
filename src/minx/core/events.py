@@ -97,7 +97,6 @@ class _StallWatchdog:
 
 def render_stream(stream, ctx: StreamContext):
     """Consumes the event iterator; returns the final Response or None on error."""
-    final = None
     watchdog = _StallWatchdog(ctx.settings.stall_notice_seconds).start()
     md = markdown.MarkdownStream(ui.color_enabled())
     try:
@@ -107,11 +106,10 @@ def render_stream(stream, ctx: StreamContext):
     return final
 
 
-def _consume(stream, ctx: StreamContext, md, watchdog: "_StallWatchdog | None" = None):
+def _consume(stream, ctx: StreamContext, md, watchdog: _StallWatchdog):
     final = None
     for event in stream:
-        if watchdog is not None:
-            watchdog.beat()
+        watchdog.beat()
         etype = getattr(event, "type", "")
 
         if etype == "response.output_text.delta":

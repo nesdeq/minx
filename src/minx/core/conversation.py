@@ -14,7 +14,7 @@ from __future__ import annotations
 from minx import ui
 
 
-def _dump(item) -> dict:
+def dump_item(item) -> dict:
     """Output item -> input-compatible dict (output items may be echoed back).
 
     warnings=False: the server emits union variants newer than the installed
@@ -68,7 +68,7 @@ class StatelessState:
 
     def commit(self, sent: list[dict], response) -> None:
         self.history.extend(sent)
-        self.history.extend(_dump(item) for item in response.output)
+        self.history.extend(dump_item(item) for item in response.output)
         self._trim_image_payloads()
 
     def _trim_image_payloads(self) -> None:

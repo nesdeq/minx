@@ -551,7 +551,7 @@ three state modes) cost about $0.15.
 
 **minx:** default client (env key), SDK retries kept, `APIStatusError`
 handling with request ids in engine.py, `output_text` for transcripts,
-`warnings=False` at all three dump sites.
+`warnings=False` at every dump site.
 
 ---
 

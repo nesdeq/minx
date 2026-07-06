@@ -15,6 +15,7 @@ from minx.settings import WEB_SEARCH_PRICE_PER_CALL, price_for
 
 _color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 _line_start = True
+_dirty = False  # output printed since the last prompt rule
 # Background threads (auto-memory, stall watchdog) also print; the RLock keeps
 # whole lines atomic so concurrent writes cannot tear each other.
 _write_lock = threading.RLock()
@@ -39,13 +40,14 @@ def paint(text: str, *codes: str) -> str:
 
 
 def _raw(text: str) -> None:
-    global _line_start
+    global _line_start, _dirty
     if not text:
         return
     with _write_lock:
         sys.stdout.write(text)
         sys.stdout.flush()
         _line_start = text.endswith("\n")
+        _dirty = True
 
 
 def ensure_line_start() -> None:
@@ -104,6 +106,16 @@ def newline() -> None:
     _raw("\n")
 
 
+def rule() -> None:
+    """Purple ___ above the REPL prompt, once per block of output."""
+    global _dirty
+    with _write_lock:
+        if not _dirty:
+            return
+        _line(paint("___", MAGENTA))
+        _dirty = False
+
+
 def confirm(prompt: str, auto_yes: bool = False) -> bool:
     """Gate for local side effects; EOF counts as decline."""
     if auto_yes:
@@ -125,6 +137,34 @@ def confirm(prompt: str, auto_yes: bool = False) -> bool:
     if not sys.stdin.isatty() and reply:
         info(f"[stdin] {reply}")  # piped input is invisible; echo what was consumed
     return reply.strip().lower() in ("y", "yes")
+
+
+def confirm_shell(prompt: str, auto_yes: bool = False) -> str:
+    """Three-way gate for shell calls: "yes", "background", or "no"."""
+    if auto_yes:
+        info(f"{prompt} [auto-approved]")
+        return "yes"
+    ensure_line_start()
+    if _color:
+        # \001/\002 mark zero-width spans so readline keeps the prompt width right
+        styled = f"\001{BOLD}{YELLOW}\002{prompt} [y/b/N] \001{RESET}\002"
+    else:
+        styled = f"{prompt} [y/b/N] "
+    global _line_start
+    _line_start = False  # the prompt leaves the cursor mid-line until Enter
+    try:
+        reply = input(styled)
+    except EOFError:
+        return "no"
+    _line_start = True
+    if not sys.stdin.isatty() and reply:
+        info(f"[stdin] {reply}")  # piped input is invisible; echo what was consumed
+    answer = reply.strip().lower()
+    if answer in ("y", "yes"):
+        return "yes"
+    if answer in ("b", "bg", "background"):
+        return "background"
+    return "no"
 
 
 def show_block(body: str, title: str) -> None:

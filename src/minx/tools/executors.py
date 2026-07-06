@@ -8,12 +8,16 @@ approval; declines are reported back to the model so it can adapt.
 from __future__ import annotations
 
 import json
+import os
+import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 
 from minx.tools import apply_patch
 from minx.tools import builtin_tools
+from minx.tools import jobs
 from minx import ui
 from minx.tools import usertools
 from minx.settings import Settings
@@ -98,10 +102,10 @@ def _shell_call(item, settings: Settings) -> dict:
     max_len = getattr(action, "max_output_length", None)
 
     ui.show_block("\n".join(commands), "shell")
-    approved = ui.confirm(f"run {len(commands)} shell command(s)?", settings.yes)
+    decision = ui.confirm_shell(f"run {len(commands)} shell command(s)?", settings.yes)
 
     entries: list[dict] = []
-    if not approved:
+    if decision == "no":
         # exit code 1 is the conventional generic failure; the message tells
         # the model why nothing ran.
         entries.append(
@@ -111,24 +115,42 @@ def _shell_call(item, settings: Settings) -> dict:
                 "outcome": {"type": "exit", "exit_code": 1},
             }
         )
+    elif decision == "background":
+        job = jobs.start(commands, settings.out_dir)
+        ui.status(f"job {job.id} started in background (log: {job.log_path})")
+        note = (
+            f"user backgrounded these commands as job {job.id}; they run "
+            "sequentially, detached, with all output in a log. Call check_job "
+            f"with job_id={job.id} for status and output; do not assume they "
+            "finished."
+        )
+        entries = [
+            {
+                "stdout": note if i == 0 else "",
+                "stderr": "",
+                "outcome": {"type": "exit", "exit_code": 0},
+            }
+            for i in range(len(commands))
+        ]
     else:
         deadline = time.monotonic() + timeout_ms / 1000 if timeout_ms else None
         remaining_cap = max_len  # combined stdout+stderr budget for the whole call
+        interrupted = False
         for cmd in commands:
+            if interrupted:
+                entries.append(
+                    {
+                        "stdout": "",
+                        "stderr": "skipped: an earlier command was interrupted by the user",
+                        "outcome": {"type": "exit", "exit_code": 1},
+                    }
+                )
+                continue
             remaining = deadline - time.monotonic() if deadline else None
             if remaining is not None and remaining <= 0:
                 entries.append({"stdout": "", "stderr": "", "outcome": {"type": "timeout"}})
                 continue
-            try:
-                proc = subprocess.run(
-                    cmd, shell=True, capture_output=True, text=True, timeout=remaining
-                )
-                stdout, stderr = proc.stdout, proc.stderr
-                outcome: dict = {"type": "exit", "exit_code": proc.returncode}
-            except subprocess.TimeoutExpired as exc:
-                stdout = _as_text(exc.stdout)
-                stderr = _as_text(exc.stderr)
-                outcome = {"type": "timeout"}
+            stdout, stderr, outcome, interrupted = _run_live(cmd, remaining)
             stdout, stderr = _truncate_pair(stdout, stderr, remaining_cap)
             if remaining_cap is not None:
                 remaining_cap -= len(stdout) + len(stderr)
@@ -140,12 +162,60 @@ def _shell_call(item, settings: Settings) -> dict:
     return result
 
 
-def _as_text(data) -> str:
-    if data is None:
-        return ""
-    if isinstance(data, bytes):
-        return data.decode("utf-8", errors="replace")
-    return data
+def _run_live(cmd: str, timeout_s: float | None) -> tuple[str, str, dict, bool]:
+    """Runs one command, teeing output to the terminal while capturing it.
+
+    Ctrl+C kills this command only (returned as interrupted=True); the turn
+    survives and the model sees the partial output plus an interrupt note.
+    """
+    proc = subprocess.Popen(
+        cmd,
+        shell=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="replace",
+        start_new_session=True,  # its own process group, so _kill reaps children too
+    )
+    out_buf: list[str] = []
+    err_buf: list[str] = []
+
+    def _pump(pipe, buf: list[str]) -> None:
+        for line in pipe:
+            buf.append(line)
+            ui.write_dim(line)
+        pipe.close()
+
+    readers = [
+        threading.Thread(target=_pump, args=(pipe, buf), daemon=True)
+        for pipe, buf in ((proc.stdout, out_buf), (proc.stderr, err_buf))
+    ]
+    for reader in readers:
+        reader.start()
+    interrupted = False
+    try:
+        proc.wait(timeout=timeout_s)
+        outcome: dict = {"type": "exit", "exit_code": proc.returncode}
+    except subprocess.TimeoutExpired:
+        _kill(proc)
+        outcome = {"type": "timeout"}
+    except KeyboardInterrupt:
+        _kill(proc)
+        interrupted = True
+        err_buf.append("[interrupted by user]\n")
+        outcome = {"type": "exit", "exit_code": 130}  # 128 + SIGINT, shell convention
+    for reader in readers:
+        reader.join()
+    ui.ensure_line_start()
+    return "".join(out_buf), "".join(err_buf), outcome, interrupted
+
+
+def _kill(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    proc.wait()
 
 
 def _truncate_pair(stdout: str, stderr: str, max_len: int | None) -> tuple[str, str]:

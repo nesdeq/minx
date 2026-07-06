@@ -77,7 +77,7 @@ def build_request(settings: Settings, state, input_items: list[dict]) -> dict:
     req["prompt_cache_retention"] = settings.cache_retention
     if settings.effort:
         reasoning: dict = {"effort": settings.effort}
-        if settings.effort != "none":
+        if settings.effort != "none" and settings.show_reasoning:
             reasoning["summary"] = settings.summary
         if settings.reasoning_context:
             reasoning["context"] = settings.reasoning_context

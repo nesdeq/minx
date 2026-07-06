@@ -17,6 +17,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from minx import memory
+from minx.tools import jobs
 
 FUNCTION_DEFINITIONS: list[dict] = [
     {
@@ -69,6 +70,28 @@ FUNCTION_DEFINITIONS: list[dict] = [
                 "path": {"type": "string", "description": "Absolute or cwd-relative path."},
             },
             "required": ["path"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "type": "function",
+        "name": "check_job",
+        "description": (
+            "Status and output of a background shell job (created when the user "
+            "answered a shell approval with 'b'). Returns whether it is still "
+            "running, its exit code, and the log."
+        ),
+        "strict": True,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "integer", "description": "The job number."},
+                "max_output_length": {
+                    "type": ["integer", "null"],
+                    "description": "Return only the last N characters of the log; null returns all of it.",
+                },
+            },
+            "required": ["job_id", "max_output_length"],
             "additionalProperties": False,
         },
     },
@@ -218,6 +241,21 @@ def _calc(args: dict) -> str:
     return proc.stdout
 
 
+def _check_job(args: dict) -> str:
+    job = jobs.get(args["job_id"])
+    if job is None:
+        return f"error: no job {args['job_id']}"
+    log = jobs.read_log(job)
+    cap = args.get("max_output_length")
+    if cap is not None:
+        log = log[-cap:]
+    return (
+        f"job {job.id}: {jobs.describe(job)}\n"
+        f"commands: {'; '.join(job.commands)}\n"
+        f"output:\n{log or '(no output yet)'}"
+    )
+
+
 def _search_memory(args: dict) -> str:
     return memory.tool_search(args["query"], args.get("max_results"))
 
@@ -231,6 +269,7 @@ _HANDLERS = {
     "read_file": _read_file,
     "list_dir": _list_dir,
     "calc": _calc,
+    "check_job": _check_job,
     "search_memory": _search_memory,
     "save_memory": _save_memory,
 }

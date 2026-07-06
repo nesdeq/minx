@@ -10,6 +10,8 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "openai>=2.44.0",
+    # imported directly: engine catches httpx.HTTPError on stream transport failures
+    "httpx",
     # extras: fastembed for BM25 keyword search; nlp: spaCy for entity linking
     # (the en_core_web_sm model is a separate download, see README setup)
     "mem0ai[extras,nlp]>=2.0.11",

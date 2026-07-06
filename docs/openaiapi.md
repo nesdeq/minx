@@ -1,5 +1,8 @@
 # OpenAI API analysis (verified 2026-07-06)
 
+**Status:** superseded by [openai.md](openai.md), the maintained full
+reference; kept as the condensed research pass.
+
 Research basis: official docs at developers.openai.com (platform.openai.com
 301s there now), the openai-python 2.44.0 wheel source (OpenAPI-generated
 types), the openai-agents-python repo @ HEAD, and live probing with minx

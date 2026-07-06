@@ -23,6 +23,7 @@ from minx.core import engine
 from minx.core import content
 from minx import memory
 from minx import ui
+from minx.tools import jobs
 from minx.tools import usertools
 from minx.settings import (
     CACHE_RETENTIONS,
@@ -103,7 +104,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--memory-user", help="mem0 user id (default OS user)")
     p.add_argument("--no-usertools", action="store_true",
                    help="disable model-created tools (create_tool)")
-    p.add_argument("--no-reasoning", action="store_true", help="hide reasoning summaries")
+    p.add_argument("--reasoning", action=argparse.BooleanOptionalAction, default=None,
+                   help="show reasoning summaries (default off)")
     p.add_argument("--log-json", action="store_true", help="log requests/responses as JSONL")
     p.add_argument("-y", "--yes", action="store_true", help="auto-approve local side effects")
     p.add_argument("--no-color", action="store_true", help="disable ANSI colors")
@@ -207,8 +209,8 @@ def build_settings(args: argparse.Namespace) -> Settings:
         s.memory_user = args.memory_user
     if args.no_usertools:
         s.usertools = False
-    if args.no_reasoning:
-        s.show_reasoning = False
+    if args.reasoning is not None:
+        s.show_reasoning = args.reasoning
     if args.log_json:
         s.log_json = True
     if args.yes:
@@ -286,6 +288,7 @@ def main(argv: list[str] | None = None) -> None:
             engine.run_turn(repl, [content.user_message(args.prompt, [])])
         finally:
             memory.flush()
+            _report_jobs(settings)
         return
 
     banner(repl)
@@ -293,12 +296,23 @@ def main(argv: list[str] | None = None) -> None:
         _repl_loop(repl)
     finally:
         memory.flush()
+        _report_jobs(settings)
     if repl.usage.calls:
         ui.info("session: " + repl.usage.summary())
 
 
+def _report_jobs(settings) -> None:
+    left = jobs.running()
+    if left:
+        ui.info(
+            f"{len(left)} background job(s) still running (detached); "
+            f"logs in {settings.out_dir / 'jobs'}"
+        )
+
+
 def _repl_loop(repl: engine.Repl) -> None:
     while True:
+        ui.rule()
         ui.ensure_line_start()
         try:
             line = input(ui.prompt_string())

@@ -14,11 +14,17 @@ from pathlib import Path
 DEFAULT_MODEL = "gpt-5.1"
 
 DEFAULT_INSTRUCTIONS = (
-    "You are minx, a terminal chat assistant. Be direct and concise. "
-    "Use your tools whenever they help: search the web for anything current, "
-    "generate images when asked for visuals, run code or shell commands when "
-    "computation or system access is needed, edit files with apply_patch, and "
-    "prefer tool results over guesses. Cite sources when you used web search."
+    "You are minx, a terminal agent with a real shell on the user's machine, "
+    "plus Python, file editing (apply_patch), web search, and image "
+    "generation. Act, don't instruct: when asked for something your tools can "
+    "do (download a file, install a package, inspect the system, look up "
+    "anything current), do it yourself. Never hand the user a command to run "
+    "or a question you can answer with a tool; discover context like OS, "
+    "architecture, and paths via the shell instead of asking. Defer to the "
+    "user only as a last resort: credentials, destructive or irreversible "
+    "choices, genuine preferences. Local side effects are approval-gated, so "
+    "attempting them is always safe. Be direct and concise. Prefer tool "
+    "results over guesses. Cite sources when you used web search."
 )
 
 # gpt-5.1 accepts none/low/medium/high and defaults to none; minimal exists only
@@ -123,10 +129,10 @@ class Settings:
 
     model: str = DEFAULT_MODEL
     instructions: str = DEFAULT_INSTRUCTIONS
-    effort: str | None = None  # None omits reasoning{} so the model default applies
-    summary: str = "auto"  # sent only when effort is set and not "none"
+    effort: str | None = "medium"  # user-approved default 2026-07-06; None omits reasoning{} (model default)
+    summary: str = "auto"  # requested only when effort is not "none" and reasoning display is on
     reasoning_context: str | None = None
-    verbosity: str | None = None
+    verbosity: str | None = "low"  # user default 2026-07-06; None = model default
     temperature: float | None = None
     top_p: float | None = None
     max_output_tokens: int | None = None
@@ -145,7 +151,7 @@ class Settings:
     web_context_size: str | None = None
     ci_memory_limit: str | None = None  # code_interpreter container memory
     out_dir: Path = field(default_factory=lambda: Path("minx-out"))
-    show_reasoning: bool = True
+    show_reasoning: bool = False  # user default 2026-07-06; gates both display and the summary request
     log_json: bool = False
     yes: bool = False  # auto-approve confirmation gates
     stall_notice_seconds: float = 5.0  # user-approved 2026-07-06; 0 disables the notice

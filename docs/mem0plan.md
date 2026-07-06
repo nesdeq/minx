@@ -18,7 +18,7 @@ mem0's canonical wiring (search before every turn, inject top-k as a system item
 
 **Retention, two speeds.**
 - Explicit: `save_memory` writes verbatim (`infer=False` on mem0; the model already distilled the fact, don't let extraction mangle it). `core=true` promotes into the digest; digest changes take effect next session or on `/memory reload`, so the prefix never churns mid-session.
-- Automatic (opt-in, `--auto-memory`): after each completed turn, a fire-and-forget background thread hands the turn to `mem0.add(infer=True)`. This is the one thing mem0 genuinely adds over a file: extraction you never think about, at one `gpt-5-mini` call per turn (roughly $0.0005). It never blocks the REPL and never touches the request path.
+- Automatic (default-on with mem0, `--no-auto-memory` disables): after each completed turn, a fire-and-forget background thread hands the turn to `mem0.add(infer=True)`. This is the one thing mem0 genuinely adds over a file: extraction you never think about, at one `gpt-5-mini` call per turn (roughly $0.0005). It never blocks the REPL and never touches the request path.
 
 **Backend split, and the part that keeps it honest.** The digest is **always** the file, regardless of backend. Only the archive is pluggable behind a small `MemoryBackend` protocol:
 

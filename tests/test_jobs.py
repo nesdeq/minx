@@ -1,0 +1,54 @@
+"""Background job registry and check_job tests."""
+
+import time
+
+from minx.tools import builtin_tools, jobs
+from minx import ui
+
+
+def _wait(job, seconds=5.0):
+    deadline = time.monotonic() + seconds
+    while job.exit_code is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert job.exit_code is not None, "job did not finish in time"
+
+
+def test_job_runs_detached_and_logs(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui, "status", lambda msg: None)  # silence the reaper
+    job = jobs.start(["echo one", "echo two"], tmp_path)
+    _wait(job)
+    assert job.exit_code == 0
+    log = jobs.read_log(job)
+    assert "one" in log and "two" in log
+    assert jobs.get(job.id) is job
+    assert job in jobs.listing()
+    assert job not in jobs.running()
+    assert "exit 0" in jobs.describe(job)
+
+
+def test_check_job_reports_and_caps(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui, "status", lambda msg: None)
+    job = jobs.start(["echo hello-marker"], tmp_path)
+    _wait(job)
+    full = builtin_tools.call_function(
+        "check_job", f'{{"job_id": {job.id}, "max_output_length": null}}'
+    )
+    assert "hello-marker" in full and f"job {job.id}" in full
+    capped = builtin_tools.call_function(
+        "check_job", f'{{"job_id": {job.id}, "max_output_length": 3}}'
+    )
+    assert "hello-marker" not in capped.rsplit("output:\n", 1)[1]
+
+
+def test_check_job_unknown_id():
+    out = builtin_tools.call_function(
+        "check_job", '{"job_id": 999999, "max_output_length": null}'
+    )
+    assert out.startswith("error:")
+
+
+def test_failing_job_exit_code(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui, "status", lambda msg: None)
+    job = jobs.start(["exit 3"], tmp_path)
+    _wait(job)
+    assert job.exit_code == 3
