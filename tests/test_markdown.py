@@ -78,3 +78,13 @@ def test_flush_releases_held_tail():
     assert visible(md.feed("waiting *")) == "waiting "
     tail = md.flush()
     assert visible(tail) == "*"
+
+
+def test_quote_marker_split_across_deltas():
+    # A blockquote '>' arriving as its own chunk must still render as '│',
+    # exactly as when the whole line arrives together (chunk invariance).
+    whole = visible(render("> wisdom\n"))
+    assert whole == "│ wisdom\n"
+    assert visible(render(">", " wisdom\n")) == whole
+    assert visible(render(">", " ", "wisdom", "\n")) == whole
+    assert visible(render("> ", "wisdom\n")) == whole

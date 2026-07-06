@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime as dt
 import getpass
 import os
+import re
 import warnings
 from pathlib import Path
 
@@ -18,6 +19,12 @@ CORE_HEADER = "## Core"
 LOG_HEADER = "## Log"
 _PREAMBLE = "Managed by minx. Keep entries as single-line bullets under the two headers."
 _SKELETON = f"# minx memory\n\n{_PREAMBLE}\n\n{CORE_HEADER}\n\n{LOG_HEADER}\n"
+_STAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}: ")
+
+
+def _log_text(entry: str) -> str:
+    """A log bullet's content, without its leading 'YYYY-MM-DD HH:MM: ' stamp."""
+    return _STAMP_RE.sub("", entry)
 
 
 class MemoryBackendError(Exception):
@@ -62,6 +69,8 @@ class FileMemory:
 
     def save(self, text: str, core: bool) -> str:
         text = " ".join(text.split())  # single-line bullets only
+        if not text:  # an empty bullet cannot survive the round-trip; refuse it
+            return "nothing to save (content was empty)"
         core_entries, log = self._sections()
         stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
         log.append(f"{stamp}: {text}")
@@ -85,17 +94,22 @@ class FileMemory:
                 scored.append((-score, position, entry))
         scored.sort()
         results = [entry for _, _, entry in scored]
-        return results[:max_results] if max_results is not None else results
+        return results[:max_results] if max_results and max_results > 0 else results
 
     def entries(self) -> list[str]:
         core, log = self._sections()
         return [f"[core] {e}" for e in core] + [f"[log]  {e}" for e in log]
 
     def forget(self, needle: str) -> str:
+        needle = needle.strip()
+        if not needle:  # an empty needle is a substring of everything
+            return "refusing to forget on an empty query (it would match every memory)"
         core, log = self._sections()
         lowered = needle.lower()
         kept_core = [e for e in core if lowered not in e.lower()]
-        kept_log = [e for e in log if lowered not in e.lower()]
+        # Match only the log entry's content, never its timestamp, so a date
+        # fragment like "2026" cannot sweep every dated entry.
+        kept_log = [e for e in log if lowered not in _log_text(e).lower()]
         removed = (len(core) - len(kept_core)) + (len(log) - len(kept_log))
         if removed:
             self._write(kept_core, kept_log)
@@ -158,6 +172,8 @@ class Mem0Memory:
         return self.file.digest()
 
     def save(self, text: str, core: bool) -> str:
+        if not text.strip():  # never store an empty archive entry
+            return "nothing to save (content was empty)"
         # infer=False: the fact is already distilled; store it verbatim.
         self.mem.add(text, user_id=self.user_id, infer=False)
         if core:
@@ -172,7 +188,7 @@ class Mem0Memory:
 
     def search(self, query: str, max_results: int | None) -> list[str]:
         kwargs: dict = {"filters": {"user_id": self.user_id}}
-        if max_results is not None:
+        if max_results is not None and max_results > 0:
             kwargs["top_k"] = max_results
         found = self.mem.search(query, **kwargs)
         return [self._format(m) for m in found.get("results", [])]

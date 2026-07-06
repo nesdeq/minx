@@ -26,14 +26,21 @@ class _Hunk:
 
 
 def _parse(diff: str) -> list[_Hunk]:
-    lines = diff.split("\n")
+    lines = [line.rstrip("\r") for line in diff.split("\n")]  # tolerate CRLF diffs
     if lines and lines[-1] == "":
         lines.pop()  # the final newline is a terminator, not an empty context line
     hunks: list[_Hunk] = []
     current: _Hunk | None = None
     for raw in lines:
         if raw.startswith("@@"):
-            current = _Hunk(anchor=raw[2:].strip() or None)
+            # Strip only the "@@ " marker and its single separating space; the
+            # anchor keeps its own leading/trailing whitespace so it is located
+            # by exact match first and can disambiguate lines that differ only
+            # in whitespace. Bare "@@" introduces an anchorless hunk.
+            rest = raw[2:]
+            if rest.startswith(" "):
+                rest = rest[1:]
+            current = _Hunk(anchor=rest or None)
             hunks.append(current)
             continue
         if raw.strip() == EOF_MARKER:
@@ -83,19 +90,25 @@ def _find_anchor(lines: list[str], anchor: str, start: int) -> int:
 
 def apply_create(diff: str) -> str:
     """File contents from a create_file diff, where every line is +-prefixed."""
+    newline = "\r\n" if "\r\n" in diff else "\n"
     out: list[str] = []
-    for raw in diff.split("\n"):
+    for raw in diff.replace("\r\n", "\n").split("\n"):
         if raw == "":
             continue
         if not raw.startswith("+"):
             raise PatchError(f"create_file diff line without + prefix: {raw!r}")
         out.append(raw[1:])
-    return "\n".join(out) + "\n"
+    return newline.join(out) + newline
 
 
 def apply_update(original: str, diff: str) -> str:
-    """Applies an update_file diff to original and returns the new contents."""
-    src = original.split("\n")
+    """Applies an update_file diff to original and returns the new contents.
+
+    CRLF files are matched in LF and re-emitted in their original newline style,
+    so replacement lines keep the file's line endings rather than turning LF.
+    """
+    newline = "\r\n" if "\r\n" in original else "\n"
+    src = original.replace("\r\n", "\n").split("\n")
     dest: list[str] = []
     cursor = 0
     for hunk in _parse(diff):
@@ -120,4 +133,4 @@ def apply_update(original: str, diff: str) -> str:
         dest.extend(new)
         cursor = idx + len(old)
     dest.extend(src[cursor:])
-    return "\n".join(dest)
+    return newline.join(dest)

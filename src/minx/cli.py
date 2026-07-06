@@ -286,6 +286,12 @@ def main(argv: list[str] | None = None) -> None:
         try:
             repl.transcript.append(("you", args.prompt))
             engine.run_turn(repl, [content.user_message(args.prompt, [])])
+        except KeyboardInterrupt:
+            ui.ensure_line_start()
+            ui.warn("turn interrupted")
+        except Exception as exc:  # a one-shot run must still flush and report
+            ui.ensure_line_start()
+            ui.error(f"unexpected error: {type(exc).__name__}: {exc}")
         finally:
             memory.flush()
             _report_jobs(settings)

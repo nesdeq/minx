@@ -55,14 +55,42 @@ class _Item:
         return dict(self._payload)
 
 
-def test_stateless_trims_older_image_payloads():
+def _img(item_id, result):
+    return _Item({"type": "image_generation_call", "id": item_id,
+                  "result": result, "status": "completed"})
+
+
+def test_stateless_trims_older_image_on_resend_not_in_history():
     state = StatelessState()
-    first = SimpleNamespace(id="r1", output=[_Item(
-        {"type": "image_generation_call", "id": "ig1", "result": "AAA", "status": "completed"})])
-    second = SimpleNamespace(id="r2", output=[_Item(
-        {"type": "image_generation_call", "id": "ig2", "result": "BBB", "status": "completed"})])
-    state.commit([{"role": "user", "content": "draw"}], first)
-    state.commit([{"role": "user", "content": "again"}], second)
-    images = [i for i in state.history if i.get("type") == "image_generation_call"]
-    assert "result" not in images[0]
-    assert images[1]["result"] == "BBB"
+    state.commit([{"role": "user", "content": "draw"}],
+                 SimpleNamespace(id="r1", output=[_img("ig1", "AAA")]))
+    state.commit([{"role": "user", "content": "again"}],
+                 SimpleNamespace(id="r2", output=[_img("ig2", "BBB")]))
+    sent = state.build_input([])
+    images = [i for i in sent if i.get("type") == "image_generation_call"]
+    assert "result" not in images[0]      # older image trimmed on the resend copy
+    assert images[1]["result"] == "BBB"   # newest keeps its payload
+    # Stored history is never mutated, so both payloads survive for rollback.
+    stored = [i for i in state.history if i.get("type") == "image_generation_call"]
+    assert stored[0]["result"] == "AAA" and stored[1]["result"] == "BBB"
+
+
+def test_stateless_rollback_preserves_older_image_payload():
+    # Regression: a mid-turn abort after a round that emits a new image plus a
+    # local tool call must not lose a previously retained image's base64.
+    state = StatelessState()
+    state.commit([{"role": "user", "content": "draw A"}],
+                 SimpleNamespace(id="r1", output=[_img("igA", "BASE64_A")]))
+    snap = state.snapshot()
+    state.commit(
+        [{"role": "user", "content": "draw B and call a tool"}],
+        SimpleNamespace(id="r2", output=[
+            _img("igB", "BASE64_B"),
+            _Item({"type": "function_call", "id": "fc", "call_id": "c1",
+                   "name": "x", "arguments": "{}"}),
+        ]),
+    )
+    state.restore(snap)  # round 2's create raised; engine rolls back
+    igA = next(i for i in state.history if i.get("id") == "igA")
+    assert igA["result"] == "BASE64_A"           # payload intact after rollback
+    assert igA["result"] == state.build_input([])[-1]["result"]  # resent, not absent

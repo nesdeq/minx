@@ -158,6 +158,10 @@ def _strictify(node) -> None:
     types = declared if isinstance(declared, list) else [declared]
     if "object" in types and properties is None:
         properties = node["properties"] = {}
+    if "object" in types and properties is not None and not isinstance(properties, dict):
+        # A declared object whose "properties" is not a map cannot be closed;
+        # left unstrictified it would ship a schema the API rejects on every call.
+        raise ValueError("'properties' must be a JSON object")
     if isinstance(properties, dict) and ("object" in types or declared is None):
         node["additionalProperties"] = False
         node["required"] = list(properties)
@@ -195,7 +199,12 @@ def handle_create(arguments: str) -> str:
         return f"error: parameters_json is not valid JSON: {exc}"
     if not isinstance(schema, dict) or schema.get("type") != "object":
         return "error: parameters_json must be a JSON Schema of type object"
-    _strictify(schema)
+    try:
+        _strictify(schema)
+    except RecursionError:
+        return "error: parameters_json is nested too deeply to process"
+    except ValueError as exc:
+        return f"error: invalid parameters_json: {exc}"
 
     code = args.get("python_code", "")
     try:

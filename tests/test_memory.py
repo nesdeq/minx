@@ -49,3 +49,38 @@ def test_cross_instance_persistence(tmp_path):
     FileMemory(tmp_path).save("persistent fact", core=True)
     fresh = FileMemory(tmp_path)
     assert fresh.digest() == "- persistent fact"
+
+
+def test_empty_save_refused_not_silently_lost(tmp_path):
+    m = FileMemory(tmp_path)
+    assert "nothing to save" in m.save("", core=True)
+    assert "nothing to save" in m.save("   ", core=True)
+    assert m.digest() is None and m.entries() == []
+
+
+def test_forget_matches_content_not_timestamp(tmp_path):
+    m = FileMemory(tmp_path)
+    m.save("prefers fish shell", core=False)
+    m.save("likes helix editor", core=False)
+    # The current year appears in every log timestamp but is not content.
+    year = m.entries()[0].split("-")[0].split()[-1] if m.entries() else ""
+    assert "removed 0" in m.forget("2026")
+    assert len(m.entries()) == 2
+    assert "removed 1" in m.forget("fish")  # content still matches
+    assert len(m.entries()) == 1
+
+
+def test_forget_empty_needle_refused(tmp_path):
+    m = FileMemory(tmp_path)
+    m.save("keep me", core=False)
+    assert "refusing" in m.forget("")
+    assert "refusing" in m.forget("   ")
+    assert len(m.entries()) == 1
+
+
+def test_search_nonpositive_cap_returns_all(tmp_path):
+    m = FileMemory(tmp_path)
+    for i in range(3):
+        m.save(f"note {i} about tea", core=False)
+    assert len(m.search("tea", 0)) == 3   # 0 must not hide real matches
+    assert len(m.search("tea", -1)) == 3  # negative must not drop the last

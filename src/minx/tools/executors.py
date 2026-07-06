@@ -222,6 +222,7 @@ def _truncate_pair(stdout: str, stderr: str, max_len: int | None) -> tuple[str, 
     """Caps combined stdout+stderr at the remaining budget, stdout first."""
     if max_len is None or len(stdout) + len(stderr) <= max_len:
         return stdout, stderr
+    max_len = max(0, max_len)  # a negative budget must truncate, never end-slice
     stdout = stdout[:max_len]
     return stdout, stderr[: max_len - len(stdout)]
 

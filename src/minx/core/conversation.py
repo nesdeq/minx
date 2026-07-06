@@ -61,7 +61,7 @@ class StatelessState:
         self.history: list[dict] = []
 
     def build_input(self, pending: list[dict]) -> list[dict]:
-        return self.history + pending
+        return self._trimmed_history() + pending
 
     def request_extras(self) -> dict:
         return {"store": False}
@@ -69,21 +69,32 @@ class StatelessState:
     def commit(self, sent: list[dict], response) -> None:
         self.history.extend(sent)
         self.history.extend(dump_item(item) for item in response.output)
-        self._trim_image_payloads()
 
-    def _trim_image_payloads(self) -> None:
-        """Keeps only the newest generated image's base64 in history.
+    def _trimmed_history(self) -> list[dict]:
+        """History for resending, with every generated image's base64 dropped
+        except the newest.
 
         store=false resends the whole history every call; without trimming,
-        each generated image would be re-uploaded on every later turn. The
-        newest one stays so edit-the-last-image flows keep working.
+        each generated image would be re-uploaded on every later turn. Trimming
+        produces a copy at send time and never mutates stored history, so a
+        mid-turn rollback (which truncates history by length) can never lose an
+        older image's payload. The newest image keeps its result so
+        edit-the-last-image flows keep working.
         """
-        images = [
-            item for item in self.history
-            if item.get("type") == "image_generation_call" and item.get("result")
-        ]
-        for item in images[:-1]:
-            item.pop("result", None)
+        newest_image = None
+        for i, item in enumerate(self.history):
+            if item.get("type") == "image_generation_call" and item.get("result"):
+                newest_image = i
+        trimmed: list[dict] = []
+        for i, item in enumerate(self.history):
+            if (
+                i != newest_image
+                and item.get("type") == "image_generation_call"
+                and item.get("result")
+            ):
+                item = {k: v for k, v in item.items() if k != "result"}
+            trimmed.append(item)
+        return trimmed
 
     def snapshot(self):
         return len(self.history)

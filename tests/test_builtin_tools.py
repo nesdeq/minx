@@ -1,0 +1,56 @@
+"""read_file bounds and the calc evaluator's arithmetic-only sandbox."""
+
+from minx.tools import builtin_tools as bt
+
+
+def _read(tmp_path, start, end):
+    p = tmp_path / "f.txt"
+    p.write_text("L1\nL2\nL3\nL4\nL5\n")
+    return bt.call_function(
+        "read_file", f'{{"path": "{p}", "start_line": {start}, "end_line": {end}}}'
+    )
+
+
+def test_read_file_zero_and_negative_start_clamp_to_top(tmp_path):
+    assert _read(tmp_path, 0, 2) == "L1\nL2\n"        # 0 clamps to line 1
+    assert _read(tmp_path, -3, 2) == "L1\nL2\n"       # negative does not index from end
+    assert _read(tmp_path, 2, "null") == "L2\nL3\nL4\nL5\n"
+    assert _read(tmp_path, 2, -1) == "L2\nL3\nL4\nL5\n"  # negative end clamps to EOF
+
+
+def test_read_file_missing_returns_error(tmp_path):
+    out = bt.call_function(
+        "read_file", '{"path": "/no/such/file", "start_line": null, "end_line": null}'
+    )
+    assert out.startswith("error:")
+
+
+def test_calc_rejects_non_arithmetic():
+    hostile = [
+        "__import__('os').system('id')", "().__class__", "open('x')", "abs(-1)",
+        "(1).bit_length()", "x", "[1,2][0]", "lambda: 0", "1 if 2 else 3",
+        "1 < 2", "1 and 2", "1 << 2", "~1", "1 ^ 2", "'a' * 3", "1j",
+    ]
+    for expr in hostile:
+        try:
+            bt.evaluate_expression(expr)
+            assert False, f"evaluator accepted {expr!r}"
+        except Exception:
+            pass
+
+
+def test_calc_correctness_and_zero_division():
+    assert bt.evaluate_expression("(2**10 - 1) // 7") == "146"
+    assert bt.evaluate_expression("2**64") == "18446744073709551616"
+    assert "ZeroDivisionError" in bt._calc({"expression": "1/0"})
+
+
+def test_calc_timeout_is_reported(monkeypatch):
+    import subprocess
+
+    def boom(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd="x", timeout=bt.CALC_TIMEOUT_SECONDS)
+
+    monkeypatch.setattr(bt.subprocess, "run", boom)
+    out = bt._calc({"expression": "2**2"})
+    assert out.startswith("error:") and "exceeded" in out

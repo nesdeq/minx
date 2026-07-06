@@ -150,6 +150,7 @@ class MarkdownStream:
             "```".startswith(window)
             or re.fullmatch(r"#{1,6}", window)
             or re.fullmatch(r" {0,4}[-*]?", window)
+            or window == ">"  # wait to see if a space follows before committing
         ):
             return None
         self._line_start = False

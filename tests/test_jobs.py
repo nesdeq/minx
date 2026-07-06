@@ -47,6 +47,17 @@ def test_check_job_unknown_id():
     assert out.startswith("error:")
 
 
+def test_check_job_cap_zero_returns_no_output(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui, "status", lambda msg: None)
+    job = jobs.start(["echo VISIBLE_MARKER"], tmp_path)
+    _wait(job)
+    out = builtin_tools.call_function(
+        "check_job", f'{{"job_id": {job.id}, "max_output_length": 0}}'
+    )
+    # cap 0 must return nothing, not the whole log via the log[-0:] trap.
+    assert "VISIBLE_MARKER" not in out.rsplit("output:\n", 1)[1]
+
+
 def test_failing_job_exit_code(tmp_path, monkeypatch):
     monkeypatch.setattr(ui, "status", lambda msg: None)
     job = jobs.start(["exit 3"], tmp_path)

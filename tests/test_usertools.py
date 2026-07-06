@@ -86,3 +86,35 @@ def test_strictify_nullable_object():
     inner = schema["properties"]["config"]
     assert inner["additionalProperties"] is False
     assert inner["required"] == ["depth"]
+
+
+def test_strictify_rejects_non_dict_properties():
+    import pytest
+    with pytest.raises(ValueError):
+        usertools._strictify({"type": "object", "properties": 5})
+    # nested, too: a malformed inner object must not slip through as unclosed
+    with pytest.raises(ValueError):
+        usertools._strictify(
+            {"type": "object", "properties": {"x": {"type": "object", "properties": "oops"}}}
+        )
+
+
+def test_handle_create_rejects_malformed_and_deep_schema():
+    import json
+    bad = json.dumps({"type": "object", "properties": 5})
+    out = usertools.handle_create(json.dumps({
+        "name": "t", "description": "d", "parameters_json": bad,
+        "python_code": "def run(args):\n    return ''",
+    }))
+    assert out.startswith("error: invalid parameters_json")
+
+    deep = {"type": "object", "properties": {}}
+    node = deep
+    for _ in range(2000):
+        node["properties"]["n"] = {"type": "object", "properties": {}}
+        node = node["properties"]["n"]
+    out = usertools.handle_create(json.dumps({
+        "name": "t", "description": "d", "parameters_json": json.dumps(deep),
+        "python_code": "def run(args):\n    return ''",
+    }))
+    assert out.startswith("error: parameters_json is nested too deeply")

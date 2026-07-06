@@ -73,3 +73,20 @@ def test_eof_hunk_on_newline_terminated_file():
 
 def test_eof_insertion_keeps_trailing_newline():
     assert apply_patch.apply_update("a\nb\nc\n", "@@\n+d\n*** End of File\n") == "a\nb\nc\nd\n"
+
+
+def test_anchor_preserves_whitespace_to_disambiguate():
+    # An anchor with trailing whitespace must locate the whitespace-bearing line,
+    # not a bare sibling that only matches after stripping.
+    original = "top\na  \nmid\na\nbot\n"
+    diff = "@@ a  \n mid\n+INSERTED\n"
+    assert apply_patch.apply_update(original, diff) == "top\na  \nmid\nINSERTED\na\nbot\n"
+
+
+def test_crlf_file_keeps_consistent_line_endings():
+    patched = apply_patch.apply_update("a\r\nb\r\nc\r\n", "@@\n-b\n+B\n")
+    assert patched == "a\r\nB\r\nc\r\n"  # replacement line is CRLF, not a stray LF
+
+
+def test_crlf_create_uses_crlf():
+    assert apply_patch.apply_create("+a\r\n+b\r\n") == "a\r\nb\r\n"

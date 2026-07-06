@@ -19,6 +19,8 @@ from zoneinfo import ZoneInfo
 from minx import memory
 from minx.tools import jobs
 
+CALC_TIMEOUT_SECONDS = 10.0  # user-approved 2026-07-06; bounds runaway arithmetic
+
 FUNCTION_DEFINITIONS: list[dict] = [
     {
         "type": "function",
@@ -186,7 +188,11 @@ def _read_file(args: dict) -> str:
     if start is None and end is None:
         return text
     lines = text.splitlines(keepends=True)
-    return "".join(lines[(start or 1) - 1 : end if end is not None else len(lines)])
+    # Clamp to the 1-based contract: a zero or negative bound must not index
+    # from the end of the file the way a bare Python slice would.
+    lo = max(1, start) - 1 if start is not None else 0
+    hi = end if end is not None and end >= 0 else len(lines)
+    return "".join(lines[lo:hi])
 
 
 def _list_dir(args: dict) -> str:
@@ -222,19 +228,23 @@ def evaluate_expression(expression: str) -> str:
 
 
 def _calc(args: dict) -> str:
-    # A subprocess keeps huge big-int arithmetic interruptible: Ctrl+C kills
-    # the child instead of freezing the REPL inside an unbreakable pow().
-    proc = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "import sys; from minx.tools.builtin_tools import evaluate_expression; "
-            "print(evaluate_expression(sys.argv[1]), end='')",
-            args["expression"],
-        ],
-        capture_output=True,
-        text=True,
-    )
+    # A subprocess isolates the arithmetic: Ctrl+C or the timeout kills the
+    # child instead of freezing the REPL inside an unbreakable pow().
+    try:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys; from minx.tools.builtin_tools import evaluate_expression; "
+                "print(evaluate_expression(sys.argv[1]), end='')",
+                args["expression"],
+            ],
+            capture_output=True,
+            text=True,
+            timeout=CALC_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        return f"error: calculation exceeded {CALC_TIMEOUT_SECONDS:g}s and was stopped"
     if proc.returncode != 0:
         detail = proc.stderr.strip().splitlines()
         return f"error: {detail[-1] if detail else 'evaluation failed'}"
@@ -248,7 +258,7 @@ def _check_job(args: dict) -> str:
     log = jobs.read_log(job)
     cap = args.get("max_output_length")
     if cap is not None:
-        log = log[-cap:]
+        log = log[-cap:] if cap > 0 else ""  # cap 0 means none, not log[-0:]==all
     return (
         f"job {job.id}: {jobs.describe(job)}\n"
         f"commands: {'; '.join(job.commands)}\n"
