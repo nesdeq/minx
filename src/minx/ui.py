@@ -9,11 +9,15 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 
 from minx.settings import WEB_SEARCH_PRICE_PER_CALL, price_for
 
 _color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 _line_start = True
+# Background threads (auto-memory, stall watchdog) also print; the RLock keeps
+# whole lines atomic so concurrent writes cannot tear each other.
+_write_lock = threading.RLock()
 
 RESET, BOLD, DIM, ITALIC = "\033[0m", "\033[1m", "\033[2m", "\033[3m"
 CYAN, YELLOW, RED, GREEN, MAGENTA = "\033[36m", "\033[33m", "\033[31m", "\033[32m", "\033[35m"
@@ -34,19 +38,22 @@ def _raw(text: str) -> None:
     global _line_start
     if not text:
         return
-    sys.stdout.write(text)
-    sys.stdout.flush()
-    _line_start = text.endswith("\n")
+    with _write_lock:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+        _line_start = text.endswith("\n")
 
 
 def ensure_line_start() -> None:
-    if not _line_start:
-        _raw("\n")
+    with _write_lock:
+        if not _line_start:
+            _raw("\n")
 
 
 def _line(text: str) -> None:
-    ensure_line_start()
-    _raw(text + "\n")
+    with _write_lock:
+        ensure_line_start()
+        _raw(text + "\n")
 
 
 def status(msg: str) -> None:
@@ -99,12 +106,20 @@ def confirm(prompt: str, auto_yes: bool = False) -> bool:
         info(f"{prompt} [auto-approved]")
         return True
     ensure_line_start()
+    if _color:
+        # \001/\002 mark zero-width spans so readline keeps the prompt width right
+        styled = f"\001{BOLD}{YELLOW}\002{prompt} [y/N] \001{RESET}\002"
+    else:
+        styled = f"{prompt} [y/N] "
+    global _line_start
+    _line_start = False  # the prompt leaves the cursor mid-line until Enter
     try:
-        reply = input(paint(f"{prompt} [y/N] ", BOLD, YELLOW))
+        reply = input(styled)
     except EOFError:
         return False
-    global _line_start
-    _line_start = True  # the user's Enter ended the line
+    _line_start = True
+    if not sys.stdin.isatty() and reply:
+        info(f"[stdin] {reply}")  # piped input is invisible; echo what was consumed
     return reply.strip().lower() in ("y", "yes")
 
 

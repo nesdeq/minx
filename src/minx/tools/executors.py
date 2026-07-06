@@ -113,6 +113,7 @@ def _shell_call(item, settings: Settings) -> dict:
         )
     else:
         deadline = time.monotonic() + timeout_ms / 1000 if timeout_ms else None
+        remaining_cap = max_len  # combined stdout+stderr budget for the whole call
         for cmd in commands:
             remaining = deadline - time.monotonic() if deadline else None
             if remaining is not None and remaining <= 0:
@@ -128,7 +129,9 @@ def _shell_call(item, settings: Settings) -> dict:
                 stdout = _as_text(exc.stdout)
                 stderr = _as_text(exc.stderr)
                 outcome = {"type": "timeout"}
-            stdout, stderr = _truncate_pair(stdout, stderr, max_len)
+            stdout, stderr = _truncate_pair(stdout, stderr, remaining_cap)
+            if remaining_cap is not None:
+                remaining_cap -= len(stdout) + len(stderr)
             entries.append({"stdout": stdout, "stderr": stderr, "outcome": outcome})
 
     result: dict = {"type": "shell_call_output", "call_id": item.call_id, "output": entries}
@@ -146,7 +149,7 @@ def _as_text(data) -> str:
 
 
 def _truncate_pair(stdout: str, stderr: str, max_len: int | None) -> tuple[str, str]:
-    """Caps combined stdout+stderr at max_len characters, stdout first."""
+    """Caps combined stdout+stderr at the remaining budget, stdout first."""
     if max_len is None or len(stdout) + len(stderr) <= max_len:
         return stdout, stderr
     stdout = stdout[:max_len]

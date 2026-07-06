@@ -9,6 +9,7 @@ Deep reference: [docs/openai.md](docs/openai.md). Memory design:
 ```sh
 python -m venv .venv
 .venv/bin/pip install -e .
+.venv/bin/python -m spacy download en_core_web_sm   # entity linking model
 export OPENAI_API_KEY=sk-...
 ```
 
@@ -38,8 +39,9 @@ docs/         API research and design notes
 |---|---|---|
 | Streaming (text, reasoning, tool status, partial images) | on | `--no-reasoning` |
 | Prompt caching (`prompt_cache_key`, `24h` retention, stats) | on | `/set cache_retention` |
-| State: `chain` / `stateless` / `conversation` | chain | `--state`, `/state` |
-| Function tools (strict): time, read_file, list_dir, calc | on | `/tool functions` |
+| State: `stateless` / `chain` / `conversation` | stateless (nothing retrievable stored at OpenAI) | `--state`, `/state` |
+| Function tools (strict): get_local_time, read_file, list_dir, calc | on | `/tool functions` |
+| Model-created tools: `create_tool`, persisted in `~/.minx/tools/` | on (creation always prompts) | `--no-usertools`, `/tool rm <name>` |
 | Custom tool: `run_python` (approval-gated) | on | `/tool python` |
 | Web search + citations + sources | on | `--search-context`, `--allow-domain`, `--block-domain` |
 | Image gen (partials, edits, input images) -> `minx-out/` | on | `--image-*`, `/image`, `/attach` |
@@ -51,15 +53,15 @@ docs/         API research and design notes
 | Reasoning effort / verbosity / summaries | model default | `--effort`, `--verbosity`, `--summary` |
 | Cost + token accounting | on | `/usage`, `/tokens`, `/compact` |
 | Memory: core digest (in instructions) + archive tools | mem0 backend (file fallback) | `--memory {off,file,mem0}`, `/memory`, `/remember` |
-| Memory auto-extraction (mem0, post-turn, background) | off | `--auto-memory` |
+| Memory auto-extraction (mem0, post-turn, background) | on with mem0 | `--no-auto-memory` |
 | JSONL wire log | off | `--log-json`, `/json on` |
 | Auto-approve side effects | off | `-y` |
 
 ## Slash commands
 
-`/help /new /model /effort /verbosity /summary /reasoning /state /system
+`/help /exit /quit /new /model /effort /verbosity /summary /reasoning /state /system
 /tools /tool /image /mcp /files /attach /memory /remember /set /tokens
-/compact /usage /id /json /save /exit`
+/compact /usage /id /json /save`
 
 ## Constraints
 
@@ -70,4 +72,4 @@ docs/         API research and design notes
 - Tool toggles change the prompt prefix: cache restarts next call.
 - Excluded: `computer_use` (needs display driver), `tool_search` (gpt-5.4+).
 - Memory lives in `~/.minx/` (`memory.md` digest+log; mem0 adds embedded
-  Qdrant + SQLite). Design rationale: [mem0plan.md](mem0plan.md).
+  Qdrant + SQLite). Design rationale: [docs/mem0plan.md](docs/mem0plan.md).

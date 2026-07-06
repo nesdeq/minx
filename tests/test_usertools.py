@@ -8,7 +8,7 @@ def _definition() -> dict:
         "type": "function",
         "name": "word_count",
         "description": "Count words.",
-        "strict": True,  # regression: json.dumps wrote 'true', breaking reload
+        "strict": True,  # must round-trip as Python True; JSON true breaks ast reload
         "parameters": {
             "type": "object",
             "properties": {"text": {"type": ["string", "null"]}},
@@ -37,7 +37,9 @@ def test_configure_loads_rendered_tool(tmp_path):
         assert usertools.definitions() == [_definition()]
         assert usertools.run("word_count", '{"text": "one two three"}') == "3"
     finally:
-        usertools.configure(tmp_path)  # leave a clean registry state
+        empty = tmp_path / "empty"
+        empty.mkdir(exist_ok=True)
+        usertools.configure(empty)  # leave the module registry empty
 
 
 def test_strictify_nested_objects():
@@ -53,3 +55,34 @@ def test_strictify_nested_objects():
     inner = schema["properties"]["outer"]
     assert inner["additionalProperties"] is False
     assert inner["required"] == ["inner"]
+
+
+def test_strictify_survives_property_named_properties():
+    schema = {
+        "type": "object",
+        "properties": {"properties": {"type": "string"}, "other": {"type": "integer"}},
+    }
+    usertools._strictify(schema)
+    assert schema["required"] == ["properties", "other"]
+    assert schema["properties"]["properties"] == {"type": "string"}
+    assert schema["properties"]["other"] == {"type": "integer"}
+
+
+def test_strictify_object_without_properties():
+    schema = {"type": "object"}
+    usertools._strictify(schema)
+    assert schema["additionalProperties"] is False
+    assert schema["required"] == []
+
+
+def test_strictify_nullable_object():
+    schema = {
+        "type": "object",
+        "properties": {
+            "config": {"type": ["object", "null"], "properties": {"depth": {"type": "integer"}}}
+        },
+    }
+    usertools._strictify(schema)
+    inner = schema["properties"]["config"]
+    assert inner["additionalProperties"] is False
+    assert inner["required"] == ["depth"]

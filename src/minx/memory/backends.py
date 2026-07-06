@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime as dt
 import getpass
 import os
+import warnings
 from pathlib import Path
 
 CORE_HEADER = "## Core"
@@ -73,7 +74,9 @@ class FileMemory:
     def search(self, query: str, max_results: int | None) -> list[str]:
         core, log = self._sections()
         candidates = [f"[core] {e}" for e in core]
-        candidates += [f"[{e.split(': ', 1)[0]}] {e.split(': ', 1)[-1]}" for e in reversed(log)]
+        for e in reversed(log):
+            stamp, sep, rest = e.partition(": ")
+            candidates.append(f"[{stamp}] {rest}" if sep else f"[log] {e}")
         tokens = [t for t in query.lower().split() if t]
         scored = []
         for position, entry in enumerate(candidates):
@@ -120,6 +123,11 @@ class Mem0Memory:
             ) from exc
         self.file = FileMemory(directory)
         self.user_id = user_id or getpass.getuser()
+        # Embedded Qdrant cannot use payload indexes; mem0 warns about that on
+        # every collection open, which is noise for a deliberate local setup.
+        warnings.filterwarnings(
+            "ignore", message="Payload indexes have no effect in the local Qdrant"
+        )
         self.mem = Mem0.from_config(
             {
                 "vector_store": {
@@ -142,6 +150,9 @@ class Mem0Memory:
                 "history_db_path": str(directory / "mem0-history.db"),
             }
         )
+        # Eager warmup: loads spaCy, fastembed, and the Qdrant collection now
+        # rather than lazily inside the first turn (no-lazy-loading policy).
+        self.mem.search("warmup", filters={"user_id": self.user_id}, top_k=1)
 
     def digest(self) -> str | None:
         return self.file.digest()

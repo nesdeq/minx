@@ -40,7 +40,7 @@ def download_container_files(
                 file_id, container_id=container_id
             )
             out_dir.mkdir(parents=True, exist_ok=True)
-            target = out_dir / (filename or file_id)
+            target = out_dir / (Path(filename).name or file_id)
             target.write_bytes(content.read())
             ui.status(f"container file saved: {target}")
         except Exception as exc:

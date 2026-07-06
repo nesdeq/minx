@@ -268,7 +268,7 @@ arguments}` (arguments is a JSON string); reply with
 content list (text/image/file parts). With chains send only the outputs +
 `previous_response_id`; with manual history echo every output item
 (reasoning included) before the outputs.
-**minx:** local_tools.py ships four strict tools (`get_local_time`,
+**minx:** tools/builtin_tools.py ships four strict tools (`get_local_time`,
 `read_file`, `list_dir`, `calc`); executors.py runs the loop, returning
 error strings to the model on failure. (live) Verified.
 
@@ -613,10 +613,10 @@ strings, the run-until-no-work loop, stable cache keys.
 | Prompt caching (key, retention, stats) | leveraged | settings.py, engine.py, ui.py |
 | Chain / stateless / conversation state | leveraged | conversation.py, `--state`, `/state` |
 | Reasoning effort/summary/context, verbosity | leveraged | `--effort`, `/effort`, `/set` |
-| Function calling (strict) | leveraged | local_tools.py, executors.py |
+| Function calling (strict) | leveraged | tools/builtin_tools.py, tools/executors.py |
 | Custom tool (freeform) | leveraged | run_python |
 | Web search + citations + sources | leveraged | toolkit.py, events.py, ui.py |
-| Image generation + partials + edits + input images | leveraged | toolkit.py, events.py, files.py |
+| Image generation + partials + edits + input images | leveraged | core/toolkit.py, core/events.py, core/content.py |
 | Local shell contract | leveraged | executors.py |
 | apply_patch + V4A engine | leveraged | apply_patch.py, executors.py |
 | Code interpreter + artifact download | leveraged | toolkit.py, stores.py |

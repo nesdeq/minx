@@ -45,7 +45,6 @@ def test_update_eof_hunk():
 +    return (msg + name).upper()
 *** End of File
 """
-    base = ORIGINAL.rstrip("\n").replace('return msg + name\n\ndef', 'return msg + name\n\ndef')
     patched = apply_patch.apply_update(ORIGINAL.rstrip("\n"), diff)
     assert patched.rstrip("\n").endswith("return (msg + name).upper()")
 
@@ -64,3 +63,13 @@ def test_trailing_newline_is_terminator_not_context():
     # A newline-terminated diff must not grow a phantom empty context line.
     diff = "@@\n-c\n+C\n*** End of File\n"
     assert apply_patch.apply_update("a\nb\nc", diff) == "a\nb\nC"
+
+
+def test_eof_hunk_on_newline_terminated_file():
+    # split("\n") leaves a "" sentinel for the final newline; the EOF hunk
+    # must anchor to the content lines above it.
+    assert apply_patch.apply_update("a\nb\nc\n", "@@\n-c\n+C\n*** End of File\n") == "a\nb\nC\n"
+
+
+def test_eof_insertion_keeps_trailing_newline():
+    assert apply_patch.apply_update("a\nb\nc\n", "@@\n+d\n*** End of File\n") == "a\nb\nc\nd\n"

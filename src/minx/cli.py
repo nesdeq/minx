@@ -15,7 +15,7 @@ try:
 except ImportError:
     pass
 
-from openai import OpenAI, OpenAIError
+from openai import APIError, APIStatusError, OpenAI, OpenAIError
 
 from minx import commands
 from minx.core import conversation
@@ -26,9 +26,11 @@ from minx import ui
 from minx.tools import usertools
 from minx.settings import (
     CACHE_RETENTIONS,
+    DEFAULT_MODEL,
     EFFORTS,
     IMAGE_BACKGROUNDS,
     IMAGE_FORMATS,
+    IMAGE_FIDELITIES,
     IMAGE_QUALITIES,
     IMAGE_SIZES,
     MEMORY_MODES,
@@ -53,15 +55,19 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "generation, local shell, apply_patch, code interpreter, file search, "
         "remote MCP, and all three conversation state modes.",
     )
-    p.add_argument("-m", "--model", help="model id (default gpt-5.1)")
+    p.add_argument("-m", "--model", help=f"model id (default {DEFAULT_MODEL})")
     p.add_argument("-p", "--prompt", help="one-shot prompt: run a single turn and exit")
     p.add_argument("--system", help="replace the default system instructions")
     p.add_argument("--system-file", help="read system instructions from a file")
     p.add_argument("--effort", choices=EFFORTS, help="reasoning effort")
     p.add_argument("--verbosity", choices=VERBOSITIES, help="text verbosity")
     p.add_argument("--summary", choices=SUMMARIES, help="reasoning summary style")
-    p.add_argument("--reasoning-context", choices=REASONING_CONTEXTS)
-    p.add_argument("--state", choices=STATE_MODES, help="conversation state mode")
+    p.add_argument("--reasoning-context", choices=REASONING_CONTEXTS,
+                   help="which reasoning items replay on later turns")
+    p.add_argument("--state", choices=STATE_MODES,
+                   help="conversation state mode (default stateless: no server-side thread)")
+    p.add_argument("--stall-notice", type=float, metavar="SECONDS",
+                   help="notice after this much mid-stream silence (0 disables)")
     p.add_argument("--temperature", type=float, help="only honored at effort none")
     p.add_argument("--top-p", type=float, help="only honored at effort none")
     p.add_argument("--max-output-tokens", type=int)
@@ -74,7 +80,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument(
         "--mcp",
         action="append",
-        metavar="LABEL=URL[;auth=TOKEN][;approve=never]",
+        metavar="LABEL=URL[;auth=TOKEN][;approve=always|never]",
         help="add a remote MCP server (repeatable)",
     )
     p.add_argument("--vector-store", action="append", help="attach a vector store id")
@@ -83,7 +89,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--image-quality", choices=IMAGE_QUALITIES)
     p.add_argument("--image-format", choices=IMAGE_FORMATS)
     p.add_argument("--image-background", choices=IMAGE_BACKGROUNDS)
-    p.add_argument("--image-fidelity", choices=("low", "high"))
+    p.add_argument("--image-fidelity", choices=IMAGE_FIDELITIES)
     p.add_argument("--image-partials", type=int, choices=(0, 1, 2, 3))
     p.add_argument("--search-context", choices=SEARCH_CONTEXT_SIZES)
     p.add_argument("--allow-domain", action="append", help="web search domain allowlist")
@@ -91,8 +97,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--ci-memory", choices=("1g", "4g", "16g", "64g"))
     p.add_argument("--out-dir", help="directory for images, downloads, logs")
     p.add_argument("--memory", choices=MEMORY_MODES, help="memory backend (default mem0)")
-    p.add_argument("--auto-memory", action="store_true",
-                   help="post-turn mem0 extraction (needs --memory mem0)")
+    p.add_argument("--auto-memory", action=argparse.BooleanOptionalAction, default=None,
+                   help="post-turn mem0 extraction (default on with the mem0 backend)")
     p.add_argument("--memory-dir", help="memory location (default ~/.minx)")
     p.add_argument("--memory-user", help="mem0 user id (default OS user)")
     p.add_argument("--no-usertools", action="store_true",
@@ -100,7 +106,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--no-reasoning", action="store_true", help="hide reasoning summaries")
     p.add_argument("--log-json", action="store_true", help="log requests/responses as JSONL")
     p.add_argument("-y", "--yes", action="store_true", help="auto-approve local side effects")
-    p.add_argument("--no-color", action="store_true")
+    p.add_argument("--no-color", action="store_true", help="disable ANSI colors")
     return p.parse_args(argv)
 
 
@@ -114,7 +120,7 @@ def _parse_mcp(spec: str) -> McpServer:
         key, _, value = token.partition("=")
         if key == "auth" and value:
             server.authorization = value
-        elif key == "approve" and value:
+        elif key == "approve" and value in ("always", "never"):
             server.require_approval = value
         else:
             raise ValueError(f"unknown --mcp option {token!r}")
@@ -139,6 +145,8 @@ def build_settings(args: argparse.Namespace) -> Settings:
         s.reasoning_context = args.reasoning_context
     if args.state:
         s.state_mode = args.state
+    if args.stall_notice is not None:
+        s.stall_notice_seconds = args.stall_notice
     if args.temperature is not None:
         s.temperature = args.temperature
     if args.top_p is not None:
@@ -191,8 +199,8 @@ def build_settings(args: argparse.Namespace) -> Settings:
         s.out_dir = Path(args.out_dir)
     if args.memory:
         s.memory = args.memory
-    if args.auto_memory:
-        s.auto_memory = True
+    if args.auto_memory is not None:
+        s.auto_memory = args.auto_memory
     if args.memory_dir:
         s.memory_dir = Path(args.memory_dir).expanduser()
     if args.memory_user:
@@ -237,6 +245,14 @@ def main(argv: list[str] | None = None) -> None:
     except OpenAIError as exc:
         ui.error(f"{exc} (is OPENAI_API_KEY set?)")
         sys.exit(1)
+    try:
+        client.models.retrieve(settings.model)  # eager: fail on bad key/model now
+    except APIStatusError as exc:
+        ui.error(f"cannot use model {settings.model!r}: {exc}")
+        sys.exit(1)
+    except APIError as exc:
+        ui.error(f"cannot reach the API: {exc}")
+        sys.exit(1)
 
     try:
         memory.configure(settings)
@@ -246,10 +262,15 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(2)
         ui.warn(f"{exc}; falling back to file memory")
         settings.memory = "file"
-        memory.configure(settings)
+        try:
+            memory.configure(settings)
+        except memory.MemoryBackendError as fallback_exc:
+            ui.error(str(fallback_exc))
+            sys.exit(2)
     backend = memory.get()
     if settings.auto_memory and (backend is None or backend.kind != "mem0"):
-        ui.warn("auto memory requires --memory mem0; disabled")
+        if args.auto_memory:  # explicitly requested, so say why it cannot work
+            ui.warn("auto memory requires the mem0 backend; disabled")
         settings.auto_memory = False
     if backend is not None:
         settings.memory_digest = backend.digest()
@@ -260,21 +281,32 @@ def main(argv: list[str] | None = None) -> None:
     repl = engine.Repl(client, settings, state, conversation.SessionUsage())
 
     if args.prompt:
-        repl.transcript.append(("you", args.prompt))
-        engine.run_turn(repl, [content.user_message(args.prompt, [])])
-        memory.flush()
+        try:
+            repl.transcript.append(("you", args.prompt))
+            engine.run_turn(repl, [content.user_message(args.prompt, [])])
+        finally:
+            memory.flush()
         return
 
     banner(repl)
+    try:
+        _repl_loop(repl)
+    finally:
+        memory.flush()
+    if repl.usage.calls:
+        ui.info("session: " + repl.usage.summary())
+
+
+def _repl_loop(repl: engine.Repl) -> None:
     while True:
         ui.ensure_line_start()
         try:
             line = input(ui.prompt_string())
         except EOFError:
-            print()
+            ui.newline()
             break
         except KeyboardInterrupt:
-            print()
+            ui.newline()
             continue
         line = line.strip()
         if not line:
@@ -286,11 +318,15 @@ def main(argv: list[str] | None = None) -> None:
         repl.transcript.append(("you", line))
         items = [content.user_message(line, repl.attachments)]
         repl.attachments = []
-        engine.run_turn(repl, items)
-
-    memory.flush()
-    if repl.usage.calls:
-        ui.info("session: " + repl.usage.summary())
+        try:
+            engine.run_turn(repl, items)
+        except KeyboardInterrupt:
+            ui.ensure_line_start()
+            ui.warn("turn interrupted")
+        except Exception as exc:
+            # last resort: the REPL must survive any turn
+            ui.ensure_line_start()
+            ui.error(f"unexpected error: {type(exc).__name__}: {exc}")
 
 
 if __name__ == "__main__":

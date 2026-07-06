@@ -19,6 +19,7 @@ from minx.settings import (
     EFFORTS,
     IMAGE_BACKGROUNDS,
     IMAGE_FORMATS,
+    IMAGE_FIDELITIES,
     IMAGE_QUALITIES,
     IMAGE_SIZES,
     McpServer,
@@ -52,7 +53,7 @@ HELP = """\
 /exit, /quit                leave (Ctrl+D works too)
 /new                        reset the conversation thread
 /model [id]                 show or switch the model
-/effort [none|low|medium|high|off]   reasoning effort (off = model default)
+/effort [none|minimal|low|medium|high|xhigh|off]  reasoning effort (off = model default)
 /verbosity [low|medium|high|off]     text verbosity
 /summary [auto|concise|detailed]     reasoning summary style
 /reasoning [on|off]         show or hide reasoning summaries
@@ -63,14 +64,14 @@ HELP = """\
 /tool rm <name>             delete a model-created user tool
 /image [key value]          image tool settings (model size quality format
                             background fidelity partials)
-/mcp add <label> <url> [auth <token>] [approve never]
-/mcp rm <label>             manage remote MCP servers
-/files add <path>           upload into the vector store (enables file_search)
-/files store <id>           attach an existing vector store
+/mcp [add <label> <url> [auth <token>] [approve always|never] | rm <label>]
+                            manage remote MCP servers; bare /mcp lists them
+/files [add <path> | store <id>]  vector stores for file_search; bare /files
+                            lists attached store ids
 /attach <path>              queue an image/PDF for the next message
 /set <key> <value>          temperature top_p max_output_tokens service_tier
                             cache_retention reasoning_context tool_choice
-                            web_context parallel
+                            web_context parallel stall_notice
 /memory                     memory status; subcommands: list, search <q>,
                             add <text>, core <text>, forget <id|text>, reload
 /remember <text>            shorthand for /memory add
@@ -101,6 +102,13 @@ def handle(repl, line: str) -> bool:
     except OSError as exc:
         ui.error(str(exc))
         return True
+    except ValueError as exc:
+        ui.warn(str(exc))
+        return True
+    except KeyboardInterrupt:
+        ui.ensure_line_start()
+        ui.warn("command interrupted")
+        return True
 
 
 def _help(repl, arg: str):
@@ -122,7 +130,7 @@ def _model(repl, arg: str):
         return
     repl.settings.model = arg
     note = "" if price_for(arg) else " (no local price data; costs will not be estimated)"
-    ui.status(f"model set to {arg}{note}")
+    ui.status(f"model = {arg}{note}")
 
 
 def _choice_setter(attr: str, choices: tuple, clearable: bool = True):
@@ -179,7 +187,7 @@ def _tools(repl, arg: str):
             extra = " (needs /mcp add)"
         ui.info(f"  {mark}  {key}{extra}")
     if repl.settings.usertools:
-        ui.info(f"  on   create_tool (model-made tools; {usertools.count()} registered)")
+        ui.info(f"  on   create_tool (model-created tools; {usertools.count()} registered)")
         for line in usertools.listing():
             ui.info(f"         {line}")
 
@@ -206,7 +214,7 @@ def _tool(repl, arg: str):
         repl.settings.enabled_tools.add(key)
     else:
         repl.settings.enabled_tools.discard(key)
-    ui.status(f"{key} {'enabled' if turn_on else 'disabled'} (tool prefix changed; cache resets)")
+    ui.status(f"{key} {'enabled' if turn_on else 'disabled'} (prompt prefix changed; cache resets next call)")
 
 
 def _image(repl, arg: str):
@@ -229,7 +237,7 @@ def _image(repl, arg: str):
         "quality": IMAGE_QUALITIES,
         "format": IMAGE_FORMATS,
         "background": IMAGE_BACKGROUNDS,
-        "fidelity": ("low", "high"),
+        "fidelity": IMAGE_FIDELITIES,
     }
     if key == "model":
         img.model = None if value in ("off", "default") else value
@@ -263,7 +271,7 @@ def _mcp(repl, arg: str):
             if rest[0] == "auth" and len(rest) > 1:
                 server.authorization = rest[1]
                 rest = rest[2:]
-            elif rest[0] == "approve" and len(rest) > 1:
+            elif rest[0] == "approve" and len(rest) > 1 and rest[1] in ("always", "never"):
                 server.require_approval = rest[1]
                 rest = rest[2:]
             else:
@@ -286,7 +294,7 @@ def _mcp(repl, arg: str):
         if not repl.settings.mcp_servers:
             ui.info("  no MCP servers configured")
     else:
-        ui.warn("usage: /mcp add <label> <url> [auth <token>] [approve never] | /mcp rm <label>")
+        ui.warn("usage: /mcp add <label> <url> [auth <token>] [approve always|never] | /mcp rm <label>")
 
 
 def _files(repl, arg: str):
@@ -323,11 +331,11 @@ def _set(repl, arg: str):
         if key == "temperature":
             s.temperature = None if value == "off" else float(value)
             if s.temperature is not None and not s.sampling_allowed():
-                ui.warn("temperature is only honored while reasoning effort is none")
+                ui.warn("temperature is honored only at reasoning effort none; pre-5.1 reasoning models reject it outright")
         elif key == "top_p":
             s.top_p = None if value == "off" else float(value)
             if s.top_p is not None and not s.sampling_allowed():
-                ui.warn("top_p is only honored while reasoning effort is none")
+                ui.warn("top_p is honored only at reasoning effort none; pre-5.1 reasoning models reject it outright")
         elif key == "max_output_tokens":
             s.max_output_tokens = None if value == "off" else int(value)
         elif key == "service_tier":
@@ -356,7 +364,12 @@ def _set(repl, arg: str):
                 return
             s.web_context_size = None if value == "off" else value
         elif key == "parallel":
+            if value not in ("true", "false", "off"):
+                ui.warn("expected true, false, or off")
+                return
             s.parallel_tool_calls = None if value == "off" else value == "true"
+        elif key == "stall_notice":
+            s.stall_notice_seconds = 0.0 if value == "off" else float(value)
         else:
             ui.warn(f"unknown key {key!r}")
             return
@@ -380,7 +393,7 @@ def _memory(repl, arg: str):
         ui.info(f"backend: {backend.kind} | digest: {digest} | auto: {auto} | dir: {repl.settings.memory_dir}")
         ui.info("usage: /memory list | search <q> | add <text> | core <text> | forget <id|text> | reload")
     elif sub == "list":
-        lines = backend.entries()
+        lines = memory.list_entries()
         for line in lines:
             ui.info(f"  {line}")
         if not lines:
@@ -392,10 +405,10 @@ def _memory(repl, arg: str):
     elif sub == "core" and rest:
         ui.status(memory.tool_save(rest, True) + " (run /memory reload to refresh the digest)")
     elif sub == "forget" and rest:
-        ui.status(backend.forget(rest))
+        ui.status(memory.forget(rest))
     elif sub == "reload":
         repl.settings.memory_digest = backend.digest()
-        ui.status("digest reloaded (prompt prefix changes; cache resets next call)")
+        ui.status("digest reloaded (prompt prefix changed; cache resets next call)")
     else:
         ui.warn("usage: /memory [list | search <q> | add <text> | core <text> | forget <id|text> | reload]")
 
@@ -412,6 +425,13 @@ def _tokens(repl, arg: str):
         repl.settings, repl.state, repl.state.build_input([])
     )
     subset = {k: v for k, v in request.items() if k in _COUNT_KEYS}
+    if not subset.get("input"):
+        # The endpoint requires input, previous_response_id, or prompt; with
+        # nothing to chain on, one space stands in for an empty message.
+        if subset.get("previous_response_id"):
+            subset.pop("input", None)
+        else:
+            subset["input"] = " "
     result = repl.client.responses.input_tokens.count(**subset)
     ui.info(f"input tokens for the current prefix: {result.input_tokens:,}")
 

@@ -92,7 +92,11 @@ def configure(directory: Path) -> None:
     for path in sorted(_dir.glob("*.py")):
         try:
             definition = _read_definition(path)
-            _registry[definition["name"]] = (definition, path)
+            name = definition["name"]
+            if name in _reserved_names():
+                ui.warn(f"skipping user tool {path.name}: reserved name {name!r}")
+                continue
+            _registry[name] = (definition, path)
         except Exception as exc:
             ui.warn(f"skipping user tool {path.name}: {type(exc).__name__}: {exc}")
 
@@ -137,17 +141,37 @@ def remove(name: str) -> bool:
 
 
 def _strictify(node) -> None:
-    """Recursive strict-mode fixup: closed objects, every property required."""
-    if isinstance(node, dict):
-        if node.get("type") == "object" or "properties" in node:
-            properties = node.setdefault("properties", {})
-            node["additionalProperties"] = False
-            node["required"] = list(properties)
-        for value in node.values():
-            _strictify(value)
-    elif isinstance(node, list):
+    """Recursive strict-mode fixup: closed objects, every property required.
+
+    Recursion is structural (property values, items, $defs, unions), never a
+    blind walk of dict values: a parameter literally named "properties" must
+    not be mistaken for a schema keyword.
+    """
+    if isinstance(node, list):
         for value in node:
             _strictify(value)
+        return
+    if not isinstance(node, dict):
+        return
+    properties = node.get("properties")
+    declared = node.get("type")
+    types = declared if isinstance(declared, list) else [declared]
+    if "object" in types and properties is None:
+        properties = node["properties"] = {}
+    if isinstance(properties, dict) and ("object" in types or declared is None):
+        node["additionalProperties"] = False
+        node["required"] = list(properties)
+        for prop_schema in properties.values():
+            _strictify(prop_schema)
+    if "items" in node:
+        _strictify(node["items"])
+    defs = node.get("$defs")
+    if isinstance(defs, dict):
+        for value in defs.values():
+            _strictify(value)
+    for key in ("anyOf", "oneOf", "allOf"):
+        if isinstance(node.get(key), list):
+            _strictify(node[key])
 
 
 def handle_create(arguments: str) -> str:

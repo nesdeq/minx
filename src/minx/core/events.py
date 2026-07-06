@@ -7,6 +7,8 @@ types are ignored for forward compatibility.
 
 from __future__ import annotations
 
+import threading
+import time
 from dataclasses import dataclass, field
 
 from minx.core import content
@@ -53,10 +55,61 @@ _ITEM_ADDED_LABELS = {
 }
 
 
+class _StallWatchdog:
+    """One dim notice when the stream goes silent past the threshold.
+
+    The threshold lives in Settings (user-approved); 0 disables. Resets on
+    every event, so each distinct stall notifies once.
+    """
+
+    def __init__(self, threshold: float) -> None:
+        self.threshold = threshold
+        self._last = time.monotonic()
+        self._notified = False
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> "_StallWatchdog":
+        if self.threshold > 0:
+            self._thread.start()
+        return self
+
+    def beat(self) -> None:
+        self._last = time.monotonic()
+        self._notified = False
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join()
+
+    def _run(self) -> None:
+        while True:
+            silent = time.monotonic() - self._last
+            if silent >= self.threshold and not self._notified:
+                ui.status("still waiting on the model...")
+                self._notified = True
+            wait = self.threshold if self._notified else self.threshold - silent
+            if self._stop.wait(wait):
+                return
+
+
 def render_stream(stream, ctx: StreamContext):
     """Consumes the event iterator; returns the final Response or None on error."""
     final = None
+    watchdog = _StallWatchdog(ctx.settings.stall_notice_seconds).start()
+    try:
+        final = _consume(stream, ctx, watchdog)
+    finally:
+        watchdog.stop()
+    return final
+
+
+def _consume(stream, ctx: StreamContext, watchdog: "_StallWatchdog | None" = None):
+    final = None
     for event in stream:
+        if watchdog is not None:
+            watchdog.beat()
         etype = getattr(event, "type", "")
 
         if etype == "response.output_text.delta":
@@ -95,24 +148,30 @@ def render_stream(stream, ctx: StreamContext):
             item = event.item
             if item.type == "image_generation_call" and getattr(item, "result", None):
                 _break_text(ctx)
-                path = content.save_image(
-                    item.result,
-                    ctx.settings.out_dir,
-                    item.id,
-                    ctx.settings.image.output_format,
-                )
-                ctx.saved_images.append(str(path))
-                ui.status(f"image saved: {path}")
+                try:
+                    path = content.save_image(
+                        item.result,
+                        ctx.settings.out_dir,
+                        item.id,
+                        ctx.settings.image.output_format,
+                    )
+                    ctx.saved_images.append(str(path))
+                    ui.status(f"image saved: {path}")
+                except OSError as exc:
+                    ui.warn(f"could not save image: {exc}")
 
         elif etype == "response.image_generation_call.partial_image":
             _break_text(ctx)
-            path = content.save_image(
-                event.partial_image_b64,
-                ctx.settings.out_dir,
-                f"{event.item_id}-partial{event.partial_image_index}",
-                ctx.settings.image.output_format,
-            )
-            ui.status(f"partial image: {path}")
+            try:
+                path = content.save_image(
+                    event.partial_image_b64,
+                    ctx.settings.out_dir,
+                    f"{event.item_id}-partial{event.partial_image_index}",
+                    ctx.settings.image.output_format,
+                )
+                ui.status(f"partial image: {path}")
+            except OSError as exc:
+                ui.warn(f"could not save partial image: {exc}")
 
         elif etype == "response.web_search_call.searching":
             _break_text(ctx)

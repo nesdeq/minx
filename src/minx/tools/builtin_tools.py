@@ -193,8 +193,29 @@ def _eval_node(node: ast.AST):
     raise ValueError(f"unsupported syntax: {type(node).__name__}")
 
 
+def evaluate_expression(expression: str) -> str:
+    """Pure arithmetic evaluation; exposed for the calc subprocess runner."""
+    return repr(_eval_node(ast.parse(expression, mode="eval").body))
+
+
 def _calc(args: dict) -> str:
-    return repr(_eval_node(ast.parse(args["expression"], mode="eval").body))
+    # A subprocess keeps huge big-int arithmetic interruptible: Ctrl+C kills
+    # the child instead of freezing the REPL inside an unbreakable pow().
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from minx.tools.builtin_tools import evaluate_expression; "
+            "print(evaluate_expression(sys.argv[1]), end='')",
+            args["expression"],
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        detail = proc.stderr.strip().splitlines()
+        return f"error: {detail[-1] if detail else 'evaluation failed'}"
+    return proc.stdout
 
 
 def _search_memory(args: dict) -> str:

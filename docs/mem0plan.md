@@ -31,10 +31,10 @@ This handles mem0's ADD-only weakness structurally: the digest is the consolidat
 
 ## Wiring (one new module, three touched)
 
-- `memory.py`: the protocol, `FileMemory`, `Mem0Memory` (config: embedded Qdrant `~/.minx/qdrant`, `gpt-5-mini`, `text-embedding-3-small`, `user_id` from the OS user), module-level singleton set at startup.
-- `local_tools.py`: the two tool schemas + dispatch to the singleton, registered only when memory is on (tool array stays stable within a session).
+- `memory/` (facade `__init__.py` + `backends.py`): the protocol, `FileMemory`, `Mem0Memory` (config: embedded Qdrant `~/.minx/qdrant`, `gpt-5-mini`, `text-embedding-3-small`, `user_id` from the OS user), module-level singleton set at startup.
+- `tools/builtin_tools.py`: the two tool schemas + dispatch to the singleton, registered only when memory is on (tool array stays stable within a session).
 - `engine.py`: one post-turn hook for auto-retention (daemon thread, warn on failure).
-- `minx.py` / `commands.py`: `--memory {off,file,mem0}`, `--auto-memory`, `/memory search|add|forget|promote|reload`, `/remember <text>` shorthand.
+- `cli.py` / `commands.py`: `--memory {off,file,mem0}`, `--[no-]auto-memory`, `/memory list|search|add|core|forget|reload`, `/remember <text>` shorthand.
 
 Adjacent but separate: thread persistence (`~/.minx/session.json` + `--resume`) belongs in conversation.py and is orthogonal; memory remembers facts, resume remembers the thread.
 

@@ -19,6 +19,8 @@ from minx.memory.backends import FileMemory, Mem0Memory, MemoryBackendError
 
 __all__ = [
     "FileMemory",
+    "forget",
+    "list_entries",
     "Mem0Memory",
     "MemoryBackendError",
     "auto_add",
@@ -37,14 +39,24 @@ _auto_threads: list[threading.Thread] = []
 def configure(settings) -> None:
     """Builds the backend chosen by settings; raises MemoryBackendError."""
     global _backend
-    if settings.memory == "off":
-        _backend = None
-    elif settings.memory == "file":
-        _backend = FileMemory(settings.memory_dir)
-    elif settings.memory == "mem0":
-        _backend = Mem0Memory(settings.memory_dir, settings.memory_user)
-    else:
-        raise MemoryBackendError(f"unknown memory mode {settings.memory!r}")
+    try:
+        if settings.memory == "off":
+            _backend = None
+        elif settings.memory == "file":
+            _backend = FileMemory(settings.memory_dir)
+        elif settings.memory == "mem0":
+            _backend = Mem0Memory(settings.memory_dir, settings.memory_user)
+        else:
+            raise MemoryBackendError(f"unknown memory mode {settings.memory!r}")
+    except MemoryBackendError:
+        raise
+    except Exception as exc:
+        # Any init failure (e.g. the embedded Qdrant store locked by another
+        # minx session) must be catchable as a backend error so the caller
+        # can fall back instead of crashing.
+        raise MemoryBackendError(
+            f"memory backend failed to initialize: {type(exc).__name__}: {exc}"
+        ) from exc
 
 
 def get() -> FileMemory | Mem0Memory | None:
@@ -74,10 +86,31 @@ def tool_save(content: str, core: bool) -> str:
         return f"error: memory save failed: {type(exc).__name__}: {exc}"
 
 
+def list_entries() -> list[str]:
+    if _backend is None:
+        return []
+    try:
+        with _lock:
+            return _backend.entries()
+    except Exception as exc:
+        return [f"error: memory list failed: {type(exc).__name__}: {exc}"]
+
+
+def forget(target: str) -> str:
+    if _backend is None:
+        return "error: memory is disabled"
+    try:
+        with _lock:
+            return _backend.forget(target)
+    except Exception as exc:
+        return f"error: memory forget failed: {type(exc).__name__}: {exc}"
+
+
 def auto_add(user_text: str, assistant_text: str) -> None:
     """Fire-and-forget retention; never blocks the REPL."""
     if _backend is None:
         return
+    _auto_threads[:] = [t for t in _auto_threads if t.is_alive()]
     thread = threading.Thread(
         target=_auto_worker, args=(user_text, assistant_text), daemon=True
     )

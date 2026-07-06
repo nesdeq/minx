@@ -18,8 +18,7 @@ DEFAULT_INSTRUCTIONS = (
     "Use your tools whenever they help: search the web for anything current, "
     "generate images when asked for visuals, run code or shell commands when "
     "computation or system access is needed, edit files with apply_patch, and "
-    "prefer tool results over guesses. Cite sources when you used web search. "
-    "When a reusable capability is missing, build it with create_tool."
+    "prefer tool results over guesses. Cite sources when you used web search."
 )
 
 # gpt-5.1 accepts none/low/medium/high and defaults to none; minimal exists only
@@ -40,6 +39,7 @@ IMAGE_SIZES = ("auto", "1024x1024", "1024x1536", "1536x1024")
 IMAGE_QUALITIES = ("auto", "low", "medium", "high")
 IMAGE_FORMATS = ("png", "webp", "jpeg")
 IMAGE_BACKGROUNDS = ("auto", "transparent", "opaque")
+IMAGE_FIDELITIES = ("low", "high")
 
 # Tool groups toolkit.py can build, in the stable order they are sent to the
 # API. A byte-identical tools array across turns keeps the prompt cache prefix
@@ -132,7 +132,7 @@ class Settings:
     max_output_tokens: int | None = None
     tool_choice: str = "auto"
     parallel_tool_calls: bool | None = None
-    state_mode: str = "chain"
+    state_mode: str = "stateless"  # local-first default (store=false); chain/conversation opt-in
     service_tier: str | None = None
     cache_retention: str = "24h"
     cache_key: str = field(default_factory=lambda: f"minx-{uuid.uuid4().hex}")
@@ -148,8 +148,9 @@ class Settings:
     show_reasoning: bool = True
     log_json: bool = False
     yes: bool = False  # auto-approve confirmation gates
-    memory: str = "mem0"  # off | file | mem0; falls back to file when mem0ai is absent
-    auto_memory: bool = False  # post-turn mem0 extraction (mem0 backend only)
+    stall_notice_seconds: float = 5.0  # user-approved 2026-07-06; 0 disables the notice
+    memory: str = "mem0"  # off | file | mem0; falls back to file when mem0 cannot initialize
+    auto_memory: bool = True  # post-turn extraction; silently off on non-mem0 backends
     memory_dir: Path = field(default_factory=lambda: Path.home() / ".minx")
     memory_user: str | None = None  # mem0 user_id; defaults to the OS user
     memory_digest: str | None = None  # loaded at startup; refresh via /memory reload

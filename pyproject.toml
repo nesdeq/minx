@@ -4,13 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "minx"
-version = "0.2.0"
+dynamic = ["version"]
 description = "Gold-standard OpenAI Responses API chat harness for the terminal"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
     "openai>=2.44.0",
-    "mem0ai>=2.0.11",
+    # extras: fastembed for BM25 keyword search; nlp: spaCy for entity linking
+    # (the en_core_web_sm model is a separate download, see README setup)
+    "mem0ai[extras,nlp]>=2.0.11",
 ]
 
 [project.optional-dependencies]
@@ -21,3 +23,6 @@ minx = "minx.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.dynamic]
+version = {attr = "minx.__version__"}

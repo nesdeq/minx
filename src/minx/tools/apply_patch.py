@@ -106,8 +106,13 @@ def apply_update(original: str, diff: str) -> str:
         old = [text for kind, text in hunk.lines if kind in (" ", "-")]
         new = [text for kind, text in hunk.lines if kind in (" ", "+")]
         if hunk.eof:
-            idx = len(src) - len(old)
-            if idx < cursor or [_canon(x, 2) for x in src[idx:]] != [_canon(x, 2) for x in old]:
+            # split("\n") leaves a trailing "" for the final newline; the
+            # hunk anchors to the last content lines, not that sentinel.
+            tail_len = len(src) - 1 if src and src[-1] == "" else len(src)
+            idx = tail_len - len(old)
+            if idx < cursor or [_canon(x, 2) for x in src[idx:tail_len]] != [
+                _canon(x, 2) for x in old
+            ]:
                 raise PatchError("end-of-file hunk does not match file tail")
         else:
             idx = _find_block(src, old, cursor)

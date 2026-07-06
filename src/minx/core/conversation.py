@@ -41,6 +41,12 @@ class ChainState:
     def commit(self, sent: list[dict], response) -> None:
         self.last_id = response.id
 
+    def snapshot(self):
+        return self.last_id
+
+    def restore(self, snap) -> None:
+        self.last_id = snap
+
     def reset(self) -> None:
         self.last_id = None
 
@@ -63,6 +69,27 @@ class StatelessState:
     def commit(self, sent: list[dict], response) -> None:
         self.history.extend(sent)
         self.history.extend(_dump(item) for item in response.output)
+        self._trim_image_payloads()
+
+    def _trim_image_payloads(self) -> None:
+        """Keeps only the newest generated image's base64 in history.
+
+        store=false resends the whole history every call; without trimming,
+        each generated image would be re-uploaded on every later turn. The
+        newest one stays so edit-the-last-image flows keep working.
+        """
+        images = [
+            item for item in self.history
+            if item.get("type") == "image_generation_call" and item.get("result")
+        ]
+        for item in images[:-1]:
+            item.pop("result", None)
+
+    def snapshot(self):
+        return len(self.history)
+
+    def restore(self, snap) -> None:
+        del self.history[snap:]
 
     def reset(self) -> None:
         self.history.clear()
@@ -77,6 +104,7 @@ class ConversationState:
     def __init__(self, client) -> None:
         self.client = client
         self.conversation_id: str | None = None
+        self._ensure()  # eager: the conversation exists before the first prompt
 
     def _ensure(self) -> str:
         if self.conversation_id is None:
@@ -92,6 +120,14 @@ class ConversationState:
 
     def commit(self, sent: list[dict], response) -> None:
         pass  # the server appends items to the conversation itself
+
+    def snapshot(self):
+        return None
+
+    def restore(self, snap) -> None:
+        # Server-side history cannot be rolled back; the thread may hold
+        # tool calls that never received outputs.
+        ui.warn("conversation thread may be inconsistent; /new starts a clean one")
 
     def reset(self) -> None:
         self.conversation_id = None
