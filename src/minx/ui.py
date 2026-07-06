@@ -1,13 +1,19 @@
-"""Terminal rendering primitives: colors, status lines, confirmations, usage."""
+"""Terminal rendering: colors, line-start tracking, status lines, usage.
+
+All output funnels through _raw/_line so ui always knows whether the cursor
+sits at column 0; line-oriented output (statuses, warnings, prompts) then can
+never append to a half-finished streamed line.
+"""
 
 from __future__ import annotations
 
 import os
 import sys
 
-from settings import WEB_SEARCH_PRICE_PER_CALL, price_for
+from minx.settings import WEB_SEARCH_PRICE_PER_CALL, price_for
 
 _color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+_line_start = True
 
 RESET, BOLD, DIM, ITALIC = "\033[0m", "\033[1m", "\033[2m", "\033[3m"
 CYAN, YELLOW, RED, GREEN, MAGENTA = "\033[36m", "\033[33m", "\033[31m", "\033[32m", "\033[35m"
@@ -24,35 +30,67 @@ def paint(text: str, *codes: str) -> str:
     return "".join(codes) + text + RESET
 
 
+def _raw(text: str) -> None:
+    global _line_start
+    if not text:
+        return
+    sys.stdout.write(text)
+    sys.stdout.flush()
+    _line_start = text.endswith("\n")
+
+
+def ensure_line_start() -> None:
+    if not _line_start:
+        _raw("\n")
+
+
+def _line(text: str) -> None:
+    ensure_line_start()
+    _raw(text + "\n")
+
+
 def status(msg: str) -> None:
-    print(paint(f"  · {msg}", DIM, CYAN), flush=True)
+    _line(paint(f"  · {msg}", DIM, CYAN))
 
 
 def info(msg: str) -> None:
-    print(paint(msg, DIM), flush=True)
+    _line(paint(msg, DIM))
+
+
+def plain(msg: str) -> None:
+    _line(msg)
 
 
 def warn(msg: str) -> None:
-    print(paint(f"! {msg}", YELLOW), flush=True)
+    _line(paint(f"! {msg}", YELLOW))
 
 
 def error(msg: str) -> None:
-    print(paint(f"✗ {msg}", RED), flush=True)
+    _line(paint(f"✗ {msg}", RED))
+
+
+def prompt_string() -> str:
+    """REPL prompt; \\001/\\002 mark zero-width spans so readline keeps count."""
+    if not _color:
+        return "❯ "
+    return f"\001{BOLD}{GREEN}\002❯ \001{RESET}\002"
+
+
+def write_reply_prefix() -> None:
+    ensure_line_start()
+    _raw(paint("❮ ", DIM, GREEN))
 
 
 def write_delta(text: str) -> None:
-    sys.stdout.write(text)
-    sys.stdout.flush()
+    _raw(text)
 
 
 def write_dim(text: str) -> None:
-    sys.stdout.write(paint(text, DIM, ITALIC))
-    sys.stdout.flush()
+    _raw(paint(text, DIM, ITALIC))
 
 
 def newline() -> None:
-    sys.stdout.write("\n")
-    sys.stdout.flush()
+    _raw("\n")
 
 
 def confirm(prompt: str, auto_yes: bool = False) -> bool:
@@ -60,36 +98,39 @@ def confirm(prompt: str, auto_yes: bool = False) -> bool:
     if auto_yes:
         info(f"{prompt} [auto-approved]")
         return True
+    ensure_line_start()
     try:
         reply = input(paint(f"{prompt} [y/N] ", BOLD, YELLOW))
     except EOFError:
         return False
+    global _line_start
+    _line_start = True  # the user's Enter ended the line
     return reply.strip().lower() in ("y", "yes")
 
 
 def show_block(body: str, title: str) -> None:
-    print(paint(f"--- {title} ---", DIM))
-    print(body if body.endswith("\n") else body + "\n", end="")
-    print(paint("---", DIM))
+    _line(paint(f"--- {title} ---", DIM))
+    _raw(body if body.endswith("\n") else body + "\n")
+    _line(paint("---", DIM))
 
 
 def print_citations(citations: list[dict]) -> None:
     """Deduplicated url/file citations collected during a stream."""
     urls: dict[str, str] = {}
-    files: dict[str, str] = {}
+    cited_files: dict[str, str] = {}
     for c in citations:
         kind = c.get("type")
         if kind == "url_citation" and c.get("url"):
             urls.setdefault(c["url"], c.get("title") or c["url"])
         elif kind in ("file_citation", "container_file_citation"):
             fid = c.get("file_id", "")
-            files.setdefault(fid, c.get("filename") or fid)
+            cited_files.setdefault(fid, c.get("filename") or fid)
     if urls:
-        print(paint("  sources:", DIM))
+        _line(paint("  sources:", DIM))
         for n, (url, title) in enumerate(urls.items(), 1):
-            print(paint(f"    [{n}] {title} ", DIM) + paint(url, DIM, CYAN))
-    if files:
-        print(paint("  files cited: " + ", ".join(files.values()), DIM))
+            _line(paint(f"    [{n}] {title} ", DIM) + paint(url, DIM, CYAN))
+    if cited_files:
+        _line(paint("  files cited: " + ", ".join(cited_files.values()), DIM))
 
 
 def print_usage(usage, model: str, web_calls: int, session_cost: float | None) -> None:
@@ -107,7 +148,7 @@ def print_usage(usage, model: str, web_calls: int, session_cost: float | None) -
         parts.append(f"${cost:.6f}")
         if session_cost is not None:
             parts.append(f"session ${session_cost:.4f}")
-    print(paint("  ⏺ " + " | ".join(parts), DIM))
+    _line(paint("  ⏺ " + " | ".join(parts), DIM))
 
 
 def turn_cost(usage, model: str, web_calls: int = 0) -> float | None:

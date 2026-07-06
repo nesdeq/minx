@@ -17,18 +17,21 @@ except ImportError:
 
 from openai import OpenAI, OpenAIError
 
-import commands
-import conversation
-import engine
-import files
-import ui
-from settings import (
+from minx import commands
+from minx.core import conversation
+from minx.core import engine
+from minx.core import content
+from minx import memory
+from minx import ui
+from minx.tools import usertools
+from minx.settings import (
     CACHE_RETENTIONS,
     EFFORTS,
     IMAGE_BACKGROUNDS,
     IMAGE_FORMATS,
     IMAGE_QUALITIES,
     IMAGE_SIZES,
+    MEMORY_MODES,
     McpServer,
     REASONING_CONTEXTS,
     SEARCH_CONTEXT_SIZES,
@@ -87,6 +90,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--block-domain", action="append", help="web search domain blocklist")
     p.add_argument("--ci-memory", choices=("1g", "4g", "16g", "64g"))
     p.add_argument("--out-dir", help="directory for images, downloads, logs")
+    p.add_argument("--memory", choices=MEMORY_MODES, help="memory backend (default mem0)")
+    p.add_argument("--auto-memory", action="store_true",
+                   help="post-turn mem0 extraction (needs --memory mem0)")
+    p.add_argument("--memory-dir", help="memory location (default ~/.minx)")
+    p.add_argument("--memory-user", help="mem0 user id (default OS user)")
+    p.add_argument("--no-usertools", action="store_true",
+                   help="disable model-created tools (create_tool)")
     p.add_argument("--no-reasoning", action="store_true", help="hide reasoning summaries")
     p.add_argument("--log-json", action="store_true", help="log requests/responses as JSONL")
     p.add_argument("-y", "--yes", action="store_true", help="auto-approve local side effects")
@@ -179,6 +189,16 @@ def build_settings(args: argparse.Namespace) -> Settings:
         s.ci_memory_limit = args.ci_memory
     if args.out_dir:
         s.out_dir = Path(args.out_dir)
+    if args.memory:
+        s.memory = args.memory
+    if args.auto_memory:
+        s.auto_memory = True
+    if args.memory_dir:
+        s.memory_dir = Path(args.memory_dir).expanduser()
+    if args.memory_user:
+        s.memory_user = args.memory_user
+    if args.no_usertools:
+        s.usertools = False
     if args.no_reasoning:
         s.show_reasoning = False
     if args.log_json:
@@ -191,10 +211,15 @@ def build_settings(args: argparse.Namespace) -> Settings:
 def banner(repl: engine.Repl) -> None:
     s = repl.settings
     tools = ", ".join(k for k in TOOL_KEYS if k in s.enabled_tools) or "none"
-    ui.info(f"minx · {s.model} · state={s.state_mode} · tools: {tools}")
+    mem = s.memory + (" +auto" if s.auto_memory else "")
+    digest = "digest loaded" if s.memory_digest else "digest empty"
+    name = ui.paint("minx", ui.BOLD, ui.MAGENTA)
+    model = ui.paint(s.model, ui.BOLD)
+    custom = f" · {usertools.count()} user tool(s)" if s.usertools and usertools.count() else ""
+    ui.plain(f"{name} {model} · state={s.state_mode} · memory={mem} ({digest})")
     ui.info(
-        f"cache: key={s.cache_key} retention={s.cache_retention} · "
-        f"out: {s.out_dir} · /help for commands"
+        f"tools: {tools}{custom} · cache {s.cache_retention} (key {s.cache_key[:13]}…, /id for full) · "
+        f"out: {s.out_dir} · /help"
     )
 
 
@@ -213,18 +238,38 @@ def main(argv: list[str] | None = None) -> None:
         ui.error(f"{exc} (is OPENAI_API_KEY set?)")
         sys.exit(1)
 
+    try:
+        memory.configure(settings)
+    except memory.MemoryBackendError as exc:
+        if args.memory:  # the user asked for this backend explicitly
+            ui.error(str(exc))
+            sys.exit(2)
+        ui.warn(f"{exc}; falling back to file memory")
+        settings.memory = "file"
+        memory.configure(settings)
+    backend = memory.get()
+    if settings.auto_memory and (backend is None or backend.kind != "mem0"):
+        ui.warn("auto memory requires --memory mem0; disabled")
+        settings.auto_memory = False
+    if backend is not None:
+        settings.memory_digest = backend.digest()
+    if settings.usertools:
+        usertools.configure(settings.memory_dir / "tools")
+
     state = conversation.make_state(settings.state_mode, client)
     repl = engine.Repl(client, settings, state, conversation.SessionUsage())
 
     if args.prompt:
         repl.transcript.append(("you", args.prompt))
-        engine.run_turn(repl, [files.user_message(args.prompt, [])])
+        engine.run_turn(repl, [content.user_message(args.prompt, [])])
+        memory.flush()
         return
 
     banner(repl)
     while True:
+        ui.ensure_line_start()
         try:
-            line = input("❯ ")
+            line = input(ui.prompt_string())
         except EOFError:
             print()
             break
@@ -239,10 +284,11 @@ def main(argv: list[str] | None = None) -> None:
                 break
             continue
         repl.transcript.append(("you", line))
-        items = [files.user_message(line, repl.attachments)]
+        items = [content.user_message(line, repl.attachments)]
         repl.attachments = []
         engine.run_turn(repl, items)
 
+    memory.flush()
     if repl.usage.calls:
         ui.info("session: " + repl.usage.summary())
 

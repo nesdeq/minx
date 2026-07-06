@@ -7,12 +7,14 @@ from pathlib import Path
 
 from openai import APIError
 
-import conversation
-import engine
-import files
-import stores
-import ui
-from settings import (
+from minx.core import conversation
+from minx.core import engine
+from minx.core import content
+from minx import memory
+from minx.core import stores
+from minx import ui
+from minx.tools import usertools
+from minx.settings import (
     CACHE_RETENTIONS,
     EFFORTS,
     IMAGE_BACKGROUNDS,
@@ -56,8 +58,9 @@ HELP = """\
 /reasoning [on|off]         show or hide reasoning summaries
 /state [chain|stateless|conversation]  conversation state mode
 /system [text]              show or replace the system instructions
-/tools                      list tool groups and their status
+/tools                      list tool groups, user tools, and their status
 /tool <name> [on|off]       toggle one tool group
+/tool rm <name>             delete a model-created user tool
 /image [key value]          image tool settings (model size quality format
                             background fidelity partials)
 /mcp add <label> <url> [auth <token>] [approve never]
@@ -68,6 +71,9 @@ HELP = """\
 /set <key> <value>          temperature top_p max_output_tokens service_tier
                             cache_retention reasoning_context tool_choice
                             web_context parallel
+/memory                     memory status; subcommands: list, search <q>,
+                            add <text>, core <text>, forget <id|text>, reload
+/remember <text>            shorthand for /memory add
 /tokens                     count input tokens for the current prompt prefix
 /compact                    compact history (stateless mode only)
 /usage                      session totals
@@ -172,12 +178,22 @@ def _tools(repl, arg: str):
         if key == "mcp" and not repl.settings.mcp_servers:
             extra = " (needs /mcp add)"
         ui.info(f"  {mark}  {key}{extra}")
+    if repl.settings.usertools:
+        ui.info(f"  on   create_tool (model-made tools; {usertools.count()} registered)")
+        for line in usertools.listing():
+            ui.info(f"         {line}")
 
 
 def _tool(repl, arg: str):
     words = arg.split()
+    if len(words) == 2 and words[0] == "rm":
+        if usertools.remove(words[1]):
+            ui.status(f"user tool {words[1]} deleted")
+        else:
+            ui.warn(f"no user tool named {words[1]!r}")
+        return
     if not words or words[0] not in TOOL_KEYS:
-        ui.warn(f"usage: /tool <{('|'.join(TOOL_KEYS))}> [on|off]")
+        ui.warn(f"usage: /tool <{('|'.join(TOOL_KEYS))}> [on|off] | /tool rm <name>")
         return
     key = words[0]
     turn_on = words[1] != "off" if len(words) > 1 else key not in repl.settings.enabled_tools
@@ -292,7 +308,7 @@ def _attach(repl, arg: str):
     if not arg:
         ui.warn("usage: /attach <path>")
         return
-    repl.attachments.append(files.encode_attachment(arg))
+    repl.attachments.append(content.encode_attachment(arg))
     ui.status(f"attached for next message: {arg}")
 
 
@@ -348,6 +364,47 @@ def _set(repl, arg: str):
         ui.warn(str(exc))
         return
     ui.status(f"{key} = {value}")
+
+
+def _memory(repl, arg: str):
+    backend = memory.get()
+    if backend is None:
+        ui.warn("memory is off (start with --memory file or --memory mem0)")
+        return
+    words = arg.split(maxsplit=1)
+    sub = words[0].lower() if words else ""
+    rest = words[1].strip() if len(words) > 1 else ""
+    if not sub:
+        digest = "loaded" if repl.settings.memory_digest else "empty"
+        auto = "on" if repl.settings.auto_memory else "off"
+        ui.info(f"backend: {backend.kind} | digest: {digest} | auto: {auto} | dir: {repl.settings.memory_dir}")
+        ui.info("usage: /memory list | search <q> | add <text> | core <text> | forget <id|text> | reload")
+    elif sub == "list":
+        lines = backend.entries()
+        for line in lines:
+            ui.info(f"  {line}")
+        if not lines:
+            ui.info("  (no memories)")
+    elif sub == "search" and rest:
+        ui.info(memory.tool_search(rest, None))
+    elif sub == "add" and rest:
+        ui.status(memory.tool_save(rest, False))
+    elif sub == "core" and rest:
+        ui.status(memory.tool_save(rest, True) + " (run /memory reload to refresh the digest)")
+    elif sub == "forget" and rest:
+        ui.status(backend.forget(rest))
+    elif sub == "reload":
+        repl.settings.memory_digest = backend.digest()
+        ui.status("digest reloaded (prompt prefix changes; cache resets next call)")
+    else:
+        ui.warn("usage: /memory [list | search <q> | add <text> | core <text> | forget <id|text> | reload]")
+
+
+def _remember(repl, arg: str):
+    if not arg:
+        ui.warn("usage: /remember <text>")
+        return
+    _memory(repl, f"add {arg}")
 
 
 def _tokens(repl, arg: str):
@@ -427,6 +484,8 @@ _COMMANDS = {
     "mcp": _mcp,
     "files": _files,
     "attach": _attach,
+    "memory": _memory,
+    "remember": _remember,
     "set": _set,
     "tokens": _tokens,
     "compact": _compact,

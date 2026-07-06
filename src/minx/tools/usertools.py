@@ -1,0 +1,235 @@
+"""Self-extending tools: the model authors new function tools at runtime.
+
+A user tool is one Python file in the tools directory: a TOOL definition dict
+(the schema sent to the API) plus run(args: dict) -> str. minx generates the
+file from an approved create_tool call. Loading parses the file with ast and
+never executes it; execution happens only at call time, in a fresh subprocess
+for crash isolation. Creation always prompts, even under --yes: reviewing the
+source is the security boundary against prompt-injected tool creation.
+"""
+
+from __future__ import annotations
+
+import ast
+import datetime as dt
+import json
+import pprint
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+from minx.tools import builtin_tools
+from minx import ui
+
+CREATE_TOOL_DEFINITION: dict = {
+    "type": "function",
+    "name": "create_tool",
+    "description": (
+        "Create or update a reusable local tool when a capability is missing. "
+        "The user reviews and must approve the code; it then runs on their "
+        "machine whenever you call the new tool, and persists across sessions. "
+        "Resubmit under the same name only to fix or change the code; never "
+        "resubmit unchanged code."
+    ),
+    "strict": True,
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "name": {
+                "type": "string",
+                "description": "Tool name: lowercase, digits, underscores; starts with a letter.",
+            },
+            "description": {
+                "type": "string",
+                "description": "One sentence: what the tool does and when to use it.",
+            },
+            "parameters_json": {
+                "type": "string",
+                "description": (
+                    "JSON Schema (type object) for the tool's arguments, as a JSON "
+                    "string. Strict-mode fixups are applied automatically."
+                ),
+            },
+            "python_code": {
+                "type": "string",
+                "description": (
+                    "Python source defining run(args: dict) -> str. Standard library "
+                    "only; executes in a fresh subprocess; return value is shown to you."
+                ),
+            },
+        },
+        "required": ["name", "description", "parameters_json", "python_code"],
+        "additionalProperties": False,
+    },
+}
+
+_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+
+# Feeds the tool file path as argv and the call arguments as JSON on stdin.
+_RUNNER = (
+    "import importlib.util, json, sys\n"
+    "spec = importlib.util.spec_from_file_location('minx_user_tool', sys.argv[1])\n"
+    "mod = importlib.util.module_from_spec(spec)\n"
+    "spec.loader.exec_module(mod)\n"
+    "print(mod.run(json.loads(sys.stdin.read() or '{}')), end='')\n"
+)
+
+_dir: Path | None = None
+_registry: dict[str, tuple[dict, Path]] = {}
+
+
+def _reserved_names() -> set[str]:
+    return set(builtin_tools._HANDLERS) | {"create_tool", "run_python"}
+
+
+def configure(directory: Path) -> None:
+    """Loads every persisted tool; corrupt files are skipped with a warning."""
+    global _dir
+    _dir = directory
+    _dir.mkdir(parents=True, exist_ok=True)
+    _registry.clear()
+    for path in sorted(_dir.glob("*.py")):
+        try:
+            definition = _read_definition(path)
+            _registry[definition["name"]] = (definition, path)
+        except Exception as exc:
+            ui.warn(f"skipping user tool {path.name}: {type(exc).__name__}: {exc}")
+
+
+def _read_definition(path: Path) -> dict:
+    """Extracts the TOOL literal via ast; the file is not executed."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "TOOL" for t in node.targets
+        ):
+            definition = ast.literal_eval(node.value)
+            if not isinstance(definition, dict) or "name" not in definition:
+                raise ValueError("TOOL must be a dict with a name")
+            return definition
+    raise ValueError("no TOOL definition found")
+
+
+def definitions() -> list[dict]:
+    """Registered tool schemas in name order (stable bytes for the cache)."""
+    return [definition for _, (definition, _) in sorted(_registry.items())]
+
+
+def exists(name: str) -> bool:
+    return name in _registry
+
+
+def count() -> int:
+    return len(_registry)
+
+
+def listing() -> list[str]:
+    return [f"{name}  ({path.name})" for name, (_, path) in sorted(_registry.items())]
+
+
+def remove(name: str) -> bool:
+    if name not in _registry:
+        return False
+    _, path = _registry.pop(name)
+    path.unlink(missing_ok=True)
+    return True
+
+
+def _strictify(node) -> None:
+    """Recursive strict-mode fixup: closed objects, every property required."""
+    if isinstance(node, dict):
+        if node.get("type") == "object" or "properties" in node:
+            properties = node.setdefault("properties", {})
+            node["additionalProperties"] = False
+            node["required"] = list(properties)
+        for value in node.values():
+            _strictify(value)
+    elif isinstance(node, list):
+        for value in node:
+            _strictify(value)
+
+
+def handle_create(arguments: str) -> str:
+    """Validate, gate on approval, persist, register. Returns model feedback."""
+    if _dir is None:
+        return "error: user tools are disabled"
+    try:
+        args = json.loads(arguments or "{}")
+    except json.JSONDecodeError as exc:
+        return f"error: arguments were not valid JSON: {exc}"
+
+    name = args.get("name", "")
+    if not _NAME_RE.fullmatch(name):
+        return "error: name must match [a-z][a-z0-9_]{0,63}"
+    if name in _reserved_names():
+        return f"error: {name!r} collides with a built-in tool"
+
+    try:
+        schema = json.loads(args.get("parameters_json", ""))
+    except json.JSONDecodeError as exc:
+        return f"error: parameters_json is not valid JSON: {exc}"
+    if not isinstance(schema, dict) or schema.get("type") != "object":
+        return "error: parameters_json must be a JSON Schema of type object"
+    _strictify(schema)
+
+    code = args.get("python_code", "")
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as exc:
+        return f"error: python_code has a syntax error: {exc}"
+    if not any(isinstance(n, ast.FunctionDef) and n.name == "run" for n in tree.body):
+        return "error: python_code must define run(args) at module level"
+
+    definition = {
+        "type": "function",
+        "name": name,
+        "description": args.get("description", ""),
+        "strict": True,
+        "parameters": schema,
+    }
+    action = "update" if name in _registry else "create"
+    ui.show_block(
+        json.dumps(definition, indent=2) + "\n\n" + code,
+        f"create_tool: {action} {name}",
+    )
+    # Deliberately never auto-approved: reviewing model-authored code is the
+    # security boundary, --yes does not extend to it.
+    if not ui.confirm(f"register tool {name!r}? it will run locally when called"):
+        return "user declined to register this tool"
+
+    stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+    path = _dir / f"{name}.py"
+    path.write_text(render_tool_file(definition, code, f"{action}d {stamp}"), encoding="utf-8")
+    _registry[name] = (definition, path)
+    ui.status(f"tool {name} registered ({path})")
+    return f"tool {name!r} is registered and callable from now on"
+
+
+def render_tool_file(definition: dict, code: str, stamp: str) -> str:
+    """Tool file body; TOOL must be a Python literal so ast can reload it."""
+    literal = pprint.pformat(definition, indent=1, width=88, sort_dicts=False)
+    return (
+        f"# minx user tool ({stamp}); loaded via ast, executed in a subprocess.\n"
+        f"TOOL = {literal}\n\n{code.rstrip()}\n"
+    )
+
+
+def run(name: str, arguments: str) -> str:
+    """Executes a registered tool in a subprocess; errors return as strings."""
+    if name not in _registry:
+        return f"error: unknown user tool {name!r}"
+    _, path = _registry[name]
+    proc = subprocess.run(
+        [sys.executable, "-c", _RUNNER, str(path)],
+        input=arguments or "{}",
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return (
+            f"error: tool {name!r} exited with {proc.returncode}\n"
+            f"{proc.stderr.strip()}\n"
+            "Fix the code and resubmit it with create_tool under the same name."
+        )
+    return proc.stdout

@@ -11,7 +11,7 @@ conversation server-side Conversations API object; the server appends
 
 from __future__ import annotations
 
-import ui
+from minx import ui
 
 
 def _dump(item) -> dict:

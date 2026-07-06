@@ -14,13 +14,14 @@ from pathlib import Path
 
 from openai import APIError, APIStatusError
 
-import events
-import executors
-import stores
-import toolkit
-import ui
-from conversation import SessionUsage
-from settings import Settings
+from minx.core import events
+from minx.tools import executors
+from minx import memory
+from minx.core import stores
+from minx.core import toolkit
+from minx import ui
+from minx.core.conversation import SessionUsage
+from minx.settings import Settings
 
 
 @dataclass
@@ -42,9 +43,15 @@ def build_request(settings: Settings, state, input_items: list[dict]) -> dict:
     Durable content (instructions, tools) is byte-identical across turns so the
     automatic prompt cache can hit; prompt_cache_key pins routing per session.
     """
+    instructions = settings.instructions
+    if settings.memory_digest:
+        instructions += (
+            "\n\n# Memory digest (persistent facts about the user)\n"
+            + settings.memory_digest
+        )
     req: dict = {
         "model": settings.model,
-        "instructions": settings.instructions,
+        "instructions": instructions,
         "input": input_items,
     }
     include = toolkit.build_include(settings)
@@ -94,8 +101,24 @@ def _log(repl: Repl, kind: str, payload: dict) -> None:
         fh.write(json.dumps(record, default=str) + "\n")
 
 
+def _user_text(items: list[dict]) -> str:
+    for item in items:
+        if isinstance(item, dict) and item.get("role") == "user":
+            content = item.get("content")
+            if isinstance(content, str):
+                return content
+            if isinstance(content, list):
+                return "\n".join(
+                    part.get("text", "")
+                    for part in content
+                    if isinstance(part, dict) and part.get("type") == "input_text"
+                )
+    return ""
+
+
 def run_turn(repl: Repl, pending: list[dict]) -> None:
     client, settings, state = repl.client, repl.settings, repl.state
+    turn_user_text = _user_text(pending)
 
     while True:
         request = build_request(settings, state, state.build_input(pending))
@@ -140,6 +163,8 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
             return
         work = executors.collect_work(final)
         if not work:
+            if settings.auto_memory and turn_user_text and final.output_text:
+                memory.auto_add(turn_user_text, final.output_text)
             return
         try:
             pending = executors.execute_all(work, settings)

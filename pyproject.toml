@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "minx"
+version = "0.2.0"
+description = "Gold-standard OpenAI Responses API chat harness for the terminal"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "openai>=2.44.0",
+    "mem0ai>=2.0.11",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+minx = "minx.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

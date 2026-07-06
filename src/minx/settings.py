@@ -18,7 +18,8 @@ DEFAULT_INSTRUCTIONS = (
     "Use your tools whenever they help: search the web for anything current, "
     "generate images when asked for visuals, run code or shell commands when "
     "computation or system access is needed, edit files with apply_patch, and "
-    "prefer tool results over guesses. Cite sources when you used web search."
+    "prefer tool results over guesses. Cite sources when you used web search. "
+    "When a reusable capability is missing, build it with create_tool."
 )
 
 # gpt-5.1 accepts none/low/medium/high and defaults to none; minimal exists only
@@ -29,6 +30,7 @@ VERBOSITIES = ("low", "medium", "high")
 SUMMARIES = ("auto", "concise", "detailed")
 REASONING_CONTEXTS = ("auto", "current_turn", "all_turns")
 STATE_MODES = ("chain", "stateless", "conversation")
+MEMORY_MODES = ("off", "file", "mem0")
 SERVICE_TIERS = ("auto", "default", "flex", "scale", "priority")
 CACHE_RETENTIONS = ("in_memory", "24h")
 TOOL_CHOICES = ("auto", "required", "none")
@@ -146,6 +148,12 @@ class Settings:
     show_reasoning: bool = True
     log_json: bool = False
     yes: bool = False  # auto-approve confirmation gates
+    memory: str = "mem0"  # off | file | mem0; falls back to file when mem0ai is absent
+    auto_memory: bool = False  # post-turn mem0 extraction (mem0 backend only)
+    memory_dir: Path = field(default_factory=lambda: Path.home() / ".minx")
+    memory_user: str | None = None  # mem0 user_id; defaults to the OS user
+    memory_digest: str | None = None  # loaded at startup; refresh via /memory reload
+    usertools: bool = True  # model may create new local tools (creation always prompts)
 
     def sampling_allowed(self) -> bool:
         """temperature/top_p only pass through when reasoning is off."""

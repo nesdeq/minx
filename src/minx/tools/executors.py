@@ -12,10 +12,11 @@ import subprocess
 import time
 from pathlib import Path
 
-import apply_patch
-import local_tools
-import ui
-from settings import Settings
+from minx.tools import apply_patch
+from minx.tools import builtin_tools
+from minx import ui
+from minx.tools import usertools
+from minx.settings import Settings
 
 LOCAL_TYPES = (
     "function_call",
@@ -49,16 +50,40 @@ def _execute(item, settings: Settings) -> dict:
 
 
 def _function_call(item) -> dict:
-    ui.status(f"{item.name}({item.arguments})")
-    output = local_tools.call_function(item.name, item.arguments)
+    if item.name == "create_tool":
+        ui.status("tool creation requested")
+        output = usertools.handle_create(item.arguments)
+    elif usertools.exists(item.name):
+        ui.status(_call_label(item))
+        output = usertools.run(item.name, item.arguments)
+    else:
+        ui.status(_call_label(item))
+        output = builtin_tools.call_function(item.name, item.arguments)
+        if item.name == "search_memory":
+            hits = 0 if output.startswith(("no matching", "error:")) else len(output.splitlines())
+            ui.status(f"memory: {hits} hit(s)")
     return {"type": "function_call_output", "call_id": item.call_id, "output": output}
+
+
+def _call_label(item) -> str:
+    """Human-readable status line; memory tools get friendlier phrasing."""
+    try:
+        args = json.loads(item.arguments or "{}")
+    except json.JSONDecodeError:
+        args = {}
+    if item.name == "save_memory" and "content" in args:
+        target = "core memory" if args.get("core") else "memory"
+        return f"{target} ← {args['content']}"
+    if item.name == "search_memory" and "query" in args:
+        return f"memory ? {args['query']}"
+    return f"{item.name}({item.arguments})"
 
 
 def _custom_tool_call(item, settings: Settings) -> dict:
     if item.name == "run_python":
         ui.show_block(item.input, "python")
         if ui.confirm("run this Python script?", settings.yes):
-            output = local_tools.run_python(item.input)
+            output = builtin_tools.run_python(item.input)
         else:
             output = "user declined to run this script"
     else:

@@ -9,9 +9,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-import files
-import ui
-from settings import Settings
+from minx.core import content
+from minx import ui
+from minx.settings import Settings
 
 
 @dataclass
@@ -22,6 +22,7 @@ class StreamContext:
     saved_images: list[str] = field(default_factory=list)
     text_open: bool = False
     dim_open: bool = False
+    prefix_printed: bool = False
 
 
 def _break_text(ctx: StreamContext) -> None:
@@ -59,6 +60,9 @@ def render_stream(stream, ctx: StreamContext):
         etype = getattr(event, "type", "")
 
         if etype == "response.output_text.delta":
+            if not ctx.prefix_printed:
+                ui.write_reply_prefix()
+                ctx.prefix_printed = True
             ctx.text_open = True
             ui.write_delta(event.delta)
 
@@ -91,7 +95,7 @@ def render_stream(stream, ctx: StreamContext):
             item = event.item
             if item.type == "image_generation_call" and getattr(item, "result", None):
                 _break_text(ctx)
-                path = files.save_image(
+                path = content.save_image(
                     item.result,
                     ctx.settings.out_dir,
                     item.id,
@@ -102,7 +106,7 @@ def render_stream(stream, ctx: StreamContext):
 
         elif etype == "response.image_generation_call.partial_image":
             _break_text(ctx)
-            path = files.save_image(
+            path = content.save_image(
                 event.partial_image_b64,
                 ctx.settings.out_dir,
                 f"{event.item_id}-partial{event.partial_image_index}",

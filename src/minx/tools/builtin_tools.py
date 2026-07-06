@@ -16,6 +16,8 @@ import sys
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from minx import memory
+
 FUNCTION_DEFINITIONS: list[dict] = [
     {
         "type": "function",
@@ -86,6 +88,57 @@ FUNCTION_DEFINITIONS: list[dict] = [
     },
 ]
 
+# Advertised only when settings.memory is not "off" (toolkit gates them).
+MEMORY_TOOL_DEFINITIONS: list[dict] = [
+    {
+        "type": "function",
+        "name": "search_memory",
+        "description": (
+            "Search the user's persistent memory archive for facts from past "
+            "sessions. Results carry timestamps; on conflicts prefer recent entries."
+        ),
+        "strict": True,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "What to look for."},
+                "max_results": {
+                    "type": ["integer", "null"],
+                    "description": "Cap on results; null uses the backend default.",
+                },
+            },
+            "required": ["query", "max_results"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "type": "function",
+        "name": "save_memory",
+        "description": (
+            "Persist a fact about the user to long-term memory. Use when the user "
+            "shares durable information or asks you to remember something. Set "
+            "core=true only for identity-level facts that belong in every future "
+            "session (name, role, standing preferences)."
+        ),
+        "strict": True,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "content": {
+                    "type": "string",
+                    "description": "The fact, stated plainly and self-contained.",
+                },
+                "core": {
+                    "type": "boolean",
+                    "description": "Promote into the always-loaded digest.",
+                },
+            },
+            "required": ["content", "core"],
+            "additionalProperties": False,
+        },
+    },
+]
+
 # Freeform custom tool: input arrives as raw text, not JSON.
 PYTHON_TOOL_DEFINITION: dict = {
     "type": "custom",
@@ -144,11 +197,21 @@ def _calc(args: dict) -> str:
     return repr(_eval_node(ast.parse(args["expression"], mode="eval").body))
 
 
+def _search_memory(args: dict) -> str:
+    return memory.tool_search(args["query"], args.get("max_results"))
+
+
+def _save_memory(args: dict) -> str:
+    return memory.tool_save(args["content"], bool(args.get("core")))
+
+
 _HANDLERS = {
     "get_local_time": _get_local_time,
     "read_file": _read_file,
     "list_dir": _list_dir,
     "calc": _calc,
+    "search_memory": _search_memory,
+    "save_memory": _save_memory,
 }
 
 

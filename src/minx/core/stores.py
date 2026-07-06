@@ -5,8 +5,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import ui
-from settings import Settings
+from minx import ui
+from minx.settings import Settings
 
 
 def add_file(client, settings: Settings, path: str) -> None:
