@@ -88,3 +88,62 @@ def test_quote_marker_split_across_deltas():
     assert visible(render(">", " wisdom\n")) == whole
     assert visible(render(">", " ", "wisdom", "\n")) == whole
     assert visible(render("> ", "wisdom\n")) == whole
+
+
+def test_links_render_as_label_only():
+    assert visible(render("see ([toms.com](https://x.com/a?b=1)) ok")) == "see (toms.com) ok"
+    assert visible(render("[AMD](https://en.wikipedia.org/wiki/AMD_(company)) x")) == "AMD x"
+    assert visible(render("array[0] and x[1]")) == "array[0] and x[1]"  # not links
+    assert visible(render("[unclosed label")) == "[unclosed label"
+    assert visible(render("[a](b")) == "a"  # dangling url keeps the label
+
+
+def test_link_split_across_deltas_is_invariant():
+    s = "go ([toms.com](https://x.com/y)) now"
+    ref = visible(render(s))
+    assert ref == "go (toms.com) now"
+    for cut in range(len(s) + 1):
+        md = MarkdownStream(color=True)
+        assert visible(md.feed(s[:cut]) + md.feed(s[cut:]) + md.flush()) == ref
+
+
+def _wrap(s, width, *cuts):
+    md = MarkdownStream(color=True, width=width)
+    if not cuts:
+        chunks = [s]
+    else:
+        chunks, prev = [], 0
+        for c in sorted(cuts):
+            chunks.append(s[prev:c]); prev = c
+        chunks.append(s[prev:])
+    return "".join(md.feed(c) for c in chunks) + md.flush()
+
+
+def test_wrap_hangs_under_bullet():
+    lines = visible(_wrap("- one two three four five six seven eight\n", 24)).split("\n")
+    assert lines[0].startswith("• ")
+    assert len(lines) > 2  # it actually wrapped
+    assert all(l.startswith("  ") for l in lines[1:] if l)  # continuations hang under '• '
+
+
+def test_wrap_hangs_under_nested_bullet():
+    lines = visible(_wrap("  - deeply nested and quite long so it wraps here now\n", 24)).split("\n")
+    assert all(l.startswith("    ") for l in lines[1:] if l)  # hang at 4 (2 indent + '• ')
+
+
+def test_wrap_is_chunk_invariant():
+    s = "- alpha beta gamma delta epsilon zeta eta theta iota kappa lambda\n"
+    ref = _wrap(s, 20)
+    for cut in range(len(s) + 1):
+        assert _wrap(s, 20, cut) == ref
+
+
+def test_fence_content_not_wrapped():
+    long = "x" * 60
+    assert long in visible(_wrap(f"```\n{long}\n```\n", 20))
+
+
+def test_wrap_off_leaves_no_hard_breaks():
+    # width=None must not insert any newlines beyond the ones in the text.
+    assert visible(_wrap("a very long line with many words and no explicit breaks", None)) == \
+        "a very long line with many words and no explicit breaks"

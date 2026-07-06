@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
+import textwrap
 import threading
 
 from minx.settings import WEB_SEARCH_PRICE_PER_CALL, price_for
@@ -31,6 +32,34 @@ def set_color(enabled: bool) -> None:
 
 def color_enabled() -> bool:
     return _color
+
+
+def wrap_width() -> int | None:
+    """Terminal width for hanging-indent wrapping, or None when output is not
+    an interactive terminal (piped/redirected output is left for the consumer
+    to wrap)."""
+    if not _color or not sys.stdout.isatty():
+        return None
+    try:
+        cols = os.get_terminal_size(sys.stdout.fileno()).columns
+    except OSError:
+        return None
+    return cols if cols > 0 else None
+
+
+def _wrapped_lines(text: str, width: int | None, initial: str, subsequent: str) -> list[str]:
+    """Word-wrap text with a hanging indent; long unbreakable tokens (URLs) are
+    kept whole and left for the terminal to wrap."""
+    if width is None or width <= len(subsequent) + 1:
+        return [initial + text]
+    return textwrap.wrap(
+        text,
+        width=width,
+        initial_indent=initial,
+        subsequent_indent=subsequent,
+        break_long_words=False,
+        break_on_hyphens=False,
+    ) or [initial]
 
 
 def paint(text: str, *codes: str) -> str:
@@ -186,8 +215,13 @@ def print_citations(citations: list[dict]) -> None:
             cited_files.setdefault(fid, c.get("filename") or fid)
     if urls:
         _line(paint("  sources:", DIM))
+        width = wrap_width()
         for n, (url, title) in enumerate(urls.items(), 1):
-            _line(paint(f"    [{n}] {title} ", DIM) + paint(url, DIM, CYAN))
+            label = f"    [{n}] "
+            indent = " " * len(label)
+            for line in _wrapped_lines(title, width, label, indent):
+                _line(paint(line, DIM))
+            _line(paint(indent, DIM) + paint(url, DIM, CYAN))  # url on its own line
     if cited_files:
         _line(paint("  files cited: " + ", ".join(cited_files.values()), DIM))
 
