@@ -129,6 +129,14 @@ class Mem0Memory:
 
     def __init__(self, directory: Path, user_id: str | None) -> None:
         os.environ.setdefault("MEM0_TELEMETRY", "False")  # before the import; read at module load
+        # fastembed (BM25 sparse encoder) caches its model under /tmp by
+        # default, which tmpfs wipes every boot; point it somewhere durable.
+        xdg_cache = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+        os.environ.setdefault("FASTEMBED_CACHE_PATH", str(Path(xdg_cache) / "fastembed"))
+        # huggingface_hub reads both at import: no tqdm bars over the TUI, and
+        # no relayed Hub notices (the unauthenticated-requests warning).
+        os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+        os.environ.setdefault("HF_HUB_VERBOSITY", "error")
         try:
             from mem0 import Memory as Mem0
         except ImportError as exc:
@@ -142,6 +150,9 @@ class Mem0Memory:
         warnings.filterwarnings(
             "ignore", message="Payload indexes have no effect in the local Qdrant"
         )
+        # fastembed re-enables progress bars after every model fetch; with the
+        # env var pinning them off, huggingface_hub warns each time it tries.
+        warnings.filterwarnings("ignore", message="Cannot enable progress bars")
         self.mem = Mem0.from_config(
             {
                 "vector_store": {
