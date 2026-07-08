@@ -154,27 +154,33 @@ def rule() -> None:
         _dirty = False
 
 
-def confirm(prompt: str, auto_yes: bool = False) -> bool:
-    """Gate for local side effects; EOF counts as decline."""
-    if auto_yes:
-        info(f"{prompt} [auto-approved]")
-        return True
+def _ask(prompt: str, suffix: str) -> str | None:
+    """Styled reply prompt shared by the approval gates; None on EOF."""
     ensure_line_start()
     if _color:
         # \001/\002 mark zero-width spans so readline keeps the prompt width right
-        styled = f"\001{BOLD}{YELLOW}\002{prompt} [y/N] \001{RESET}\002"
+        styled = f"\001{BOLD}{YELLOW}\002{prompt} {suffix} \001{RESET}\002"
     else:
-        styled = f"{prompt} [y/N] "
+        styled = f"{prompt} {suffix} "
     global _line_start
     _line_start = False  # the prompt leaves the cursor mid-line until Enter
     try:
         reply = input(styled)
     except EOFError:
-        return False
+        return None
     _line_start = True
     if not sys.stdin.isatty() and reply:
         info(f"[stdin] {reply}")  # piped input is invisible; echo what was consumed
-    return reply.strip().lower() in ("y", "yes")
+    return reply
+
+
+def confirm(prompt: str, auto_yes: bool = False) -> bool:
+    """Gate for local side effects; EOF counts as decline."""
+    if auto_yes:
+        info(f"{prompt} [auto-approved]")
+        return True
+    reply = _ask(prompt, "[y/N]")
+    return reply is not None and reply.strip().lower() in ("y", "yes")
 
 
 def confirm_shell(prompt: str, auto_yes: bool = False) -> str:
@@ -182,21 +188,9 @@ def confirm_shell(prompt: str, auto_yes: bool = False) -> str:
     if auto_yes:
         info(f"{prompt} [auto-approved]")
         return "yes"
-    ensure_line_start()
-    if _color:
-        # \001/\002 mark zero-width spans so readline keeps the prompt width right
-        styled = f"\001{BOLD}{YELLOW}\002{prompt} [y/b/N] \001{RESET}\002"
-    else:
-        styled = f"{prompt} [y/b/N] "
-    global _line_start
-    _line_start = False  # the prompt leaves the cursor mid-line until Enter
-    try:
-        reply = input(styled)
-    except EOFError:
+    reply = _ask(prompt, "[y/b/N]")
+    if reply is None:
         return "no"
-    _line_start = True
-    if not sys.stdin.isatty() and reply:
-        info(f"[stdin] {reply}")  # piped input is invisible; echo what was consumed
     answer = reply.strip().lower()
     if answer in ("y", "yes"):
         return "yes"

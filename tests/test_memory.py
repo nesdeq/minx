@@ -63,8 +63,8 @@ def test_forget_matches_content_not_timestamp(tmp_path):
     m.save("prefers fish shell", core=False)
     m.save("likes helix editor", core=False)
     # The current year appears in every log timestamp but is not content.
-    year = m.entries()[0].split("-")[0].split()[-1] if m.entries() else ""
-    assert "removed 0" in m.forget("2026")
+    year = m.entries()[0].split("-")[0].split()[-1]
+    assert "removed 0" in m.forget(year)
     assert len(m.entries()) == 2
     assert "removed 1" in m.forget("fish")  # content still matches
     assert len(m.entries()) == 1

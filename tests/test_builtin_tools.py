@@ -1,5 +1,7 @@
 """read_file bounds and the calc evaluator's arithmetic-only sandbox."""
 
+import pytest
+
 from minx.tools import builtin_tools as bt
 
 
@@ -32,11 +34,8 @@ def test_calc_rejects_non_arithmetic():
         "1 < 2", "1 and 2", "1 << 2", "~1", "1 ^ 2", "'a' * 3", "1j",
     ]
     for expr in hostile:
-        try:
+        with pytest.raises(ValueError):
             bt.evaluate_expression(expr)
-            assert False, f"evaluator accepted {expr!r}"
-        except Exception:
-            pass
 
 
 def test_calc_correctness_and_zero_division():

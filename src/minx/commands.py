@@ -152,12 +152,15 @@ def _choice_setter(attr: str, choices: tuple, clearable: bool = True):
     return setter
 
 
-def _reasoning(repl, arg: str):
-    if arg in ("on", "off"):
-        repl.settings.show_reasoning = arg == "on"
-        ui.status(f"reasoning summaries {'shown' if arg == 'on' else 'hidden'}")
-    else:
-        ui.info(f"reasoning summaries: {'on' if repl.settings.show_reasoning else 'off'}")
+def _bool_setter(attr: str, label: str):
+    def setter(repl, arg: str):
+        if arg in ("on", "off"):
+            setattr(repl.settings, attr, arg == "on")
+            ui.status(f"{label} {'shown' if arg == 'on' else 'hidden'}")
+        else:
+            ui.info(f"{label}: {'on' if getattr(repl.settings, attr) else 'off'}")
+
+    return setter
 
 
 def _state(repl, arg: str):
@@ -475,14 +478,6 @@ def _compact(repl, arg: str):
     )
 
 
-def _stats(repl, arg: str):
-    if arg in ("on", "off"):
-        repl.settings.stats = arg == "on"
-        ui.status(f"per-turn stats {'shown' if arg == 'on' else 'hidden'}")
-    else:
-        ui.info(f"per-turn stats: {'on' if repl.settings.stats else 'off'}")
-
-
 def _usage(repl, arg: str):
     ui.info(repl.usage.summary())
 
@@ -518,7 +513,7 @@ _COMMANDS = {
     "effort": _choice_setter("effort", EFFORTS),
     "verbosity": _choice_setter("verbosity", VERBOSITIES),
     "summary": _choice_setter("summary", SUMMARIES, clearable=False),
-    "reasoning": _reasoning,
+    "reasoning": _bool_setter("show_reasoning", "reasoning summaries"),
     "state": _state,
     "system": _system,
     "tools": _tools,
@@ -533,7 +528,7 @@ _COMMANDS = {
     "jobs": _jobs,
     "tokens": _tokens,
     "compact": _compact,
-    "stats": _stats,
+    "stats": _bool_setter("stats", "per-turn stats"),
     "usage": _usage,
     "id": _id,
     "json": _json,
