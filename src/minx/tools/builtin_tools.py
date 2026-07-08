@@ -213,7 +213,13 @@ _UNARY_OPS = {ast.USub: operator.neg, ast.UAdd: operator.pos}
 
 
 def _eval_node(node: ast.AST):
-    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+    # bool is an int subclass; exclude it so True/False are not smuggled in as
+    # numbers past the arithmetic-only contract.
+    if (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, (int, float))
+        and not isinstance(node.value, bool)
+    ):
         return node.value
     if isinstance(node, ast.BinOp) and type(node.op) in _BIN_OPS:
         return _BIN_OPS[type(node.op)](_eval_node(node.left), _eval_node(node.right))

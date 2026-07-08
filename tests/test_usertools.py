@@ -99,6 +99,26 @@ def test_strictify_rejects_non_dict_properties():
         )
 
 
+def test_strictify_rejects_explicit_null_properties():
+    # An explicit "properties": null is malformed, not "absent": it must get the
+    # same error as any other non-map, not be silently coerced to {}.
+    import pytest
+    with pytest.raises(ValueError):
+        usertools._strictify({"type": "object", "properties": None})
+
+
+def test_render_tool_file_stamp_stays_one_comment_line(tmp_path):
+    # A stamp containing a newline must not break out of its comment line into
+    # live source; the file must still reload cleanly.
+    path = tmp_path / "word_count.py"
+    path.write_text(
+        usertools.render_tool_file(_definition(), CODE, "created\nimport os")
+    )
+    lines = path.read_text().splitlines()
+    assert lines[0].startswith("# minx user tool") and lines[0].endswith("subprocess.")
+    assert usertools._read_definition(path) == _definition()
+
+
 def test_handle_create_rejects_malformed_and_deep_schema():
     import json
     bad = json.dumps({"type": "object", "properties": 5})

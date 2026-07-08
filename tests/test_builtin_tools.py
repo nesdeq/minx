@@ -38,6 +38,13 @@ def test_calc_rejects_non_arithmetic():
             bt.evaluate_expression(expr)
 
 
+def test_calc_rejects_boolean_literals():
+    # bool is an int subclass; the arithmetic-only grammar must not admit it.
+    for expr in ("True", "False", "True + 1", "-False", "True ** 2"):
+        with pytest.raises(ValueError):
+            bt.evaluate_expression(expr)
+
+
 def test_calc_correctness_and_zero_division():
     assert bt.evaluate_expression("(2**10 - 1) // 7") == "146"
     assert bt.evaluate_expression("2**64") == "18446744073709551616"

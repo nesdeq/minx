@@ -141,7 +141,11 @@ class MarkdownStream:
             out.append(" ")
             return
         self._flush_word(out)
-        if self._col > len(self._hang):  # no leading space on a freshly wrapped line
+        # Place the separator space only when it fits: past a freshly wrapped
+        # line's hang indent, and strictly inside the width. At the width edge
+        # the next word wraps regardless, so the space would only overflow the
+        # line by one trailing column.
+        if len(self._hang) < self._col < self.width:
             out.append(" ")
             self._col += 1
 

@@ -79,12 +79,20 @@ def _find_block(lines: list[str], block: list[str], start: int) -> int:
     raise PatchError(f"context not found in file: {block[0]!r} ...")
 
 
-def _find_anchor(lines: list[str], anchor: str, start: int) -> int:
+def _find_anchor(lines: list[str], anchor: str, start: int) -> int | None:
+    """Index of the anchor at or after start; None when the anchor lies behind
+    the cursor because an earlier hunk already consumed it (two hunks reusing
+    one anchor, e.g. '@@ class Foo:' for two edits in the same class). A truly
+    absent anchor is an error."""
     for mode in (0, 1, 2):
         want = _canon(anchor, mode)
         for i in range(start, len(lines)):
             if _canon(lines[i], mode) == want:
                 return i
+    for mode in (0, 1, 2):
+        want = _canon(anchor, mode)
+        if any(_canon(line, mode) == want for line in lines[:start]):
+            return None
     raise PatchError(f"@@ anchor not found in file: {anchor!r}")
 
 
@@ -107,17 +115,23 @@ def apply_update(original: str, diff: str) -> str:
     CRLF files are matched in LF and re-emitted in their original newline style,
     so replacement lines keep the file's line endings rather than turning LF.
     """
-    newline = "\r\n" if "\r\n" in original else "\n"
+    # Match the file's newline style; when the file has no newline at all
+    # (single line or empty), fall back to the diff's style, so a CRLF diff
+    # applied to a newline-less file is re-emitted as CRLF.
+    style_source = original if "\n" in original else diff
+    newline = "\r\n" if "\r\n" in style_source else "\n"
     src = original.replace("\r\n", "\n").split("\n")
     dest: list[str] = []
     cursor = 0
     for hunk in _parse(diff):
         if hunk.anchor is not None:
-            idx = _find_anchor(src, hunk.anchor, cursor)
-            dest.extend(src[cursor : idx + 1])
-            cursor = idx + 1
+            anchor_idx = _find_anchor(src, hunk.anchor, cursor)
+            if anchor_idx is not None:
+                dest.extend(src[cursor : anchor_idx + 1])
+                cursor = anchor_idx + 1
+            # else: a reused anchor already consumed by an earlier hunk scopes
+            # nothing new; the hunk is located by its context from the cursor.
         old = [text for kind, text in hunk.lines if kind in (" ", "-")]
-        new = [text for kind, text in hunk.lines if kind in (" ", "+")]
         if hunk.eof:
             # split("\n") leaves a trailing "" for the final newline; the
             # hunk anchors to the last content lines, not that sentinel.
@@ -130,7 +144,19 @@ def apply_update(original: str, diff: str) -> str:
         else:
             idx = _find_block(src, old, cursor)
         dest.extend(src[cursor:idx])
-        dest.extend(new)
+        # Kept lines are re-emitted from the source, never from the hunk: when
+        # the block matched fuzzily (rstrip/strip), the hunk's context text can
+        # differ in whitespace from the file, and a context line is unchanged
+        # by definition, so it must keep the file's exact bytes.
+        src_pos = idx
+        for kind, text in hunk.lines:
+            if kind == " ":
+                dest.append(src[src_pos])
+                src_pos += 1
+            elif kind == "-":
+                src_pos += 1
+            else:  # "+"
+                dest.append(text)
         cursor = idx + len(old)
     dest.extend(src[cursor:])
     return newline.join(dest)

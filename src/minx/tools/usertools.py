@@ -153,14 +153,17 @@ def _strictify(node) -> None:
         return
     if not isinstance(node, dict):
         return
+    has_properties = "properties" in node
     properties = node.get("properties")
     declared = node.get("type")
     types = declared if isinstance(declared, list) else [declared]
-    if "object" in types and properties is None:
+    if "object" in types and not has_properties:
         properties = node["properties"] = {}
-    if "object" in types and properties is not None and not isinstance(properties, dict):
-        # A declared object whose "properties" is not a map cannot be closed;
-        # left unstrictified it would ship a schema the API rejects on every call.
+    if "object" in types and has_properties and not isinstance(properties, dict):
+        # A declared object whose "properties" is present but not a map (null, a
+        # list, a scalar) cannot be closed; left unstrictified it would ship a
+        # schema the API rejects on every call. Only an ABSENT key is defaulted
+        # above, so an explicit null gets the same clear error as any non-map.
         raise ValueError("'properties' must be a JSON object")
     if isinstance(properties, dict) and ("object" in types or declared is None):
         node["additionalProperties"] = False
@@ -241,6 +244,7 @@ def handle_create(arguments: str) -> str:
 
 def render_tool_file(definition: dict, code: str, stamp: str) -> str:
     """Tool file body; TOOL must be a Python literal so ast can reload it."""
+    stamp = " ".join(stamp.split())  # keep the stamp on its single comment line
     literal = pprint.pformat(definition, indent=1, width=88, sort_dicts=False)
     return (
         f"# minx user tool ({stamp}); loaded via ast, executed in a subprocess.\n"

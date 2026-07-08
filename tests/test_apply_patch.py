@@ -90,3 +90,34 @@ def test_crlf_file_keeps_consistent_line_endings():
 
 def test_crlf_create_uses_crlf():
     assert apply_patch.apply_create("+a\r\n+b\r\n") == "a\r\nb\r\n"
+
+
+def test_fuzzy_context_keeps_source_bytes():
+    # A context (kept) line that matches only after stripping whitespace must be
+    # re-emitted from the file, not from the diff: it is unchanged, so its exact
+    # indentation survives even though the diff's context text lacks it.
+    patched = apply_patch.apply_update(
+        "def f():\n    return 1\nx\n", " return 1\n-x\n+y\n"
+    )
+    assert patched == "def f():\n    return 1\ny\n"
+
+
+def test_reused_anchor_applies_both_hunks():
+    # Two hunks scoped to one repeated anchor (the '@@ class Foo:' twice pattern)
+    # must both apply; the second sees the anchor already behind the cursor.
+    patched = apply_patch.apply_update(
+        "K\na\nb\n", "@@ K\n-a\n+A\n@@ K\n-b\n+B\n"
+    )
+    assert patched == "K\nA\nB\n"
+
+
+def test_absent_anchor_still_raises():
+    # An anchor that appears nowhere is an error, never a silent misplacement.
+    with pytest.raises(apply_patch.PatchError):
+        apply_patch.apply_update("t\nx\nt\n", "@@ ZZZ\n-x\n+Y\n")
+
+
+def test_newlineless_original_adopts_diff_crlf():
+    # A file with no newline of its own takes the diff's newline style, so a
+    # CRLF diff producing multiple lines is re-emitted with CRLF, not LF.
+    assert apply_patch.apply_update("x", "-x\r\n+y\r\n+z\r\n") == "y\r\nz"

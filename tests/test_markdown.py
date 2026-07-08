@@ -147,3 +147,11 @@ def test_wrap_off_leaves_no_hard_breaks():
     # width=None must not insert any newlines beyond the ones in the text.
     assert visible(_wrap("a very long line with many words and no explicit breaks", None)) == \
         "a very long line with many words and no explicit breaks"
+
+
+def test_wrap_word_at_edge_emits_no_trailing_space():
+    # A word ending exactly at the width must not be followed by a separator
+    # space that pushes the line one column past the width.
+    lines = visible(_wrap("ab cd", 2)).split("\n")
+    assert lines == ["ab", "cd"]
+    assert all(len(l) <= 2 for l in lines)
