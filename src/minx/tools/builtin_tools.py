@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 from minx import memory
 from minx.tools import jobs
+from minx.tools import news
 
 CALC_TIMEOUT_SECONDS = 10.0  # user-approved 2026-07-06; bounds runaway arithmetic
 
@@ -164,6 +165,35 @@ MEMORY_TOOL_DEFINITIONS: list[dict] = [
     },
 ]
 
+# Advertised only when the "news" tool group is enabled (toolkit gates it).
+NEWS_TOOL_DEFINITION: dict = {
+    "type": "function",
+    "name": "fetch_news",
+    "description": (
+        "Fetch current stories from curated RSS feeds. Categories: news "
+        "(tech, science, culture), games (gaming press), finance (markets, "
+        "business). Triggered by the user's !news, !games, and !finance bang "
+        "commands; combine categories in one call."
+    ),
+    "strict": True,
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "categories": {
+                "type": "array",
+                "items": {"type": "string", "enum": ["news", "games", "finance"]},
+                "description": "Feed categories to fetch, at least one.",
+            },
+            "max_stories": {
+                "type": ["integer", "null"],
+                "description": "Optional cap on returned stories; null returns every story.",
+            },
+        },
+        "required": ["categories", "max_stories"],
+        "additionalProperties": False,
+    },
+}
+
 # Freeform custom tool: input arrives as raw text, not JSON.
 PYTHON_TOOL_DEFINITION: dict = {
     "type": "custom",
@@ -272,6 +302,10 @@ def _check_job(args: dict) -> str:
     )
 
 
+def _fetch_news(args: dict) -> str:
+    return news.fetch_news(args["categories"], args.get("max_stories"))
+
+
 def _search_memory(args: dict) -> str:
     return memory.tool_search(args["query"], args.get("max_results"))
 
@@ -286,6 +320,7 @@ _HANDLERS = {
     "list_dir": _list_dir,
     "calc": _calc,
     "check_job": _check_job,
+    "fetch_news": _fetch_news,
     "search_memory": _search_memory,
     "save_memory": _save_memory,
 }

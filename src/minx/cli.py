@@ -69,6 +69,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                    help="conversation state mode (default stateless: no server-side thread)")
     p.add_argument("--stall-notice", type=float, metavar="SECONDS",
                    help="notice after this much mid-stream silence (0 disables)")
+    p.add_argument("--auto-compact", type=float, metavar="FRACTION",
+                   help="compact stateless history past this fraction of the "
+                        "context window (default 0.8; 0 disables)")
     p.add_argument("--temperature", type=float, help="only honored at effort none")
     p.add_argument("--top-p", type=float, help="only honored at effort none")
     p.add_argument("--max-output-tokens", type=int)
@@ -151,6 +154,8 @@ def build_settings(args: argparse.Namespace) -> Settings:
         s.state_mode = args.state
     if args.stall_notice is not None:
         s.stall_notice_seconds = args.stall_notice
+    if args.auto_compact is not None:
+        s.auto_compact_threshold = args.auto_compact
     if args.temperature is not None:
         s.temperature = args.temperature
     if args.top_p is not None:
@@ -344,6 +349,7 @@ def _repl_loop(repl: engine.Repl) -> None:
         repl.attachments = []
         try:
             engine.run_turn(repl, items)
+            engine.maybe_auto_compact(repl)
         except KeyboardInterrupt:
             ui.ensure_line_start()
             ui.warn("turn interrupted")

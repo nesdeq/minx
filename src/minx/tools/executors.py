@@ -80,6 +80,8 @@ def _call_label(item) -> str:
         return f"{target} ← {args['content']}"
     if item.name == "search_memory" and "query" in args:
         return f"memory ? {args['query']}"
+    if item.name == "fetch_news" and args.get("categories"):
+        return f"fetching feeds: {', '.join(args['categories'])}"
     return f"{item.name}({item.arguments})"
 
 

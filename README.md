@@ -27,7 +27,7 @@ export OPENAI_API_KEY=sk-...
 src/minx/
 ├── cli.py, commands.py, settings.py, ui.py    entry, REPL commands, config, terminal
 ├── core/     engine, conversation, events, markdown, toolkit, stores, content
-├── tools/    executors, builtin_tools, usertools, apply_patch
+├── tools/    executors, builtin_tools, usertools, apply_patch, news
 └── memory/   facade + backends (file digest/log, mem0 archive)
 tests/        pytest suite (offline parts)
 docs/         API research and design notes
@@ -40,10 +40,12 @@ docs/         API research and design notes
 | Streaming (text, reasoning, tool status, partial images) | on; reasoning summaries hidden | `--reasoning`, `/reasoning on` |
 | Prompt caching (`prompt_cache_key`, `24h` retention, stats) | on | `/set cache_retention` |
 | State: `stateless` / `chain` / `conversation` | stateless (nothing retrievable stored at OpenAI) | `--state`, `/state` |
+| Auto-compact: stateless history compacts at 80% of the context window + overflow recovery | on | `--auto-compact`, `/set auto_compact` |
 | Function tools (strict): get_local_time, read_file, list_dir, calc | on | `/tool functions` |
 | Model-created tools: `create_tool`, persisted in `~/.minx/tools/` | on (creation always prompts) | `--no-usertools`, `/tool rm <name>` |
 | Custom tool: `run_python` (approval-gated) | on | `/tool python` |
 | Web search + citations + sources | on | `--search-context`, `--allow-domain`, `--block-domain` |
+| RSS news bangs: `!news` `!games` `!finance` -> `fetch_news` (curated feeds) | on | `/tool news` |
 | Image gen (partials, edits, input images) -> `minx-out/` | on | `--image-*`, `/image`, `/attach` |
 | Local shell (approval-gated, live output, `b` backgrounds the call, timeout_ms, max_output_length) | on | `/tool shell`, `/jobs`, `check_job` |
 | apply_patch (V4A engine, approval-gated) | on | `/tool apply_patch` |

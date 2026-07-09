@@ -3,6 +3,11 @@
 A turn is one or more API calls: the first carries the user's message, each
 following call returns local tool results, until a response arrives with no
 actionable items. State only advances on responses that completed.
+
+Stateless history is kept clear of the context window automatically: the REPL
+calls maybe_auto_compact between turns (threshold in Settings), and a
+context-overflow 400 compacts and retries in place when the turn can still be
+saved, or forces a between-turns compaction after the rollback when it cannot.
 """
 
 from __future__ import annotations
@@ -21,8 +26,8 @@ from minx import memory
 from minx.core import stores
 from minx.core import toolkit
 from minx import ui
-from minx.core.conversation import SessionUsage
-from minx.settings import Settings
+from minx.core.conversation import SessionUsage, dump_item
+from minx.settings import Settings, window_for
 
 
 @dataclass
@@ -36,6 +41,8 @@ class Repl:
     attachments: list = field(default_factory=list)
     transcript: list = field(default_factory=list)
     log_path: Path | None = None
+    last_context_tokens: int = 0  # total_tokens of the latest response; arms auto-compaction
+    compact_pending: bool = False  # set by a mid-turn overflow; forces compaction between turns
 
 
 def build_request(settings: Settings, state, input_items: list[dict]) -> dict:
@@ -55,6 +62,13 @@ def build_request(settings: Settings, state, input_items: list[dict]) -> dict:
     if settings.usertools:
         instructions += (
             " When a reusable capability is missing, build it with create_tool."
+        )
+    if "news" in settings.enabled_tools:
+        instructions += (
+            " The user can type bang commands: !news (tech and world), !games"
+            " (gaming), !finance (markets). When a message contains them, call"
+            " fetch_news once with every matching category and answer from the"
+            " returned stories."
         )
     if settings.memory_digest:
         instructions += (
@@ -136,6 +150,65 @@ def _user_text(items: list[dict]) -> str:
     return ""
 
 
+def _is_context_overflow(exc: APIStatusError) -> bool:
+    """True when a 400 reports the input exceeding the model's context window."""
+    if exc.status_code != 400:
+        return False
+    if getattr(exc, "code", None) == "context_length_exceeded":
+        return True
+    message = str(exc).lower()
+    return "context window" in message or "context length" in message
+
+
+def compact_history(repl: Repl) -> tuple[int, int, int]:
+    """Replaces stateless history with its server-side compaction; returns
+    (items before, items after, tokens the compact call used). Callers
+    guarantee stateless mode."""
+    before = len(repl.state.history)
+    result = repl.client.responses.compact(
+        model=repl.settings.model,
+        input=repl.state.history,
+        instructions=repl.settings.instructions,
+    )
+    repl.state.history = [dump_item(item) for item in result.output]
+    repl.last_context_tokens = 0  # unknown until the next response reports usage
+    return before, len(repl.state.history), result.usage.total_tokens
+
+
+def maybe_auto_compact(repl: Repl) -> None:
+    """Between-turns compaction: forced by a mid-turn overflow, or triggered
+    when the last response's total_tokens crossed the threshold fraction of
+    the model's context window. Stateless only; /compact stays the manual path."""
+    forced = repl.compact_pending
+    repl.compact_pending = False
+    if repl.state.mode != "stateless" or not repl.state.history:
+        return
+    if forced:
+        ui.status("compacting history to make room...")
+    else:
+        threshold = repl.settings.auto_compact_threshold
+        if threshold <= 0:
+            return
+        window = window_for(repl.settings.model)
+        if window is None or repl.last_context_tokens < threshold * window:
+            return
+        ui.status(
+            f"auto-compacting history ({repl.last_context_tokens:,} of "
+            f"{window:,} token window)..."
+        )
+    try:
+        before, after, used = compact_history(repl)
+    except APIError as exc:
+        ui.warn(f"auto-compact failed: {exc}")
+        return
+    except KeyboardInterrupt:
+        ui.ensure_line_start()
+        ui.warn("auto-compact interrupted; history unchanged")
+        return
+    tail = "; send your message again" if forced else "; cache resets next call"
+    ui.status(f"history compacted: {before} -> {after} items ({used:,} tokens used{tail})")
+
+
 def run_turn(repl: Repl, pending: list[dict]) -> None:
     """Runs one turn; any exit before the tool loop resolves rolls the state
     back to the turn start, so the thread never carries tool calls that will
@@ -146,6 +219,7 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
     committed = False
     clean = False
     stream = None
+    overflow_retried = False
     try:
         while True:
             request = build_request(settings, state, state.build_input(pending))
@@ -153,7 +227,34 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
             try:
                 stream = client.responses.create(**request)
             except APIStatusError as exc:
+                overflow = _is_context_overflow(exc)
+                reactive = (
+                    overflow
+                    and settings.auto_compact_threshold > 0
+                    and state.mode == "stateless"
+                )
+                # Before anything committed, the turn is salvageable: compact
+                # and resend the same pending items. Mid-turn it is not: the
+                # pending tool outputs reference call ids that compaction
+                # would erase, so the rollback below must run first and the
+                # compaction happens between turns instead.
+                if reactive and not committed and not overflow_retried and state.history:
+                    overflow_retried = True
+                    ui.warn("context window exceeded; compacting history and retrying...")
+                    try:
+                        before, after, _ = compact_history(repl)
+                    except APIError as compact_exc:
+                        ui.error(f"compact failed: {compact_exc}")
+                        return
+                    ui.status(f"history compacted: {before} -> {after} items")
+                    continue
                 ui.error(f"API {exc.status_code}: {exc} (request id {exc.request_id})")
+                if reactive and committed:
+                    repl.compact_pending = True  # the finally rolls back first
+                elif overflow and overflow_retried:
+                    ui.warn("still over the context window after compaction; the message itself may be too large")
+                elif overflow:
+                    ui.warn("context window exceeded; /compact (stateless) or /new can free space")
                 return
             except APIError as exc:
                 ui.error(f"API error: {exc}")
@@ -182,6 +283,8 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
 
             web_calls = sum(1 for i in final.output if i.type == "web_search_call")
             repl.usage.add(final.usage, settings.model, web_calls, len(ctx.saved_images))
+            if final.usage is not None:
+                repl.last_context_tokens = final.usage.total_tokens
             if settings.stats:
                 session_cost = repl.usage.cost if repl.usage.cost_complete else None
                 ui.print_usage(final.usage, settings.model, web_calls, session_cost)

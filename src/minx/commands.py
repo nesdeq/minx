@@ -33,6 +33,7 @@ from minx.settings import (
     TOOL_KEYS,
     VERBOSITIES,
     price_for,
+    window_for,
 )
 
 # Only the parameters POST /responses/input_tokens accepts.
@@ -72,7 +73,7 @@ HELP = """\
 /attach <path>              queue an image/PDF for the next message
 /set <key> <value>          temperature top_p max_output_tokens service_tier
                             cache_retention reasoning_context tool_choice
-                            web_context parallel stall_notice
+                            web_context parallel stall_notice auto_compact
 /memory                     memory status; subcommands: list, search <q>,
                             add <text>, core <text>, forget <id|text>, reload
 /remember <text>            shorthand for /memory add
@@ -124,6 +125,7 @@ def _exit(repl, arg: str):
 
 def _new(repl, arg: str):
     repl.state.reset()
+    repl.last_context_tokens = 0
     ui.status("fresh thread started")
 
 
@@ -132,7 +134,12 @@ def _model(repl, arg: str):
         ui.info(f"model: {repl.settings.model}")
         return
     repl.settings.model = arg
-    note = "" if price_for(arg) else " (no local price data; costs will not be estimated)"
+    notes = []
+    if not price_for(arg):
+        notes.append("no local price data; costs will not be estimated")
+    if not window_for(arg):
+        notes.append("no context-window data; auto-compact will not arm")
+    note = f" ({'; '.join(notes)})" if notes else ""
     ui.status(f"model = {arg}{note}")
 
 
@@ -172,6 +179,7 @@ def _state(repl, arg: str):
         return
     repl.settings.state_mode = arg
     repl.state = conversation.make_state(arg, repl.client)
+    repl.last_context_tokens = 0
     ui.status(f"state mode = {arg} (thread reset)")
 
 
@@ -376,6 +384,8 @@ def _set(repl, arg: str):
             s.parallel_tool_calls = None if value == "off" else value == "true"
         elif key == "stall_notice":
             s.stall_notice_seconds = 0.0 if value == "off" else float(value)
+        elif key == "auto_compact":
+            s.auto_compact_threshold = 0.0 if value == "off" else float(value)
         else:
             ui.warn(f"unknown key {key!r}")
             return
@@ -465,17 +475,8 @@ def _compact(repl, arg: str):
     if not repl.state.history:
         ui.info("history is empty")
         return
-    before = len(repl.state.history)
-    result = repl.client.responses.compact(
-        model=repl.settings.model,
-        input=repl.state.history,
-        instructions=repl.settings.instructions,
-    )
-    repl.state.history = [conversation.dump_item(item) for item in result.output]
-    ui.status(
-        f"compacted {before} -> {len(repl.state.history)} items "
-        f"({result.usage.total_tokens:,} tokens used)"
-    )
+    before, after, used = engine.compact_history(repl)
+    ui.status(f"compacted {before} -> {after} items ({used:,} tokens used)")
 
 
 def _usage(repl, arg: str):

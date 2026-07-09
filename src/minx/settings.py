@@ -64,6 +64,7 @@ IMAGE_FIDELITIES = ("low", "high")
 TOOL_KEYS = (
     "functions",
     "python",
+    "news",
     "web_search",
     "image_generation",
     "shell",
@@ -78,6 +79,7 @@ TOOL_KEYS = (
 DEFAULT_ENABLED = (
     "functions",
     "python",
+    "news",
     "web_search",
     "image_generation",
     "shell",
@@ -103,12 +105,34 @@ PRICES: dict[str, tuple[float, float | None, float]] = {
 # $10.00 per 1k web search tool calls, all models.
 WEB_SEARCH_PRICE_PER_CALL = 10.00 / 1000
 
+# Context windows (total input+output tokens) per model, same ids as PRICES;
+# values mirror the model table in docs/openai.md (verified 2026-07-06).
+CONTEXT_WINDOWS: dict[str, int] = {
+    "gpt-5.1": 400_000,
+    "gpt-5.1-chat-latest": 128_000,
+    "gpt-5.1-codex": 400_000,
+    "gpt-5.1-codex-max": 400_000,
+    "gpt-5.1-codex-mini": 400_000,
+    "gpt-5.2": 400_000,
+    "gpt-5.4": 1_050_000,
+    "gpt-5.4-mini": 400_000,
+    "gpt-5.4-nano": 400_000,
+    "gpt-5.4-pro": 1_050_000,
+    "gpt-5.5": 1_050_000,
+    "gpt-5.5-pro": 1_050_000,
+}
+
 _SNAPSHOT_SUFFIX = re.compile(r"-\d{4}-\d{2}-\d{2}$")
 
 
 def price_for(model: str) -> tuple[float, float | None, float] | None:
     """Per-token pricing lookup that tolerates dated snapshot ids."""
     return PRICES.get(model) or PRICES.get(_SNAPSHOT_SUFFIX.sub("", model))
+
+
+def window_for(model: str) -> int | None:
+    """Context-window lookup that tolerates dated snapshot ids."""
+    return CONTEXT_WINDOWS.get(model) or CONTEXT_WINDOWS.get(_SNAPSHOT_SUFFIX.sub("", model))
 
 
 @dataclass
@@ -167,6 +191,7 @@ class Settings:
     log_json: bool = False
     yes: bool = False  # auto-approve confirmation gates
     stall_notice_seconds: float = 5.0  # user-approved 2026-07-06; 0 disables the notice
+    auto_compact_threshold: float = 0.8  # user-approved 2026-07-09; fraction of the context window that triggers auto-compaction; 0 disables it and overflow recovery
     memory: str = "mem0"  # off | file | mem0; falls back to file when mem0 cannot initialize
     auto_memory: bool = True  # post-turn extraction; silently off on non-mem0 backends
     memory_dir: Path = field(default_factory=lambda: Path.home() / ".minx")

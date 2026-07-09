@@ -12,6 +12,8 @@ dependencies = [
     "openai>=2.44.0",
     # imported directly: engine catches httpx.HTTPError on stream transport failures
     "httpx",
+    # RSS/Atom parsing for the fetch_news tool (curated feeds via bang commands)
+    "feedparser>=6.0",
     # extras: fastembed for BM25 keyword search; nlp: spaCy for entity linking
     # (the en_core_web_sm model is a separate download, see README setup)
     "mem0ai[extras,nlp]>=2.0.11",

@@ -1,0 +1,238 @@
+"""Auto-compaction: window lookup, overflow detection, threshold and forced
+paths, and run_turn's compact-and-retry / rollback-then-compact recovery."""
+
+from types import SimpleNamespace
+
+import httpx
+from openai import APIConnectionError, APIStatusError
+
+from minx.core import engine
+from minx.core.conversation import ChainState, SessionUsage, StatelessState
+from minx.settings import Settings, window_for
+
+
+class _Item:
+    """Response output item stand-in: attribute access plus model_dump."""
+
+    def __init__(self, payload):
+        self.__dict__.update(payload)
+        self._payload = payload
+
+    def model_dump(self, **kwargs):
+        return dict(self._payload)
+
+
+class _FakeResponses:
+    """Scripted responses.create (streams or exceptions) plus responses.compact."""
+
+    def __init__(self, script=()):
+        self.script = list(script)
+        self.calls = []
+        self.compact_calls = []
+        self.compact_result = SimpleNamespace(
+            output=[_Item({"role": "user", "content": "compacted summary"})],
+            usage=SimpleNamespace(total_tokens=777),
+        )
+        self.compact_error = None
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        action = self.script.pop(0)
+        if isinstance(action, Exception):
+            raise action
+        return action
+
+    def compact(self, **kwargs):
+        self.compact_calls.append(kwargs)
+        if self.compact_error is not None:
+            raise self.compact_error
+        return self.compact_result
+
+
+def _repl(script=(), state=None, **settings_overrides):
+    settings = Settings()
+    for key, value in settings_overrides.items():
+        setattr(settings, key, value)
+    client = SimpleNamespace(responses=_FakeResponses(script))
+    return engine.Repl(client, settings, state or StatelessState(), SessionUsage())
+
+
+def _overflow_error(message="Your input exceeds the context window of this model.",
+                    status=400, code="context_length_exceeded"):
+    request = httpx.Request("POST", "https://api.openai.com/v1/responses")
+    response = httpx.Response(status, request=request)
+    body = {"code": code} if code else None
+    return APIStatusError(message, response=response, body=body)
+
+
+def _completed_stream(output=(), usage=None):
+    # _Item, not SimpleNamespace: run_turn dumps the final response for the
+    # JSONL log argument even when logging is off.
+    response = _Item({
+        "status": "completed", "output": list(output), "output_text": "", "usage": usage,
+    })
+    return [SimpleNamespace(type="response.completed", response=response)]
+
+
+def test_window_for_exact_snapshot_and_unknown():
+    assert window_for("gpt-5.1") == 400_000
+    assert window_for("gpt-5.1-2026-03-01") == 400_000
+    assert window_for("gpt-5.4") == 1_050_000
+    assert window_for("mystery-model") is None
+
+
+def test_is_context_overflow_detection():
+    assert engine._is_context_overflow(_overflow_error())
+    assert engine._is_context_overflow(_overflow_error(code=None))  # message match
+    assert engine._is_context_overflow(
+        _overflow_error(message="maximum context length is 400000 tokens", code=None)
+    )
+    assert not engine._is_context_overflow(
+        _overflow_error(message="invalid parameter", code=None)
+    )
+    assert not engine._is_context_overflow(_overflow_error(status=429))
+
+
+def test_compact_history_swaps_and_resets_counter():
+    repl = _repl()
+    repl.state.history = [{"role": "user", "content": f"m{i}"} for i in range(4)]
+    repl.last_context_tokens = 300_000
+    before, after, used = engine.compact_history(repl)
+    assert (before, after, used) == (4, 1, 777)
+    assert repl.state.history == [{"role": "user", "content": "compacted summary"}]
+    assert repl.last_context_tokens == 0
+
+
+def test_maybe_auto_compact_triggers_at_threshold():
+    repl = _repl()
+    repl.state.history = [{"role": "user", "content": "old"}]
+    repl.last_context_tokens = 330_000  # >= 0.8 * 400k
+    engine.maybe_auto_compact(repl)
+    assert len(repl.client.responses.compact_calls) == 1
+    assert repl.state.history == [{"role": "user", "content": "compacted summary"}]
+
+
+def test_maybe_auto_compact_noop_below_threshold():
+    repl = _repl()
+    repl.state.history = [{"role": "user", "content": "old"}]
+    repl.last_context_tokens = 310_000  # < 0.8 * 400k
+    engine.maybe_auto_compact(repl)
+    assert repl.client.responses.compact_calls == []
+
+
+def test_maybe_auto_compact_disabled_by_zero_threshold():
+    repl = _repl(auto_compact_threshold=0.0)
+    repl.state.history = [{"role": "user", "content": "old"}]
+    repl.last_context_tokens = 399_000
+    engine.maybe_auto_compact(repl)
+    assert repl.client.responses.compact_calls == []
+
+
+def test_maybe_auto_compact_noop_for_unknown_model():
+    repl = _repl(model="mystery-model")
+    repl.state.history = [{"role": "user", "content": "old"}]
+    repl.last_context_tokens = 999_999
+    engine.maybe_auto_compact(repl)
+    assert repl.client.responses.compact_calls == []
+
+
+def test_maybe_auto_compact_noop_outside_stateless():
+    repl = _repl(state=ChainState())
+    repl.compact_pending = True
+    repl.last_context_tokens = 999_999
+    engine.maybe_auto_compact(repl)
+    assert repl.client.responses.compact_calls == []
+    assert repl.compact_pending is False  # flag cleared, not left to fire later
+
+
+def test_maybe_auto_compact_forced_ignores_threshold():
+    repl = _repl()
+    repl.state.history = [{"role": "user", "content": "old"}]
+    repl.compact_pending = True
+    repl.last_context_tokens = 0
+    engine.maybe_auto_compact(repl)
+    assert len(repl.client.responses.compact_calls) == 1
+    assert repl.compact_pending is False
+
+
+def test_maybe_auto_compact_failure_keeps_history(capsys):
+    repl = _repl()
+    repl.state.history = [{"role": "user", "content": "old"}]
+    repl.last_context_tokens = 330_000
+    repl.client.responses.compact_error = APIConnectionError(
+        request=httpx.Request("POST", "https://api.openai.com/v1/responses")
+    )
+    engine.maybe_auto_compact(repl)
+    assert repl.state.history == [{"role": "user", "content": "old"}]
+    assert "auto-compact failed" in capsys.readouterr().out
+
+
+def test_run_turn_first_call_overflow_compacts_and_retries():
+    repl = _repl(script=[_overflow_error(), _completed_stream()])
+    repl.state.history = [{"role": "user", "content": "old"}]
+    pending = [{"role": "user", "content": "hi"}]
+    engine.run_turn(repl, pending)
+    fake = repl.client.responses
+    assert len(fake.compact_calls) == 1
+    assert len(fake.calls) == 2
+    # retry was built from the compacted history plus the original message
+    assert fake.calls[1]["input"] == [
+        {"role": "user", "content": "compacted summary"},
+        {"role": "user", "content": "hi"},
+    ]
+    # the retried turn committed: compacted item + user message in history
+    assert repl.state.history[0] == {"role": "user", "content": "compacted summary"}
+    assert repl.state.history[1] == {"role": "user", "content": "hi"}
+
+
+def test_run_turn_retry_happens_at_most_once(capsys):
+    repl = _repl(script=[_overflow_error(), _overflow_error()])
+    repl.state.history = [{"role": "user", "content": "old"}]
+    engine.run_turn(repl, [{"role": "user", "content": "giant paste"}])
+    fake = repl.client.responses
+    assert len(fake.compact_calls) == 1  # no compact loop
+    assert len(fake.calls) == 2
+    assert "still over the context window" in capsys.readouterr().out
+
+
+def test_run_turn_overflow_without_autocompact_only_hints(capsys):
+    repl = _repl(script=[_overflow_error()], auto_compact_threshold=0.0)
+    repl.state.history = [{"role": "user", "content": "old"}]
+    engine.run_turn(repl, [{"role": "user", "content": "hi"}])
+    fake = repl.client.responses
+    assert fake.compact_calls == []
+    assert "/compact (stateless) or /new" in capsys.readouterr().out
+    assert repl.state.history == [{"role": "user", "content": "old"}]
+
+
+def test_run_turn_midturn_overflow_rolls_back_and_flags():
+    call = _Item({
+        "type": "function_call", "id": "fc1", "call_id": "c1",
+        "name": "get_local_time", "arguments": '{"timezone": null}',
+    })
+    repl = _repl(script=[_completed_stream(output=[call]), _overflow_error()])
+    repl.state.history = [{"role": "user", "content": "old"}]
+    engine.run_turn(repl, [{"role": "user", "content": "hi"}])
+    fake = repl.client.responses
+    # no inline compact mid-turn: pairing with pending tool outputs would break
+    assert fake.compact_calls == []
+    assert repl.compact_pending is True
+    assert repl.state.history == [{"role": "user", "content": "old"}]  # rolled back
+    # the between-turns hook then performs the forced compaction
+    engine.maybe_auto_compact(repl)
+    assert len(fake.compact_calls) == 1
+    assert repl.compact_pending is False
+    assert repl.state.history == [{"role": "user", "content": "compacted summary"}]
+
+
+def test_run_turn_records_last_context_tokens():
+    usage = SimpleNamespace(
+        input_tokens=100,
+        output_tokens=10,
+        total_tokens=110,
+        input_tokens_details=SimpleNamespace(cached_tokens=0),
+        output_tokens_details=SimpleNamespace(reasoning_tokens=0),
+    )
+    repl = _repl(script=[_completed_stream(usage=usage)])
+    engine.run_turn(repl, [{"role": "user", "content": "hi"}])
+    assert repl.last_context_tokens == 110

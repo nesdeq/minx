@@ -24,6 +24,8 @@ def build_tools(settings: Settings) -> list[dict]:
         tools.extend(usertools.definitions())
     if "python" in on:
         tools.append(builtin_tools.PYTHON_TOOL_DEFINITION)
+    if "news" in on:
+        tools.append(builtin_tools.NEWS_TOOL_DEFINITION)
 
     if "web_search" in on:
         ws: dict = {"type": "web_search"}
