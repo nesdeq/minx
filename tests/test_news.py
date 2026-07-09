@@ -1,4 +1,4 @@
-"""fetch_news tool: feed parsing, formatting, caps, and wiring (offline)."""
+"""fetch_news tool: feed parsing, formatting, and wiring (offline)."""
 
 import json
 
@@ -98,24 +98,19 @@ def test_fetch_all_counts_only_answered_feeds(monkeypatch):
 def test_fetch_news_formats_header_and_blocks(monkeypatch):
     stories = [_story(1, "alpha.com"), _story(2, "beta.org")]
     monkeypatch.setattr(news, "_fetch_all", lambda feeds: (stories, len(feeds)))
-    out = news.fetch_news(["news"], None)
+    out = news.fetch_news(["news"])
     total = len(news.CATEGORY_FEEDS["news"])
     assert out.startswith(f"Sources ({total}/{total} feeds, 2 stories): alpha.com, beta.org")
     assert "Title: Story 1\nSource: alpha.com\nLink: https://alpha.com/1" in out
     assert "Published: 2026-07-06\nSummary: Summary 2" in out
 
 
-def test_fetch_news_null_is_unlimited_cap_is_model_choice(monkeypatch):
+def test_fetch_news_returns_every_story(monkeypatch):
     stories = [_story(n) for n in range(150)]
     monkeypatch.setattr(news, "_fetch_all", lambda feeds: (stories, len(feeds)))
-    capped = news.fetch_news(["news"], 3)
-    assert "3 of 150 stories" in capped
-    assert capped.count("Title: ") == 3
-    unlimited = news.fetch_news(["news"], None)
-    assert "150 stories" in unlimited and "of 150" not in unlimited
-    assert unlimited.count("Title: ") == 150
-    oversized = news.fetch_news(["news"], 500)  # cap past the end keeps everything
-    assert "150 stories" in oversized and "of 150" not in oversized
+    out = news.fetch_news(["news"])
+    assert "150 stories" in out
+    assert out.count("Title: ") == 150
 
 
 def test_fetch_news_merges_and_dedupes_categories(monkeypatch):
@@ -126,27 +121,23 @@ def test_fetch_news_merges_and_dedupes_categories(monkeypatch):
         return [_story(1)], len(feeds)
 
     monkeypatch.setattr(news, "_fetch_all", fake_fetch_all)
-    news.fetch_news(["finance", "news", "news"], None)
+    news.fetch_news(["finance", "news", "news"])
     expected = list(news.CATEGORY_FEEDS["news"]) + list(news.CATEGORY_FEEDS["finance"])
     assert seen == [expected]  # duplicates collapsed, dict order kept
 
 
 def test_fetch_news_error_paths(monkeypatch):
-    assert news.fetch_news([], None).startswith("error: no categories")
-    assert news.fetch_news(["sports"], None).startswith("error: unknown categories: sports")
-    assert news.fetch_news(["news"], 0).startswith("error: max_stories must be")
-    assert news.fetch_news(["news"], -5).startswith("error: max_stories must be")
+    assert news.fetch_news([]).startswith("error: no categories")
+    assert news.fetch_news(["sports"]).startswith("error: unknown categories: sports")
     monkeypatch.setattr(news, "_fetch_all", lambda feeds: ([], 0))
-    out = news.fetch_news(["games"], None)
+    out = news.fetch_news(["games"])
     total = len(news.CATEGORY_FEEDS["games"])
     assert out == f"error: no stories retrieved (0/{total} feeds answered)"
 
 
 def test_call_function_routes_fetch_news(monkeypatch):
     monkeypatch.setattr(news, "_fetch_all", lambda feeds: ([_story(1)], len(feeds)))
-    out = bt.call_function(
-        "fetch_news", json.dumps({"categories": ["news"], "max_stories": None})
-    )
+    out = bt.call_function("fetch_news", json.dumps({"categories": ["news"]}))
     assert out.startswith("Sources (")
     assert "Title: Story 1" in out
 

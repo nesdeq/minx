@@ -170,10 +170,11 @@ NEWS_TOOL_DEFINITION: dict = {
     "type": "function",
     "name": "fetch_news",
     "description": (
-        "Fetch current stories from curated RSS feeds. Categories: news "
-        "(tech, science, culture), games (gaming press), finance (markets, "
-        "business). Triggered by the user's !news, !games, and !finance bang "
-        "commands; combine categories in one call."
+        "Fetch current stories from curated RSS feeds; always returns every "
+        "story from every feed. Categories: news (tech, science, culture), "
+        "games (gaming press), finance (markets, business). Triggered by the "
+        "user's !news, !games, and !finance bang commands; combine categories "
+        "in one call."
     ),
     "strict": True,
     "parameters": {
@@ -184,12 +185,8 @@ NEWS_TOOL_DEFINITION: dict = {
                 "items": {"type": "string", "enum": ["news", "games", "finance"]},
                 "description": "Feed categories to fetch, at least one.",
             },
-            "max_stories": {
-                "type": ["integer", "null"],
-                "description": "Optional cap on returned stories; null returns every story.",
-            },
         },
-        "required": ["categories", "max_stories"],
+        "required": ["categories"],
         "additionalProperties": False,
     },
 }
@@ -303,7 +300,7 @@ def _check_job(args: dict) -> str:
 
 
 def _fetch_news(args: dict) -> str:
-    return news.fetch_news(args["categories"], args.get("max_stories"))
+    return news.fetch_news(args["categories"])
 
 
 def _search_memory(args: dict) -> str:

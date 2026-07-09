@@ -205,9 +205,10 @@ def _format_story(story: dict) -> str:
     return "\n".join(f"{label}: {story[key]}" for label, key in _STORY_FIELDS)
 
 
-def fetch_news(categories: list[str], max_stories: int | None) -> str:
-    """Aggregates the requested categories into labelled story blocks under a
-    sources header; errors return as strings the model can react to."""
+def fetch_news(categories: list[str]) -> str:
+    """Aggregates every story of the requested categories into labelled story
+    blocks under a sources header; errors return as strings the model can
+    react to."""
     if not categories:
         return "error: no categories given; expected at least one of news, games, finance"
     unknown = sorted(set(categories) - set(CATEGORY_FEEDS))
@@ -216,8 +217,6 @@ def fetch_news(categories: list[str], max_stories: int | None) -> str:
             f"error: unknown categories: {', '.join(unknown)}; "
             "expected news, games, finance"
         )
-    if max_stories is not None and max_stories <= 0:
-        return "error: max_stories must be a positive integer"
     # Dict-order iteration dedupes repeated categories deterministically.
     feeds: list[str] = []
     for category in CATEGORY_FEEDS:
@@ -226,10 +225,9 @@ def fetch_news(categories: list[str], max_stories: int | None) -> str:
     stories, answered = _fetch_all(feeds)
     if not stories:
         return f"error: no stories retrieved ({answered}/{len(feeds)} feeds answered)"
-    kept = stories if max_stories is None else stories[:max_stories]
-    domains = sorted({s["source_domain"] for s in kept})
-    count = (
-        f"{len(kept)} of {len(stories)}" if len(kept) < len(stories) else f"{len(stories)}"
+    domains = sorted({s["source_domain"] for s in stories})
+    header = (
+        f"Sources ({answered}/{len(feeds)} feeds, {len(stories)} stories): "
+        + ", ".join(domains)
     )
-    header = f"Sources ({answered}/{len(feeds)} feeds, {count} stories): " + ", ".join(domains)
-    return header + "\n\n" + "\n\n".join(_format_story(s) for s in kept)
+    return header + "\n\n" + "\n\n".join(_format_story(s) for s in stories)
