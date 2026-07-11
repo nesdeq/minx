@@ -84,3 +84,14 @@ def test_search_nonpositive_cap_returns_all(tmp_path):
         m.save(f"note {i} about tea", core=False)
     assert len(m.search("tea", 0)) == 3   # 0 must not hide real matches
     assert len(m.search("tea", -1)) == 3  # negative must not drop the last
+
+
+def test_writes_take_the_cross_process_lock(tmp_path):
+    # Two sessions share memory.md; every read-modify-write flocks a sidecar
+    # so the loser's entry cannot be silently dropped.
+    m = FileMemory(tmp_path)
+    m.save("first", core=False)
+    assert (tmp_path / ".memory.md.lock").exists()
+    other = FileMemory(tmp_path)  # a second instance interleaves cleanly
+    other.save("second", core=False)
+    assert len(m.entries()) == 2

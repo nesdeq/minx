@@ -9,14 +9,21 @@ composed with FileMemory for the digest tier.
 from __future__ import annotations
 
 import datetime as dt
+import fcntl
 import getpass
 import os
 import re
 import warnings
+from contextlib import contextmanager
 from pathlib import Path
 
 CORE_HEADER = "## Core"
 LOG_HEADER = "## Log"
+
+# mem0's get_all pages at top_k (library default 20) with no offset to page
+# further, so listing "everything" means one explicitly-bounded call. The
+# bound is reported to the user whenever it is actually hit.
+GET_ALL_TOP_K = 1000
 _PREAMBLE = "Managed by minx. Keep entries as single-line bullets under the two headers."
 _SKELETON = f"# minx memory\n\n{_PREAMBLE}\n\n{CORE_HEADER}\n\n{LOG_HEADER}\n"
 _STAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}: ")
@@ -39,8 +46,22 @@ class FileMemory:
     def __init__(self, directory: Path) -> None:
         directory.mkdir(parents=True, exist_ok=True)
         self.path = directory / "memory.md"
+        self._lock_path = directory / ".memory.md.lock"
         if not self.path.exists():
             self.path.write_text(_SKELETON, encoding="utf-8")
+
+    @contextmanager
+    def _locked(self):
+        """Cross-process exclusion: two minx sessions share this file, and an
+        unguarded read-modify-write would silently drop the loser's entry.
+        The flock rides a sidecar because memory.md itself is truncated in
+        place on rewrite, which a lock on the file would not survive."""
+        with self._lock_path.open("w") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh, fcntl.LOCK_UN)
 
     def _sections(self) -> tuple[list[str], list[str]]:
         core: list[str] = []
@@ -64,24 +85,27 @@ class FileMemory:
         self.path.write_text("\n".join(parts) + "\n", encoding="utf-8")
 
     def digest(self) -> str | None:
-        core, _ = self._sections()
+        with self._locked():
+            core, _ = self._sections()
         return "\n".join(f"- {entry}" for entry in core) or None
 
     def save(self, text: str, core: bool) -> str:
         text = " ".join(text.split())  # single-line bullets only
         if not text:  # an empty bullet cannot survive the round-trip; refuse it
             return "nothing to save (content was empty)"
-        core_entries, log = self._sections()
-        stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
-        log.append(f"{stamp}: {text}")
-        if core:
-            core_entries.append(text)
-        self._write(core_entries, log)
+        with self._locked():
+            core_entries, log = self._sections()
+            stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+            log.append(f"{stamp}: {text}")
+            if core:
+                core_entries.append(text)
+            self._write(core_entries, log)
         where = "core digest and log" if core else "log"
         return f"saved to memory ({where})"
 
     def search(self, query: str, max_results: int | None) -> list[str]:
-        core, log = self._sections()
+        with self._locked():
+            core, log = self._sections()
         candidates = [f"[core] {e}" for e in core]
         for e in reversed(log):
             stamp, sep, rest = e.partition(": ")
@@ -97,22 +121,24 @@ class FileMemory:
         return results[:max_results] if max_results and max_results > 0 else results
 
     def entries(self) -> list[str]:
-        core, log = self._sections()
+        with self._locked():
+            core, log = self._sections()
         return [f"[core] {e}" for e in core] + [f"[log]  {e}" for e in log]
 
     def forget(self, needle: str) -> str:
         needle = needle.strip()
         if not needle:  # an empty needle is a substring of everything
             return "refusing to forget on an empty query (it would match every memory)"
-        core, log = self._sections()
         lowered = needle.lower()
-        kept_core = [e for e in core if lowered not in e.lower()]
-        # Match only the log entry's content, never its timestamp, so a date
-        # fragment like "2026" cannot sweep every dated entry.
-        kept_log = [e for e in log if lowered not in _log_text(e).lower()]
-        removed = (len(core) - len(kept_core)) + (len(log) - len(kept_log))
-        if removed:
-            self._write(kept_core, kept_log)
+        with self._locked():
+            core, log = self._sections()
+            kept_core = [e for e in core if lowered not in e.lower()]
+            # Match only the log entry's content, never its timestamp, so a date
+            # fragment like "2026" cannot sweep every dated entry.
+            kept_log = [e for e in log if lowered not in _log_text(e).lower()]
+            removed = (len(core) - len(kept_core)) + (len(log) - len(kept_log))
+            if removed:
+                self._write(kept_core, kept_log)
         return f"removed {removed} entr{'y' if removed == 1 else 'ies'} matching {needle!r}"
 
     def auto_add(self, user_text: str, assistant_text: str) -> None:
@@ -204,26 +230,40 @@ class Mem0Memory:
         found = self.mem.search(query, **kwargs)
         return [self._format(m) for m in found.get("results", [])]
 
+    def _all(self) -> list[dict]:
+        found = self.mem.get_all(filters={"user_id": self.user_id}, top_k=GET_ALL_TOP_K)
+        return found.get("results", [])
+
     def entries(self) -> list[str]:
-        # get_all pages at the library default (top_k=20).
-        found = self.mem.get_all(filters={"user_id": self.user_id})
-        results = found.get("results", [])
-        lines = [f"{m.get('id', '')[:8]}  {self._format(m)}" for m in results]
-        if len(results) == 20:
-            lines.append("(showing the library default page of 20; use /memory search to narrow)")
+        results = self._all()
+        # the "id:" prefix makes each line's id copy-paste ready for forget
+        lines = [f"id:{m.get('id', '')[:8]}  {self._format(m)}" for m in results]
+        if len(results) >= GET_ALL_TOP_K:
+            lines.append(
+                f"(showing the first {GET_ALL_TOP_K}; use /memory search to narrow)"
+            )
         return lines
 
     def forget(self, target: str) -> str:
-        found = self.mem.get_all(filters={"user_id": self.user_id})
-        results = found.get("results", [])
-        lowered = target.lower()
-        victims = [
-            m for m in results
-            if m.get("id", "").startswith(target) or lowered in m.get("memory", "").lower()
-        ]
+        """Deletes by explicit form: "id:<prefix>" matches ids, anything else
+        matches memory text; a short text needle can never act as an id."""
+        target = target.strip()
+        if not target:  # an empty needle is a substring of everything
+            return "refusing to forget on an empty query (it would match every memory)"
+        results = self._all()
+        if target.startswith("id:"):
+            prefix = target[3:]
+            victims = [m for m in results if prefix and m.get("id", "").startswith(prefix)]
+        else:
+            lowered = target.lower()
+            victims = [m for m in results if lowered in m.get("memory", "").lower()]
         for m in victims:
             self.mem.delete(m["id"])
-        scope = f" (checked {len(results)} fetched entries)" if len(results) == 20 else ""
+        scope = (
+            f" (checked only the first {GET_ALL_TOP_K} entries)"
+            if len(results) >= GET_ALL_TOP_K
+            else ""
+        )
         return f"deleted {len(victims)} memor{'y' if len(victims) == 1 else 'ies'}{scope}"
 
     def auto_add(self, user_text: str, assistant_text: str) -> None:

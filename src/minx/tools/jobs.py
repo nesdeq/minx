@@ -13,6 +13,10 @@ from pathlib import Path
 
 from minx import ui
 
+# Chosen 2026-07-11: bounds one log read; a detached job can spool gigabytes,
+# and the tail is where its status and errors live.
+LOG_TAIL_BYTES = 2_000_000
+
 
 @dataclass
 class Job:
@@ -81,6 +85,14 @@ def describe(job: Job) -> str:
 
 
 def read_log(job: Job) -> str:
+    """The job's log, capped to its tail so a runaway job cannot balloon a
+    /jobs view or a check_job tool result."""
     if not job.log_path.exists():
         return ""
-    return job.log_path.read_text(encoding="utf-8", errors="replace")
+    size = job.log_path.stat().st_size
+    with job.log_path.open("rb") as fh:
+        if size <= LOG_TAIL_BYTES:
+            return fh.read().decode("utf-8", errors="replace")
+        fh.seek(size - LOG_TAIL_BYTES)
+        tail = fh.read().decode("utf-8", errors="replace")
+    return f"[log truncated to the last {LOG_TAIL_BYTES:,} bytes]\n" + tail

@@ -172,17 +172,20 @@ class SessionUsage:
         self.cost_complete = True  # False once an unpriced model contributed
 
     def add(self, usage, model: str, web_calls: int, images: int) -> None:
-        if usage is None:
-            return
         self.calls += 1
+        self.web_calls += web_calls
+        self.images += images
+        if usage is None:
+            # The round trip happened but its usage block is missing (failed
+            # or incomplete response): token totals and cost are now partial.
+            self.cost_complete = False
+            return
         self.input_tokens += usage.input_tokens
         self.cached_tokens += getattr(usage.input_tokens_details, "cached_tokens", 0) or 0
         self.output_tokens += usage.output_tokens
         self.reasoning_tokens += (
             getattr(usage.output_tokens_details, "reasoning_tokens", 0) or 0
         )
-        self.web_calls += web_calls
-        self.images += images
         cost = ui.turn_cost(usage, model, web_calls)
         if cost is None:
             self.cost_complete = False

@@ -155,7 +155,7 @@ def _consume(stream, ctx: StreamContext, md, watchdog: _StallWatchdog):
         elif etype == "response.reasoning_summary_text.delta":
             if ctx.settings.show_reasoning:
                 ctx.dim_open = True
-                ui.write_dim(event.delta)
+                ui.write_dim(ui.strip_controls(event.delta))
 
         elif etype == "response.reasoning_summary_text.done":
             _break_text(ctx)
@@ -210,7 +210,7 @@ def _consume(stream, ctx: StreamContext, md, watchdog: _StallWatchdog):
 
         elif etype == "response.code_interpreter_call_code.delta":
             ctx.dim_open = True
-            ui.write_dim(event.delta)
+            ui.write_dim(ui.strip_controls(event.delta))
 
         elif etype == "response.code_interpreter_call_code.done":
             _break_text(ctx)

@@ -86,6 +86,11 @@ DEFAULT_ENABLED = (
     "apply_patch",
 )
 
+# The date PRICES and CONTEXT_WINDOWS were last read from developers.openai.com.
+# To refresh: pricing page (PRICES), each model page (CONTEXT_WINDOWS), then
+# bump this constant to the read date.
+MODEL_DATA_VERIFIED = "2026-07-06"
+
 # USD per 1M tokens (input, cached input, output); None = no cached rate published.
 PRICES: dict[str, tuple[float, float | None, float]] = {
     "gpt-5.1": (1.25, 0.125, 10.00),
@@ -121,6 +126,10 @@ CONTEXT_WINDOWS: dict[str, int] = {
     "gpt-5.5": 1_050_000,
     "gpt-5.5-pro": 1_050_000,
 }
+
+# Tool groups the API refuses to accept in one request
+# (mutually_exclusive_parameters); enable_tool keeps them apart.
+_TOOL_RIVALS = {"code_interpreter": "shell", "shell": "code_interpreter"}
 
 _SNAPSHOT_SUFFIX = re.compile(r"-\d{4}-\d{2}-\d{2}$")
 
@@ -202,3 +211,16 @@ class Settings:
     def sampling_allowed(self) -> bool:
         """temperature/top_p only pass through when reasoning is off."""
         return self.effort in (None, "none")
+
+    def enable_tool(self, key: str) -> str | None:
+        """Enables a tool group, displacing any group the API refuses to
+        accept alongside it; returns the displaced key (or None) so callers
+        can report the swap. The single enforcement point for the
+        shell/code_interpreter exclusion."""
+        rival = _TOOL_RIVALS.get(key)
+        displaced = None
+        if rival and rival in self.enabled_tools:
+            self.enabled_tools.discard(rival)
+            displaced = rival
+        self.enabled_tools.add(key)
+        return displaced

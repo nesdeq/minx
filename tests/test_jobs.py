@@ -63,3 +63,14 @@ def test_failing_job_exit_code(tmp_path, monkeypatch):
     job = jobs.start(["exit 3"], tmp_path)
     _wait(job)
     assert job.exit_code == 3
+
+
+def test_read_log_caps_to_tail(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(jobs, "LOG_TAIL_BYTES", 10)
+    log = tmp_path / "big.log"
+    log.write_text("HEAD" + "x" * 100 + "TAIL")
+    out = jobs.read_log(SimpleNamespace(log_path=log))
+    assert out.startswith("[log truncated")
+    assert out.endswith("TAIL") and "HEAD" not in out

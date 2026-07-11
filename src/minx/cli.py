@@ -35,6 +35,7 @@ from minx.settings import (
     IMAGE_QUALITIES,
     IMAGE_SIZES,
     MEMORY_MODES,
+    MODEL_DATA_VERIFIED,
     McpServer,
     REASONING_CONTEXTS,
     SEARCH_CONTEXT_SIZES,
@@ -45,6 +46,8 @@ from minx.settings import (
     TOOL_CHOICES,
     TOOL_KEYS,
     VERBOSITIES,
+    price_for,
+    window_for,
 )
 
 
@@ -171,19 +174,17 @@ def build_settings(args: argparse.Namespace) -> Settings:
     if args.no_parallel_tools:
         s.parallel_tool_calls = False
     for key in args.tool or []:
-        s.enabled_tools.add(key)
+        # enable_tool displaces a rival group the API rejects alongside it
+        # (shell/code_interpreter); with both requested, the last one wins.
+        s.enable_tool(key)
     for key in args.no_tool or []:
         s.enabled_tools.discard(key)
-    if "code_interpreter" in s.enabled_tools and "shell" in s.enabled_tools:
-        # The API rejects requests carrying both (mutually_exclusive_parameters);
-        # an explicit code_interpreter request wins over the default-on shell.
-        s.enabled_tools.discard("shell")
     for spec in args.mcp or []:
         s.mcp_servers.append(_parse_mcp(spec))
-        s.enabled_tools.add("mcp")
+        s.enable_tool("mcp")
     for store_id in args.vector_store or []:
         s.vector_store_ids.append(store_id)
-        s.enabled_tools.add("file_search")
+        s.enable_tool("file_search")
     if args.image_model:
         s.image.model = args.image_model
     if args.image_size:
@@ -227,6 +228,21 @@ def build_settings(args: argparse.Namespace) -> Settings:
     return s
 
 
+def _warn_model_data(settings: Settings) -> None:
+    """An unpriced or unwindowed model silently loses cost estimates and
+    auto-compaction; say so up front instead of leaving both to be missed."""
+    missing = []
+    if price_for(settings.model) is None:
+        missing.append("costs will not be estimated (no price data)")
+    if window_for(settings.model) is None and settings.auto_compact_threshold > 0:
+        missing.append("auto-compact is disarmed (no context-window data)")
+    if missing:
+        ui.warn(
+            f"{settings.model}: " + "; ".join(missing)
+            + f" (tables verified {MODEL_DATA_VERIFIED})"
+        )
+
+
 def banner(repl: engine.Repl) -> None:
     s = repl.settings
     tools = ", ".join(k for k in TOOL_KEYS if k in s.enabled_tools) or "none"
@@ -264,6 +280,7 @@ def main(argv: list[str] | None = None) -> None:
     except APIError as exc:
         ui.error(f"cannot reach the API: {exc}")
         sys.exit(1)
+    _warn_model_data(settings)
 
     try:
         memory.configure(settings)

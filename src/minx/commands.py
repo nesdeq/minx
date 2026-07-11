@@ -18,6 +18,7 @@ from minx.tools import usertools
 from minx.settings import (
     CACHE_RETENTIONS,
     EFFORTS,
+    MODEL_DATA_VERIFIED,
     IMAGE_BACKGROUNDS,
     IMAGE_FORMATS,
     IMAGE_FIDELITIES,
@@ -75,7 +76,8 @@ HELP = """\
                             cache_retention reasoning_context tool_choice
                             web_context parallel stall_notice auto_compact
 /memory                     memory status; subcommands: list, search <q>,
-                            add <text>, core <text>, forget <id|text>, reload
+                            add <text>, core <text>, forget <id:prefix|text>,
+                            reload
 /remember <text>            shorthand for /memory add
 /jobs [id]                  background shell jobs; bare lists them, id shows the log
 /tokens                     count input tokens for the current prompt prefix
@@ -132,6 +134,7 @@ def _new(repl, arg: str):
 def _model(repl, arg: str):
     if not arg:
         ui.info(f"model: {repl.settings.model}")
+        ui.info(f"price/window tables verified {MODEL_DATA_VERIFIED}")
         return
     repl.settings.model = arg
     notes = []
@@ -220,12 +223,9 @@ def _tool(repl, arg: str):
     key = words[0]
     turn_on = words[1] != "off" if len(words) > 1 else key not in repl.settings.enabled_tools
     if turn_on:
-        # The API rejects requests carrying both (mutually_exclusive_parameters).
-        rival = {"code_interpreter": "shell", "shell": "code_interpreter"}.get(key)
-        if rival and rival in repl.settings.enabled_tools:
-            repl.settings.enabled_tools.discard(rival)
-            ui.warn(f"{rival} disabled: the API rejects shell + code_interpreter together")
-        repl.settings.enabled_tools.add(key)
+        displaced = repl.settings.enable_tool(key)
+        if displaced:
+            ui.warn(f"{displaced} disabled: the API rejects shell + code_interpreter together")
     else:
         repl.settings.enabled_tools.discard(key)
     ui.status(f"{key} {'enabled' if turn_on else 'disabled'} (prompt prefix changed; cache resets next call)")
@@ -292,7 +292,7 @@ def _mcp(repl, arg: str):
                 ui.warn(f"ignored: {rest[0]}")
                 rest = rest[1:]
         repl.settings.mcp_servers.append(server)
-        repl.settings.enabled_tools.add("mcp")
+        repl.settings.enable_tool("mcp")
         ui.status(f"MCP server {label} added ({server.require_approval} approval)")
     elif words and words[0] == "rm" and len(words) == 2:
         before = len(repl.settings.mcp_servers)
@@ -317,7 +317,7 @@ def _files(repl, arg: str):
         stores.add_file(repl.client, repl.settings, words[1])
     elif words and words[0] == "store" and len(words) == 2:
         repl.settings.vector_store_ids.append(words[1])
-        repl.settings.enabled_tools.add("file_search")
+        repl.settings.enable_tool("file_search")
         ui.status(f"vector store {words[1]} attached")
     elif not words:
         ids = repl.settings.vector_store_ids or ["(none)"]
@@ -407,7 +407,7 @@ def _memory(repl, arg: str):
         digest = "loaded" if repl.settings.memory_digest else "empty"
         auto = "on" if repl.settings.auto_memory else "off"
         ui.info(f"backend: {backend.kind} | digest: {digest} | auto: {auto} | dir: {repl.settings.memory_dir}")
-        ui.info("usage: /memory list | search <q> | add <text> | core <text> | forget <id|text> | reload")
+        ui.info("usage: /memory list | search <q> | add <text> | core <text> | forget <id:prefix|text> | reload")
     elif sub == "list":
         lines = memory.list_entries()
         for line in lines:
@@ -426,7 +426,7 @@ def _memory(repl, arg: str):
         repl.settings.memory_digest = backend.digest()
         ui.status("digest reloaded (prompt prefix changed; cache resets next call)")
     else:
-        ui.warn("usage: /memory [list | search <q> | add <text> | core <text> | forget <id|text> | reload]")
+        ui.warn("usage: /memory [list | search <q> | add <text> | core <text> | forget <id:prefix|text> | reload]")
 
 
 def _remember(repl, arg: str):
@@ -438,10 +438,10 @@ def _remember(repl, arg: str):
 
 def _jobs(repl, arg: str):
     if arg:
-        if not arg.isdigit() or jobs.get(int(arg)) is None:
+        job = jobs.get(int(arg)) if arg.isdigit() else None
+        if job is None:
             ui.warn(f"no job {arg!r}; /jobs lists them")
             return
-        job = jobs.get(int(arg))
         ui.show_block(jobs.read_log(job) or "(no output yet)", f"job {job.id} ({jobs.describe(job)})")
         return
     listed = jobs.listing()

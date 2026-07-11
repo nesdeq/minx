@@ -13,9 +13,21 @@ thread and embedded Qdrant is not safe for concurrent use.
 from __future__ import annotations
 
 import threading
+import time
 
 from minx import ui
 from minx.memory.backends import FileMemory, Mem0Memory, MemoryBackendError
+
+# User-approved 2026-07-11: rides out slow mem0 writes while still bounding
+# process exit against a wedged network. Unfinished daemon threads die with
+# the process.
+FLUSH_JOIN_SECONDS = 30.0
+
+# User-approved 2026-07-11: bounded wait for the lock while a background write
+# is in flight; interactive callers get a busy error instead of a frozen REPL.
+LOCK_WAIT_SECONDS = 15.0
+
+_BUSY = "error: memory is busy (a background write is in flight); try again shortly"
 
 __all__ = [
     "FileMemory",
@@ -66,11 +78,14 @@ def get() -> FileMemory | Mem0Memory | None:
 def tool_search(query: str, max_results: int | None) -> str:
     if _backend is None:
         return "error: memory is disabled"
+    if not _lock.acquire(timeout=LOCK_WAIT_SECONDS):
+        return _BUSY
     try:
-        with _lock:
-            results = _backend.search(query, max_results)
+        results = _backend.search(query, max_results)
     except Exception as exc:
         return f"error: memory search failed: {type(exc).__name__}: {exc}"
+    finally:
+        _lock.release()
     if not results:
         return "no matching memories"
     return "\n".join(results)
@@ -79,31 +94,40 @@ def tool_search(query: str, max_results: int | None) -> str:
 def tool_save(content: str, core: bool) -> str:
     if _backend is None:
         return "error: memory is disabled"
+    if not _lock.acquire(timeout=LOCK_WAIT_SECONDS):
+        return _BUSY
     try:
-        with _lock:
-            return _backend.save(content, core)
+        return _backend.save(content, core)
     except Exception as exc:
         return f"error: memory save failed: {type(exc).__name__}: {exc}"
+    finally:
+        _lock.release()
 
 
 def list_entries() -> list[str]:
     if _backend is None:
         return []
+    if not _lock.acquire(timeout=LOCK_WAIT_SECONDS):
+        return [_BUSY]
     try:
-        with _lock:
-            return _backend.entries()
+        return _backend.entries()
     except Exception as exc:
         return [f"error: memory list failed: {type(exc).__name__}: {exc}"]
+    finally:
+        _lock.release()
 
 
 def forget(target: str) -> str:
     if _backend is None:
         return "error: memory is disabled"
+    if not _lock.acquire(timeout=LOCK_WAIT_SECONDS):
+        return _BUSY
     try:
-        with _lock:
-            return _backend.forget(target)
+        return _backend.forget(target)
     except Exception as exc:
         return f"error: memory forget failed: {type(exc).__name__}: {exc}"
+    finally:
+        _lock.release()
 
 
 def auto_add(user_text: str, assistant_text: str) -> None:
@@ -119,20 +143,32 @@ def auto_add(user_text: str, assistant_text: str) -> None:
 
 
 def _auto_worker(user_text: str, assistant_text: str) -> None:
+    backend = _backend
+    if backend is None:  # disabled between scheduling and running
+        return
     try:
         with _lock:
-            _backend.auto_add(user_text, assistant_text)
+            backend.auto_add(user_text, assistant_text)
     except Exception as exc:
         ui.warn(f"auto-memory failed: {type(exc).__name__}: {exc}")
 
 
 def flush() -> None:
-    """Waits for outstanding auto-retention writes, then closes the backend."""
+    """Waits (bounded) for outstanding auto-retention writes, then closes the
+    backend. A write still hung past the deadline is abandoned: it is a daemon
+    thread and dies with the process; close() may then race it, which the
+    except below absorbs."""
     pending = [t for t in _auto_threads if t.is_alive()]
     if pending:
         ui.status(f"flushing {len(pending)} memory write(s)...")
+        deadline = time.monotonic() + FLUSH_JOIN_SECONDS
         for thread in pending:
-            thread.join()
+            thread.join(max(0.0, deadline - time.monotonic()))
+        hung = sum(1 for t in pending if t.is_alive())
+        if hung:
+            ui.warn(
+                f"{hung} memory write(s) still hung after {FLUSH_JOIN_SECONDS:g}s; abandoned"
+            )
     if _backend is not None:
         try:
             _backend.close()

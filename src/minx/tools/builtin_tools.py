@@ -13,7 +13,9 @@ import json
 import operator
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from minx import memory
@@ -21,6 +23,12 @@ from minx.tools import jobs
 from minx.tools import news
 
 CALC_TIMEOUT_SECONDS = 10.0  # user-approved 2026-07-06; bounds runaway arithmetic
+
+# User-approved 2026-07-11: bounds a hung script or user tool. Output is
+# captured, not teed, so a stall is invisible until the call returns;
+# long-running work belongs in the shell tool, whose output streams live.
+# Ctrl+C still aborts sooner. Shared by run_python and usertools.run.
+PYTHON_TIMEOUT_SECONDS = 180.0
 
 FUNCTION_DEFINITIONS: list[dict] = [
     {
@@ -198,7 +206,8 @@ PYTHON_TOOL_DEFINITION: dict = {
     "description": (
         "Run a Python script on the user's machine and get back stdout, stderr and "
         "the exit code. Send raw Python source as the tool input, no markdown fences. "
-        "The user must approve every run."
+        "The user must approve every run. Scripts are stopped after "
+        f"{PYTHON_TIMEOUT_SECONDS:g}s; use the shell tool for long-running work."
     ),
 }
 
@@ -227,7 +236,7 @@ def _list_dir(args: dict) -> str:
     return "\n".join(e.name + ("/" if e.is_dir() else "") for e in entries) or "(empty)"
 
 
-_BIN_OPS = {
+_BIN_OPS: dict[type[ast.operator], Callable[[Any, Any], Any]] = {
     ast.Add: operator.add,
     ast.Sub: operator.sub,
     ast.Mult: operator.mul,
@@ -236,7 +245,10 @@ _BIN_OPS = {
     ast.Mod: operator.mod,
     ast.Pow: operator.pow,
 }
-_UNARY_OPS = {ast.USub: operator.neg, ast.UAdd: operator.pos}
+_UNARY_OPS: dict[type[ast.unaryop], Callable[[Any], Any]] = {
+    ast.USub: operator.neg,
+    ast.UAdd: operator.pos,
+}
 
 
 def _eval_node(node: ast.AST):
@@ -340,7 +352,18 @@ def call_function(name: str, arguments: str) -> str:
 
 def run_python(code: str) -> str:
     """Executes the custom tool's Python payload; approval happens in executors."""
-    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            timeout=PYTHON_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        return (
+            f"error: the script exceeded {PYTHON_TIMEOUT_SECONDS:g}s and was stopped; "
+            "run long work through the shell tool instead"
+        )
     parts = [f"exit_code: {proc.returncode}"]
     if proc.stdout:
         parts.append(f"stdout:\n{proc.stdout}")

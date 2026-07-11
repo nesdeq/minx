@@ -3,18 +3,22 @@
 Basic constructs, chosen for terminal readability while preserving
 token-level streaming: **bold**, *italic*, `code`, [label](url) rendered as
 the label alone (the url is dropped, since web sources are listed separately),
-# headers, - bullets, > quotes, and ``` fences (dim, contents verbatim).
+# headers, - bullets, > quotes, ``` fences (dim, contents verbatim), and
+| tables (rows buffer until the block ends, then render as aligned columns:
+bold header, dim rule and borders; cells split on raw '|').
 Inline styles reset at every newline so a missed closing marker can never bleed
-across lines. With colors disabled the stream passes through untouched.
+across lines. Input is stripped of control bytes (terminal-injection guard,
+ui.strip_controls) in every mode; with colors disabled the stream otherwise
+passes through untouched.
 
 Given a wrap width, long lines are word-wrapped and continuation lines hang
 under a bullet's or quote's content (or under a plain line's own indent); code
-fences are never wrapped. The wrapped output depends only on the text, not on
-how it is split into feed() chunks.
+fences and tables are never wrapped. The wrapped output depends only on the
+text, not on how it is split into feed() chunks.
 
 feed() may hold back a small ambiguous tail (an unfinished line prefix, a
-trailing marker or link split across deltas, or the final word when wrapping);
-flush() releases it and resets.
+trailing marker or link split across deltas, a table's rows until the block
+ends, or the final word when wrapping); flush() releases it and resets.
 """
 
 from __future__ import annotations
@@ -30,6 +34,36 @@ _PREFIX_WINDOW = 8
 _HEADER_RE = re.compile(r"^(#{1,6}) ")
 _BULLET_RE = re.compile(r"^( {0,4})([-*]) ")
 _QUOTE_RE = re.compile(r"^> ?")
+_TABLE_RE = re.compile(r"^ {0,3}\|")
+_SEP_CELL_RE = re.compile(r":?-+:?")  # one separator-row cell, e.g. ---, :--:, --:
+_ANSI_RE = re.compile(r"\033\[[0-9;]*m")
+
+
+def _split_row(line: str) -> list[str]:
+    """Cells of one |-row: outer pipes dropped, split on raw '|' (escaped and
+    code-span pipes are not special-cased; models do not emit them)."""
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|"):
+        stripped = stripped[:-1]
+    return [cell.strip() for cell in stripped.split("|")]
+
+
+def _is_separator_row(cells: list[str]) -> bool:
+    return bool(cells) and all(_SEP_CELL_RE.fullmatch(cell) for cell in cells)
+
+
+def _alignment(cell: str) -> str:
+    if cell.startswith(":") and cell.endswith(":"):
+        return "center"
+    if cell.endswith(":"):
+        return "right"
+    return "left"
+
+
+def _visible_len(text: str) -> int:
+    return len(_ANSI_RE.sub("", text))
 
 # Link capture phases.
 _LINK_NONE, _LINK_LABEL, _LINK_URL = 0, 1, 2
@@ -55,6 +89,8 @@ class MarkdownStream:
         self._link = _LINK_NONE
         self._link_label = ""
         self._url_depth = 0
+        # table capture: raw |-rows buffered until the block ends
+        self._table: list[str] | None = None
         # wrapping: current visible column, the continuation indent for this
         # line, whether we are still consuming a plain line's leading indent,
         # and the not-yet-placed trailing word (raw text, its visible width)
@@ -65,6 +101,10 @@ class MarkdownStream:
         self._wordw = 0
 
     def feed(self, chunk: str) -> str:
+        # Model text is untrusted: drop control bytes (ESC included) before
+        # they reach the terminal, in the passthrough path too. This also
+        # normalizes CRLF deltas to LF for the line-oriented renderer.
+        chunk = ui.strip_controls(chunk)
         if not self.color:
             return chunk
         self._buf += chunk
@@ -75,6 +115,8 @@ class MarkdownStream:
         if not self.color:
             return ""
         out: list[str] = [self._drain(final=True)]
+        if self._table is not None:  # the stream ended inside a table
+            self._emit_table(out)
         if self._link == _LINK_LABEL:  # dangling "[label" was never a link
             self._emit_plain(out, "[" + self._link_label)
         elif self._link == _LINK_URL:  # dangling "[label](url" without its close
@@ -82,7 +124,7 @@ class MarkdownStream:
         self._flush_word(out)
         if self._any_style():
             out.append(ui.RESET)
-        self.__init__(self.color, self.width)
+        MarkdownStream.__init__(self, self.color, self.width)  # reset for the next message
         return "".join(out)
 
     def _any_style(self) -> bool:
@@ -207,6 +249,13 @@ class MarkdownStream:
             return True
         window = buf[:_PREFIX_WINDOW]
         complete = len(buf) >= _PREFIX_WINDOW or "\n" in buf or final
+        if self._table is not None:
+            if _TABLE_RE.match(window):
+                return self._capture_table_row(self._table, final)
+            if not complete and not window.strip():
+                return None  # spaces so far; a '|' may still continue the table
+            self._emit_table(out)
+            return True  # table closed; reclassify this line from scratch
         if buf.startswith("```"):
             self._fence = True
             self._fence_header = True
@@ -235,6 +284,9 @@ class MarkdownStream:
             out.append(self._restyle() + "│ ")
             self._start_line(2, "  ")
             return True
+        if _TABLE_RE.match(window):
+            self._table = []
+            return self._capture_table_row(self._table, final)
         # could a longer window still turn into one of the above?
         if not complete and (
             "```".startswith(window)
@@ -245,6 +297,76 @@ class MarkdownStream:
             return None
         self._start_line(0, "", at_indent=True)  # a plain line hangs under its own indent
         return True
+
+    # -- tables: rows buffer until the block ends, then render aligned --
+
+    def _capture_table_row(self, rows: list[str], final: bool):
+        """Buffers one complete |-row; returns None to wait for its newline."""
+        nl = self._buf.find("\n")
+        if nl < 0:
+            if not final:
+                return None
+            rows.append(self._buf)
+            self._buf = ""
+        else:
+            rows.append(self._buf[:nl])
+            self._buf = self._buf[nl + 1:]
+        return True
+
+    def _emit_table(self, out: list[str]) -> None:
+        """Renders the buffered block: aligned columns sized by visible cell
+        width, bold header, dim rule and borders. Rows are emitted whole and
+        never word-wrapped (a broken table reads worse than an overflowing
+        one). Without the header/separator shape the block is not a table and
+        its lines replay as ordinary text."""
+        lines = self._table or []
+        self._table = None
+        rows = [_split_row(line) for line in lines]
+        if len(rows) < 2 or not _is_separator_row(rows[1]):
+            self._replay_plain(out, lines)
+            return
+        aligns = [_alignment(cell) for cell in rows[1]]
+        rendered = [[self._inline(cell) for cell in row] for row in [rows[0]] + rows[2:]]
+        ncols = max(len(row) for row in rendered)
+        aligns += ["left"] * (ncols - len(aligns))
+        widths = [0] * ncols
+        for row in rendered:
+            for i, cell in enumerate(row):
+                widths[i] = max(widths[i], _visible_len(cell))
+        border = f" {ui.DIM}│{ui.RESET} "
+        for r, row in enumerate(rendered):
+            cells = []
+            for i in range(ncols):
+                cell = row[i] if i < len(row) else ""
+                pad = widths[i] - _visible_len(cell)
+                if aligns[i] == "right":
+                    cell = " " * pad + cell
+                elif aligns[i] == "center":
+                    cell = " " * (pad // 2) + cell + " " * (pad - pad // 2)
+                elif i < ncols - 1:  # left: the last column needs no padding
+                    cell = cell + " " * pad
+                if r == 0:
+                    cell = ui.BOLD + cell + ui.RESET
+                cells.append(cell)
+            out.append(border.join(cells) + "\n")
+            if r == 0:  # dim rule under the header row
+                out.append(ui.DIM + "─┼─".join("─" * w for w in widths) + ui.RESET + "\n")
+        self._prev = "\n"
+
+    def _replay_plain(self, out: list[str], lines: list[str]) -> None:
+        """|-lines that never formed a table render as the plain text they are."""
+        for line in lines:
+            self._start_line(0, "", at_indent=True)
+            pending = self._buf
+            self._buf = line + "\n"
+            self._consume_inline(out, final=False)
+            self._buf = pending
+
+    def _inline(self, text: str) -> str:
+        """One cell's inline markdown rendered standalone, never wrapped."""
+        sub = MarkdownStream(self.color)
+        sub._line_start = False  # cells are mid-line content, not line starts
+        return sub.feed(text) + sub.flush()
 
     def _consume_inline(self, out: list[str], final: bool) -> bool:
         """Emits until the line ends or lookahead runs dry; False means wait."""

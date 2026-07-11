@@ -8,6 +8,7 @@ never append to a half-finished streamed line.
 from __future__ import annotations
 
 import os
+import re
 import sys
 import textwrap
 import threading
@@ -23,6 +24,19 @@ _write_lock = threading.RLock()
 
 RESET, BOLD, DIM, ITALIC = "\033[0m", "\033[1m", "\033[2m", "\033[3m"
 CYAN, YELLOW, RED, GREEN, MAGENTA = "\033[36m", "\033[33m", "\033[31m", "\033[32m", "\033[35m"
+
+# C0 controls except \t and \n, plus DEL. ESC (0x1b) is the one that matters:
+# it heads every ANSI/OSC sequence an injected string could smuggle in.
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def strip_controls(text: str) -> str:
+    """Drops control bytes from untrusted text (model output, web titles,
+    API error messages) so relayed content cannot inject terminal escape
+    sequences; \\t and \\n pass through as ordinary whitespace. The live
+    shell tee stays raw on purpose: the user approved that program's output,
+    colors included."""
+    return _CONTROL_RE.sub("", text)
 
 
 def set_color(enabled: bool) -> None:
@@ -100,12 +114,17 @@ def _line(text: str) -> None:
         _raw(text + "\n")
 
 
+# The line-oriented helpers strip control bytes: they routinely relay
+# model-, tool-, and network-controlled fragments (tool call labels, API
+# error text, refusals). plain() stays raw for the banner's own styling.
+
+
 def status(msg: str) -> None:
-    _line(paint(f"  · {msg}", DIM, CYAN))
+    _line(paint(f"  · {strip_controls(msg)}", DIM, CYAN))
 
 
 def info(msg: str) -> None:
-    _line(paint(msg, DIM))
+    _line(paint(strip_controls(msg), DIM))
 
 
 def plain(msg: str) -> None:
@@ -113,11 +132,11 @@ def plain(msg: str) -> None:
 
 
 def warn(msg: str) -> None:
-    _line(paint(f"! {msg}", YELLOW))
+    _line(paint(f"! {strip_controls(msg)}", YELLOW))
 
 
 def error(msg: str) -> None:
-    _line(paint(f"✗ {msg}", RED))
+    _line(paint(f"✗ {strip_controls(msg)}", RED))
 
 
 def prompt_string() -> str:
@@ -200,6 +219,9 @@ def confirm_shell(prompt: str, auto_yes: bool = False) -> str:
 
 
 def show_block(body: str, title: str) -> None:
+    """Approval-gate display of model-authored content (scripts, diffs, tool
+    args); stripped so what the user reviews is what the bytes actually say."""
+    body, title = strip_controls(body), strip_controls(title)
     _line(paint(f"--- {title} ---", DIM))
     _raw(body if body.endswith("\n") else body + "\n")
     _line(paint("---", DIM))
@@ -212,10 +234,12 @@ def print_citations(citations: list[dict]) -> None:
     for c in citations:
         kind = c.get("type")
         if kind == "url_citation" and c.get("url"):
-            urls.setdefault(c["url"], c.get("title") or c["url"])
+            # titles and urls are web-controlled; strip before they hit the terminal
+            url = strip_controls(c["url"])
+            urls.setdefault(url, strip_controls(c.get("title") or url))
         elif kind in ("file_citation", "container_file_citation"):
-            fid = c.get("file_id", "")
-            cited_files.setdefault(fid, c.get("filename") or fid)
+            fid = strip_controls(c.get("file_id", ""))
+            cited_files.setdefault(fid, strip_controls(c.get("filename") or fid))
     if urls:
         _line(paint("  sources:", DIM))
         width = wrap_width()

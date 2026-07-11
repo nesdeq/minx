@@ -11,6 +11,7 @@ import json
 import os
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -29,6 +30,11 @@ LOCAL_TYPES = (
     "apply_patch_call",
     "mcp_approval_request",
 )
+
+# Chosen 2026-07-11: per-stream capture bound (~0.5M tokens' worth), far above
+# any tool output a model can use, so a runaway command cannot exhaust memory.
+# The live tee keeps flowing; only the buffered copy is capped.
+SHELL_CAPTURE_LIMIT = 2_000_000
 
 
 def collect_work(response) -> list:
@@ -183,8 +189,16 @@ def _run_live(cmd: str, timeout_s: float | None) -> tuple[str, str, dict, bool]:
     err_buf: list[str] = []
 
     def _pump(pipe, buf: list[str]) -> None:
+        captured = 0
         for line in pipe:
-            buf.append(line)
+            if captured < SHELL_CAPTURE_LIMIT:
+                buf.append(line)
+                captured += len(line)
+                if captured >= SHELL_CAPTURE_LIMIT:
+                    buf.append(
+                        f"\n[capture capped at {SHELL_CAPTURE_LIMIT:,} characters;"
+                        " the terminal saw the rest]\n"
+                    )
             ui.write_dim(line)
         pipe.close()
 
@@ -229,6 +243,30 @@ def _truncate_pair(stdout: str, stderr: str, max_len: int | None) -> tuple[str, 
     return stdout, stderr[: max_len - len(stdout)]
 
 
+def _write_atomic(path: Path, text: str) -> None:
+    """Writes via a same-directory temp file and rename: a crash mid-write can
+    never leave the target truncated. An updated file keeps its permissions;
+    a created file gets the mode a plain open() would have given it."""
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        umask = os.umask(0)
+        os.umask(umask)
+        mode = 0o666 & ~umask  # open()'s default creation mode under the umask
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def _apply_patch_call(item, settings: Settings) -> dict:
     op = item.operation
     path = Path(op.path)
@@ -240,10 +278,10 @@ def _apply_patch_call(item, settings: Settings) -> dict:
     try:
         if op.type == "create_file":
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(apply_patch.apply_create(op.diff), encoding="utf-8")
+            _write_atomic(path, apply_patch.apply_create(op.diff))
         elif op.type == "update_file":
             original = path.read_text(encoding="utf-8")
-            path.write_text(apply_patch.apply_update(original, op.diff), encoding="utf-8")
+            _write_atomic(path, apply_patch.apply_update(original, op.diff))
         elif op.type == "delete_file":
             path.unlink()
         else:

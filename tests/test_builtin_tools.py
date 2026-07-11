@@ -60,3 +60,20 @@ def test_calc_timeout_is_reported(monkeypatch):
     monkeypatch.setattr(bt.subprocess, "run", boom)
     out = bt._calc({"expression": "2**2"})
     assert out.startswith("error:") and "exceeded" in out
+
+
+def test_run_python_timeout_is_reported(monkeypatch):
+    import subprocess
+
+    def boom(*args, **kwargs):
+        assert kwargs["timeout"] == bt.PYTHON_TIMEOUT_SECONDS
+        raise subprocess.TimeoutExpired(cmd="x", timeout=bt.PYTHON_TIMEOUT_SECONDS)
+
+    monkeypatch.setattr(bt.subprocess, "run", boom)
+    out = bt.run_python("while True: pass")
+    assert out.startswith("error:") and "shell tool" in out
+
+
+def test_run_python_reports_streams_and_exit():
+    out = bt.run_python("import sys; print('o'); print('e', file=sys.stderr); sys.exit(2)")
+    assert "exit_code: 2" in out and "stdout:\no" in out and "stderr:\ne" in out

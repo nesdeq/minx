@@ -16,6 +16,7 @@ import datetime as dt
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import httpx
 from openai import APIError, APIStatusError
@@ -34,9 +35,9 @@ from minx.settings import Settings, window_for
 class Repl:
     """Everything a session carries between turns."""
 
-    client: object
+    client: Any  # openai.OpenAI; duck-typed so tests can script it
     settings: Settings
-    state: object
+    state: Any  # one of the conversation-state strategies
     usage: SessionUsage
     attachments: list = field(default_factory=list)
     transcript: list = field(default_factory=list)
@@ -157,7 +158,13 @@ def _is_context_overflow(exc: APIStatusError) -> bool:
     if getattr(exc, "code", None) == "context_length_exceeded":
         return True
     message = str(exc).lower()
-    return "context window" in message or "context length" in message
+    if "context window" in message or "context length" in message:
+        # The structured code was absent and only the English wording matched.
+        # That wording is not contractual, so make this path visible: when an
+        # upstream rewording stops it matching, overflow recovery dies silently.
+        ui.warn("overflow detected from the error text (no structured error code)")
+        return True
+    return False
 
 
 def compact_history(repl: Repl) -> tuple[int, int, int]:

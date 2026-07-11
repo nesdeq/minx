@@ -75,6 +75,16 @@ def test_stateless_trims_older_image_on_resend_not_in_history():
     assert stored[0]["result"] == "AAA" and stored[1]["result"] == "BBB"
 
 
+def test_usage_counts_round_trips_without_usage_blocks():
+    from minx.core.conversation import SessionUsage
+
+    tally = SessionUsage()
+    tally.add(None, "gpt-5.1", web_calls=1, images=2)  # failed/incomplete response
+    assert tally.calls == 1  # the round trip happened and is counted
+    assert tally.web_calls == 1 and tally.images == 2
+    assert tally.cost_complete is False  # its tokens are unknown: estimate partial
+
+
 def test_stateless_rollback_preserves_older_image_payload():
     # Regression: a mid-turn abort after a round that emits a new image plus a
     # local tool call must not lose a previously retained image's base64.

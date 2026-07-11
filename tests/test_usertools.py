@@ -119,6 +119,26 @@ def test_render_tool_file_stamp_stays_one_comment_line(tmp_path):
     assert usertools._read_definition(path) == _definition()
 
 
+def test_run_timeout_is_reported(tmp_path, monkeypatch):
+    import subprocess
+
+    (tmp_path / "word_count.py").write_text(
+        usertools.render_tool_file(_definition(), CODE, "created test")
+    )
+    usertools.configure(tmp_path)
+    try:
+        def boom(*args, **kwargs):
+            raise subprocess.TimeoutExpired(cmd="x", timeout=1)
+
+        monkeypatch.setattr(usertools.subprocess, "run", boom)
+        out = usertools.run("word_count", "{}")
+        assert out.startswith("error:") and "was stopped" in out
+    finally:
+        empty = tmp_path / "empty"
+        empty.mkdir(exist_ok=True)
+        usertools.configure(empty)
+
+
 def test_handle_create_rejects_malformed_and_deep_schema():
     import json
     bad = json.dumps({"type": "object", "properties": 5})

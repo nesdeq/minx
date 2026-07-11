@@ -1,0 +1,136 @@
+"""Flag-to-Settings translation: the single point where untrusted argv shapes
+every API call of the session, plus the startup warning for unknown models."""
+
+import pytest
+
+from minx import cli
+from minx.settings import MODEL_DATA_VERIFIED, Settings
+
+
+def _settings(argv):
+    return cli.build_settings(cli.parse_args(argv))
+
+
+def test_defaults_match_settings_dataclass():
+    s = _settings([])
+    d = Settings()
+    assert s.model == d.model and s.state_mode == "stateless"
+    assert s.enabled_tools == d.enabled_tools
+    assert s.effort == d.effort and s.auto_compact_threshold == d.auto_compact_threshold
+
+
+def test_core_flags_map():
+    s = _settings([
+        "-m", "gpt-5.4", "--effort", "high", "--verbosity", "medium",
+        "--summary", "detailed", "--reasoning-context", "all_turns",
+        "--state", "chain", "--stall-notice", "2.5", "--auto-compact", "0",
+        "--temperature", "0.7", "--top-p", "0.9", "--max-output-tokens", "512",
+        "--service-tier", "flex", "--cache-retention", "in_memory",
+        "--tool-choice", "required", "--no-parallel-tools",
+    ])
+    assert s.model == "gpt-5.4" and s.effort == "high" and s.verbosity == "medium"
+    assert s.summary == "detailed" and s.reasoning_context == "all_turns"
+    assert s.state_mode == "chain" and s.stall_notice_seconds == 2.5
+    assert s.auto_compact_threshold == 0.0
+    assert s.temperature == 0.7 and s.top_p == 0.9 and s.max_output_tokens == 512
+    assert s.service_tier == "flex" and s.cache_retention == "in_memory"
+    assert s.tool_choice == "required" and s.parallel_tool_calls is False
+
+
+def test_system_file_reads_instructions(tmp_path):
+    f = tmp_path / "sys.txt"
+    f.write_text("be terse")
+    assert _settings(["--system-file", str(f)]).instructions == "be terse"
+
+
+def test_tool_toggles_and_rivalry_last_wins():
+    s = _settings(["--tool", "code_interpreter"])
+    assert "code_interpreter" in s.enabled_tools and "shell" not in s.enabled_tools
+    s = _settings(["--tool", "shell", "--tool", "code_interpreter"])
+    assert "code_interpreter" in s.enabled_tools and "shell" not in s.enabled_tools
+    s = _settings(["--tool", "code_interpreter", "--tool", "shell"])
+    assert "shell" in s.enabled_tools and "code_interpreter" not in s.enabled_tools
+    s = _settings(["--no-tool", "shell", "--no-tool", "web_search"])
+    assert "shell" not in s.enabled_tools and "web_search" not in s.enabled_tools
+
+
+def test_enable_tool_reports_displacement():
+    s = Settings()
+    assert s.enable_tool("web_search") is None
+    assert s.enable_tool("code_interpreter") == "shell"
+    assert s.enable_tool("shell") == "code_interpreter"
+    assert s.enable_tool("shell") is None  # enabling again displaces nothing
+
+
+def test_mcp_spec_parsing():
+    s = _settings(["--mcp", "lab=https://x;auth=tok;approve=never"])
+    server = s.mcp_servers[0]
+    assert (server.label, server.url) == ("lab", "https://x")
+    assert server.authorization == "tok" and server.require_approval == "never"
+    assert "mcp" in s.enabled_tools
+
+
+def test_mcp_spec_rejects_malformed():
+    with pytest.raises(ValueError):
+        _settings(["--mcp", "no-url-here"])
+    with pytest.raises(ValueError):
+        _settings(["--mcp", "lab=https://x;bogus=1"])
+
+
+def test_vector_store_attaches_and_enables():
+    s = _settings(["--vector-store", "vs_1", "--vector-store", "vs_2"])
+    assert s.vector_store_ids == ["vs_1", "vs_2"]
+    assert "file_search" in s.enabled_tools
+
+
+def test_image_flags_map():
+    s = _settings([
+        "--image-model", "gpt-image-2", "--image-size", "1024x1024",
+        "--image-quality", "high", "--image-format", "webp",
+        "--image-background", "opaque", "--image-fidelity", "high",
+        "--image-partials", "3",
+    ])
+    img = s.image
+    assert img.model == "gpt-image-2" and img.size == "1024x1024"
+    assert img.quality == "high" and img.output_format == "webp"
+    assert img.background == "opaque" and img.input_fidelity == "high"
+    assert img.partial_images == 3
+
+
+def test_domain_lists_and_search_context():
+    s = _settings(["--allow-domain", "a.com", "--block-domain", "b.com",
+                   "--search-context", "low"])
+    assert s.web_allowed_domains == ["a.com"] and s.web_blocked_domains == ["b.com"]
+    assert s.web_context_size == "low"
+
+
+def test_behavior_flags():
+    s = _settings(["--no-usertools", "--yes", "--stats", "--log-json",
+                   "--reasoning", "--no-auto-memory", "--memory", "file"])
+    assert s.usertools is False and s.yes and s.stats and s.log_json
+    assert s.show_reasoning is True and s.auto_memory is False and s.memory == "file"
+
+
+def test_warn_model_data_unknown_model(capsys):
+    s = Settings()
+    s.model = "mystery-model"
+    cli._warn_model_data(s)
+    out = capsys.readouterr().out
+    assert "costs will not be estimated" in out
+    assert "auto-compact is disarmed" in out
+    assert MODEL_DATA_VERIFIED in out
+
+
+def test_warn_model_data_known_model_is_silent(capsys):
+    cli._warn_model_data(Settings())
+    assert capsys.readouterr().out == ""
+
+
+def test_warn_model_data_skips_autocompact_note_when_disabled(capsys):
+    s = Settings()
+    s.model = "mystery-model"
+    s.auto_compact_threshold = 0.0  # user disabled it; nothing to disarm
+    cli._warn_model_data(s)
+    out = capsys.readouterr().out
+    assert "costs will not be estimated" in out
+    assert "auto-compact" not in out

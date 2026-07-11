@@ -75,3 +75,5 @@ docs/         API research and design notes
 - Excluded: `computer_use` (needs display driver), `tool_search` (gpt-5.4+).
 - Memory lives in `~/.minx/` (`memory.md` digest+log; mem0 adds embedded
   Qdrant + SQLite). Design rationale: [docs/mem0plan.md](docs/mem0plan.md).
+- The embedded Qdrant store is single-writer: one minx per memory dir. A
+  second concurrent session falls back to file memory automatically.

@@ -1,0 +1,293 @@
+"""Local-work dispatch: approval gates, live shell execution, truncation
+budget math, atomic patch writes, and MCP approval shapes. This module is the
+security boundary, so decline paths matter as much as success paths."""
+
+import os
+from types import SimpleNamespace
+
+import pytest
+
+from minx.settings import Settings
+from minx.tools import executors, jobs
+from minx import ui
+
+
+def _shell_item(commands, timeout_ms=None, max_output_length=None, call_id="s1"):
+    action = SimpleNamespace(
+        commands=list(commands), timeout_ms=timeout_ms, max_output_length=max_output_length
+    )
+    return SimpleNamespace(type="shell_call", call_id=call_id, action=action)
+
+
+def _patch_item(op_type, path, diff="", call_id="p1"):
+    op = SimpleNamespace(type=op_type, path=str(path), diff=diff)
+    return SimpleNamespace(type="apply_patch_call", call_id=call_id, operation=op)
+
+
+# -- dispatch ---------------------------------------------------------------
+
+
+def test_collect_work_filters_local_types():
+    items = [
+        SimpleNamespace(type="message"),
+        SimpleNamespace(type="function_call"),
+        SimpleNamespace(type="web_search_call"),
+        SimpleNamespace(type="shell_call"),
+        SimpleNamespace(type="mcp_approval_request"),
+    ]
+    work = executors.collect_work(SimpleNamespace(output=items))
+    assert [w.type for w in work] == ["function_call", "shell_call", "mcp_approval_request"]
+
+
+def test_execute_unknown_type_raises():
+    with pytest.raises(ValueError):
+        executors._execute(SimpleNamespace(type="alien_call"), Settings())
+
+
+def test_function_call_output_shape():
+    item = SimpleNamespace(
+        type="function_call", call_id="c9", name="get_local_time",
+        arguments='{"timezone": null}',
+    )
+    result = executors._function_call(item)
+    assert result["type"] == "function_call_output"
+    assert result["call_id"] == "c9"
+    assert not result["output"].startswith("error:")
+
+
+# -- truncation budget ------------------------------------------------------
+
+
+def test_truncate_pair_budget():
+    assert executors._truncate_pair("out", "err", None) == ("out", "err")
+    assert executors._truncate_pair("out", "err", 6) == ("out", "err")
+    assert executors._truncate_pair("abcdef", "xyz", 4) == ("abcd", "")
+    assert executors._truncate_pair("ab", "xyz", 4) == ("ab", "xy")
+    assert executors._truncate_pair("ab", "xyz", 0) == ("", "")
+    assert executors._truncate_pair("ab", "xyz", -3) == ("", "")  # never end-slices
+
+
+# -- shell ------------------------------------------------------------------
+
+
+def test_shell_decline_reports_why(monkeypatch):
+    monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "no")
+    result = executors._shell_call(_shell_item(["echo hi"]), Settings())
+    assert result["type"] == "shell_call_output" and result["call_id"] == "s1"
+    entry = result["output"][0]
+    assert entry["stderr"] == "user declined execution"
+    assert entry["outcome"] == {"type": "exit", "exit_code": 1}
+
+
+def test_shell_runs_commands_and_reports_exits(monkeypatch):
+    monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
+    result = executors._shell_call(
+        _shell_item(["echo out", "printf err >&2; exit 3"]), Settings()
+    )
+    first, second = result["output"]
+    assert first["stdout"] == "out\n" and first["outcome"]["exit_code"] == 0
+    assert second["stderr"] == "err" and second["outcome"]["exit_code"] == 3
+
+
+def test_shell_auto_yes_skips_the_gate(capsys):
+    settings = Settings()
+    settings.yes = True
+    result = executors._shell_call(_shell_item(["echo auto"]), settings)
+    assert result["output"][0]["stdout"] == "auto\n"
+    assert "[auto-approved]" in capsys.readouterr().out
+
+
+def test_shell_deadline_times_out_and_skips_rest(monkeypatch):
+    monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
+    result = executors._shell_call(
+        _shell_item(["sleep 5", "echo nope"], timeout_ms=200), Settings()
+    )
+    first, second = result["output"]
+    assert first["outcome"] == {"type": "timeout"}
+    assert second["outcome"] == {"type": "timeout"}
+    assert second["stdout"] == ""  # never ran; the deadline had passed
+
+
+def test_shell_output_budget_spans_commands(monkeypatch):
+    monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
+    result = executors._shell_call(
+        _shell_item(["printf abcdefgh", "printf xyz"], max_output_length=5), Settings()
+    )
+    first, second = result["output"]
+    assert first["stdout"] == "abcde"
+    assert second["stdout"] == "" and second["stderr"] == ""
+    assert result["max_output_length"] == 5  # echoed back per the API contract
+
+
+def test_shell_background_hands_off_to_jobs(monkeypatch, tmp_path):
+    monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "background")
+    started = {}
+
+    def fake_start(commands, out_dir):
+        started["args"] = (commands, out_dir)
+        return SimpleNamespace(id=42, log_path=tmp_path / "job-42.log")
+
+    monkeypatch.setattr(jobs, "start", fake_start)
+    settings = Settings()
+    settings.out_dir = tmp_path
+    result = executors._shell_call(_shell_item(["a", "b"]), settings)
+    assert started["args"] == (["a", "b"], tmp_path)
+    first, second = result["output"]
+    assert "job 42" in first["stdout"] and second["stdout"] == ""
+    assert all(e["outcome"]["exit_code"] == 0 for e in result["output"])
+
+
+def test_capture_cap_bounds_memory_not_the_tee(monkeypatch):
+    monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
+    monkeypatch.setattr(executors, "SHELL_CAPTURE_LIMIT", 10)
+    result = executors._shell_call(
+        _shell_item(["printf 'aaaaaaaaaaaaaaaaaaaa\\nbbbb\\n'"]), Settings()
+    )
+    stdout = result["output"][0]["stdout"]
+    assert "capture capped" in stdout
+    assert "bbbb" not in stdout  # buffered copy stopped at the cap
+
+
+def test_interrupted_command_skips_followers(monkeypatch):
+    monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
+    monkeypatch.setattr(
+        executors, "_run_live",
+        lambda cmd, t: ("partial", "", {"type": "exit", "exit_code": 130}, True),
+    )
+    result = executors._shell_call(_shell_item(["one", "two"]), Settings())
+    first, second = result["output"]
+    assert first["outcome"]["exit_code"] == 130
+    assert second["stderr"].startswith("skipped:")
+
+
+# -- apply_patch ------------------------------------------------------------
+
+
+def test_patch_create_writes_file(monkeypatch, tmp_path):
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: True)
+    target = tmp_path / "sub" / "new.txt"
+    result = executors._apply_patch_call(_patch_item("create_file", target, "+hello\n"), Settings())
+    assert result["status"] == "completed"
+    assert target.read_text() == "hello\n"
+
+
+def test_patch_update_applies_and_keeps_permissions(monkeypatch, tmp_path):
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: True)
+    target = tmp_path / "f.txt"
+    target.write_text("a\nb\n")
+    os.chmod(target, 0o640)
+    result = executors._apply_patch_call(_patch_item("update_file", target, "-a\n+A\n"), Settings())
+    assert result["status"] == "completed"
+    assert target.read_text() == "A\nb\n"
+    assert (target.stat().st_mode & 0o777) == 0o640  # atomic replace kept the mode
+
+
+def test_patch_delete_removes_file(monkeypatch, tmp_path):
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: True)
+    target = tmp_path / "gone.txt"
+    target.write_text("x")
+    result = executors._apply_patch_call(_patch_item("delete_file", target), Settings())
+    assert result["status"] == "completed"
+    assert not target.exists()
+
+
+def test_patch_decline_touches_nothing(monkeypatch, tmp_path):
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: False)
+    target = tmp_path / "f.txt"
+    target.write_text("keep")
+    result = executors._apply_patch_call(_patch_item("update_file", target, "-keep\n+lose\n"), Settings())
+    assert result["status"] == "failed" and "declined" in result["output"]
+    assert target.read_text() == "keep"
+
+
+def test_patch_unknown_operation_fails(monkeypatch, tmp_path):
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: True)
+    result = executors._apply_patch_call(_patch_item("rename_file", tmp_path / "f"), Settings())
+    assert result["status"] == "failed" and "unknown operation" in result["output"]
+
+
+def test_patch_error_reported_as_failed(monkeypatch, tmp_path):
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: True)
+    target = tmp_path / "f.txt"
+    target.write_text("actual\n")
+    result = executors._apply_patch_call(
+        _patch_item("update_file", target, "-not there\n+x\n"), Settings()
+    )
+    assert result["status"] == "failed" and "PatchError" in result["output"]
+    assert target.read_text() == "actual\n"
+
+
+def test_patch_failed_replace_leaves_original_and_no_temp(monkeypatch, tmp_path):
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: True)
+
+    def boom(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(executors.os, "replace", boom)
+    target = tmp_path / "f.txt"
+    target.write_text("original\n")
+    result = executors._apply_patch_call(
+        _patch_item("update_file", target, "-original\n+changed\n"), Settings()
+    )
+    assert result["status"] == "failed"
+    assert target.read_text() == "original\n"  # untouched by the failed write
+    assert list(tmp_path.iterdir()) == [target]  # temp file cleaned up
+
+
+def test_write_atomic_new_file_gets_open_default_mode(tmp_path):
+    target = tmp_path / "fresh.txt"
+    executors._write_atomic(target, "body")
+    umask = os.umask(0)
+    os.umask(umask)
+    assert target.read_text() == "body"
+    assert (target.stat().st_mode & 0o777) == (0o666 & ~umask)
+
+
+# -- MCP approval -----------------------------------------------------------
+
+
+def _mcp_item(arguments='{"a": 1}'):
+    return SimpleNamespace(
+        type="mcp_approval_request", id="req1", server_label="lab",
+        name="tool_x", arguments=arguments,
+    )
+
+
+def test_mcp_approval_approve(monkeypatch):
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: True)
+    response = executors._mcp_approval(_mcp_item(), Settings())
+    assert response == {
+        "type": "mcp_approval_response", "approval_request_id": "req1", "approve": True,
+    }
+
+
+def test_mcp_approval_decline_carries_reason(monkeypatch):
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: False)
+    response = executors._mcp_approval(_mcp_item(), Settings())
+    assert response["approve"] is False
+    assert response["reason"] == "declined by user"
+
+
+def test_mcp_approval_tolerates_non_json_arguments(monkeypatch):
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: True)
+    response = executors._mcp_approval(_mcp_item(arguments="not json"), Settings())
+    assert response["approve"] is True
+
+
+# -- custom tool (run_python) ------------------------------------------------
+
+
+def test_run_python_decline(monkeypatch):
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: False)
+    item = SimpleNamespace(type="custom_tool_call", call_id="k1",
+                           name="run_python", input="print(1)")
+    result = executors._custom_tool_call(item, Settings())
+    assert result["type"] == "custom_tool_call_output"
+    assert "declined" in result["output"]
+
+
+def test_unknown_custom_tool_reports_error():
+    item = SimpleNamespace(type="custom_tool_call", call_id="k2",
+                           name="mystery", input="")
+    result = executors._custom_tool_call(item, Settings())
+    assert result["output"].startswith("error: unknown custom tool")

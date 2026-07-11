@@ -93,6 +93,15 @@ def test_is_context_overflow_detection():
     assert not engine._is_context_overflow(_overflow_error(status=429))
 
 
+def test_overflow_text_fallback_is_visible(capsys):
+    # The English-wording fallback is not contractual; when it (and not the
+    # structured code) detected the overflow, the user must see that.
+    assert engine._is_context_overflow(_overflow_error(code=None))
+    assert "no structured error code" in capsys.readouterr().out
+    assert engine._is_context_overflow(_overflow_error())  # code path stays silent
+    assert "no structured error code" not in capsys.readouterr().out
+
+
 def test_compact_history_swaps_and_resets_counter():
     repl = _repl()
     repl.state.history = [{"role": "user", "content": f"m{i}"} for i in range(4)]

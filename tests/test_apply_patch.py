@@ -1,5 +1,9 @@
 """V4A diff engine tests."""
 
+import difflib
+import itertools
+import random
+
 import pytest
 
 from minx.tools import apply_patch
@@ -121,3 +125,59 @@ def test_newlineless_original_adopts_diff_crlf():
     # A file with no newline of its own takes the diff's newline style, so a
     # CRLF diff producing multiple lines is re-emitted with CRLF, not LF.
     assert apply_patch.apply_update("x", "-x\r\n+y\r\n+z\r\n") == "y\r\nz"
+
+
+def _v4a(before: list[str], after: list[str], context: int = 2) -> str:
+    """V4A diff between two line lists: unified-diff hunk groups rendered as
+    anchorless hunks located purely by context, the engine's hardest mode."""
+    out: list[str] = []
+    matcher = difflib.SequenceMatcher(a=before, b=after, autojunk=False)
+    for group in matcher.get_grouped_opcodes(context):
+        out.append("@@")
+        for tag, i1, i2, j1, j2 in group:
+            if tag in ("equal", "delete", "replace"):
+                prefix = " " if tag == "equal" else "-"
+                out.extend(prefix + line for line in before[i1:i2])
+            if tag in ("insert", "replace"):
+                out.extend("+" + line for line in after[j1:j2])
+    return "\n".join(out) + "\n"
+
+
+def _mutate(before: list[str], rng: random.Random, fresh) -> list[str]:
+    """Random deletes, inserts, and substitutions; unique lines throughout so
+    every context block locates exactly one place in the file."""
+    after = list(before)
+    for _ in range(rng.randint(1, 6)):
+        roll = rng.random()
+        if roll < 0.4 and len(after) > 1:
+            del after[rng.randrange(len(after))]
+        elif roll < 0.7:
+            after.insert(rng.randint(0, len(after)), f"new {next(fresh)}")
+        elif after:
+            after[rng.randrange(len(after))] = f"sub {next(fresh)}"
+    return after
+
+
+def test_fuzz_round_trip_generated_diffs():
+    rng = random.Random(20260711)
+    fresh = itertools.count()
+    for trial in range(150):
+        before = [f"t{trial} line {i}" for i in range(rng.randint(1, 30))]
+        after = _mutate(before, rng, fresh)
+        if after == before:
+            continue
+        patched = apply_patch.apply_update("\n".join(before) + "\n", _v4a(before, after))
+        assert patched == "\n".join(after) + "\n", f"trial {trial} diverged"
+
+
+def test_fuzz_round_trip_crlf_files():
+    rng = random.Random(711)
+    fresh = itertools.count()
+    for trial in range(30):
+        before = [f"c{trial} line {i}" for i in range(rng.randint(2, 20))]
+        after = _mutate(before, rng, fresh)
+        if after == before:
+            continue
+        # LF diff applied to a CRLF file must come back CRLF throughout.
+        patched = apply_patch.apply_update("\r\n".join(before) + "\r\n", _v4a(before, after))
+        assert patched == "\r\n".join(after) + "\r\n", f"trial {trial} diverged"

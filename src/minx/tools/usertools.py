@@ -257,12 +257,20 @@ def run(name: str, arguments: str) -> str:
     if name not in _registry:
         return f"error: unknown user tool {name!r}"
     _, path = _registry[name]
-    proc = subprocess.run(
-        [sys.executable, "-c", _RUNNER, str(path)],
-        input=arguments or "{}",
-        capture_output=True,
-        text=True,
-    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", _RUNNER, str(path)],
+            input=arguments or "{}",
+            capture_output=True,
+            text=True,
+            timeout=builtin_tools.PYTHON_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        return (
+            f"error: tool {name!r} exceeded "
+            f"{builtin_tools.PYTHON_TIMEOUT_SECONDS:g}s and was stopped; "
+            "make it faster or split the work"
+        )
     if proc.returncode != 0:
         return (
             f"error: tool {name!r} exited with {proc.returncode}\n"

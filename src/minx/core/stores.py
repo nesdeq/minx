@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from minx import ui
+from minx.core.content import safe_name
 from minx.settings import Settings
 
 
@@ -24,7 +25,7 @@ def add_file(client, settings: Settings, path: str) -> None:
         vs_file = client.vector_stores.files.upload_and_poll(
             vector_store_id=settings.vector_store_ids[0], file=fh
         )
-    settings.enabled_tools.add("file_search")
+    settings.enable_tool("file_search")
     ui.status(f"uploaded {p.name}: {vs_file.status}")
 
 
@@ -40,7 +41,8 @@ def download_container_files(
                 file_id, container_id=container_id
             )
             out_dir.mkdir(parents=True, exist_ok=True)
-            target = out_dir / (Path(filename).name or file_id)
+            # both names are API-controlled; neither may escape out_dir
+            target = out_dir / safe_name(filename, safe_name(file_id, "artifact"))
             target.write_bytes(content.read())
             ui.status(f"container file saved: {target}")
         except Exception as exc:

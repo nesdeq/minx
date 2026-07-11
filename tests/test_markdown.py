@@ -114,7 +114,8 @@ def _wrap(s, width, *cuts):
     else:
         chunks, prev = [], 0
         for c in sorted(cuts):
-            chunks.append(s[prev:c]); prev = c
+            chunks.append(s[prev:c])
+            prev = c
         chunks.append(s[prev:])
     return "".join(md.feed(c) for c in chunks) + md.flush()
 
@@ -123,12 +124,12 @@ def test_wrap_hangs_under_bullet():
     lines = visible(_wrap("- one two three four five six seven eight\n", 24)).split("\n")
     assert lines[0].startswith("• ")
     assert len(lines) > 2  # it actually wrapped
-    assert all(l.startswith("  ") for l in lines[1:] if l)  # continuations hang under '• '
+    assert all(line.startswith("  ") for line in lines[1:] if line)  # hang under '• '
 
 
 def test_wrap_hangs_under_nested_bullet():
     lines = visible(_wrap("  - deeply nested and quite long so it wraps here now\n", 24)).split("\n")
-    assert all(l.startswith("    ") for l in lines[1:] if l)  # hang at 4 (2 indent + '• ')
+    assert all(line.startswith("    ") for line in lines[1:] if line)  # hang at 4 (2 indent + '• ')
 
 
 def test_wrap_is_chunk_invariant():
@@ -154,4 +155,87 @@ def test_wrap_word_at_edge_emits_no_trailing_space():
     # space that pushes the line one column past the width.
     lines = visible(_wrap("ab cd", 2)).split("\n")
     assert lines == ["ab", "cd"]
-    assert all(len(l) <= 2 for l in lines)
+    assert all(len(line) <= 2 for line in lines)
+
+
+def test_table_renders_aligned_columns():
+    out = render("| Name | Qty |\n|---|---|\n| apple | 1 |\n| kiwi | 22 |\nafter\n")
+    lines = visible(out).splitlines()
+    assert lines[0] == "Name  │ Qty"
+    assert lines[1] == "──────┼────"
+    assert lines[2] == "apple │ 1"
+    assert lines[3] == "kiwi  │ 22"
+    assert lines[4] == "after"
+    assert ui.BOLD in out and ui.DIM in out
+
+
+def test_table_alignment_markers():
+    out = render("| l | c | r |\n|:--|:-:|--:|\n| xx | yy | zz |\n| a | b | c |\n")
+    lines = visible(out).splitlines()
+    assert lines[0] == "l  │ c  │  r"
+    assert lines[2] == "xx │ yy │ zz"
+    assert lines[3] == "a  │ b  │  c"
+
+
+def test_table_cells_sized_by_visible_text():
+    # Inline markers render inside cells; column width counts visible chars only.
+    out = render("| **bold** | `code` |\n|---|---|\n| plainer | x |\n")
+    lines = visible(out).splitlines()
+    assert lines[0] == "bold    │ code"
+    assert lines[2] == "plainer │ x"
+    assert ui.CYAN in out  # the `code` span kept its style inside the cell
+
+
+def test_pipe_lines_without_separator_replay_as_plain_text():
+    assert visible(render("| not a table\nnext\n")) == "| not a table\nnext\n"
+
+
+def test_lone_pipe_line_at_flush_replays():
+    # A header-only block is not a table; replay emits it as its own line.
+    assert visible(render("| a | b |")) == "| a | b |\n"
+
+
+def test_blank_line_ends_table():
+    v = visible(render("| a | b |\n|---|---|\n| x | y |\n\ntail\n"))
+    assert "x │ y" in v and "tail" in v
+
+
+def test_table_ragged_row_padded():
+    lines = visible(render("| a | b | c |\n|---|---|---|\n| x |\n")).splitlines()
+    assert lines[2].count("│") == 2  # missing cells still draw their borders
+
+
+def test_table_inside_fence_stays_verbatim():
+    out = visible(render("```\n| a | b |\n|---|---|\n```\n"))
+    assert "| a | b |" in out and "|---|---|" in out
+
+
+def test_table_never_word_wrapped():
+    md = MarkdownStream(color=True, width=10)
+    out = md.feed("| aaaaaaaa | bbbbbbbb |\n|---|---|\n| x | y |\n") + md.flush()
+    assert "aaaaaaaa │ bbbbbbbb" in visible(out)
+
+
+def test_table_chunk_invariant():
+    s = "before\n| a | bb |\n|---|---|\n| cc | d |\nafter\n"
+    ref = render(s)
+    for cut in range(len(s) + 1):
+        md = MarkdownStream(color=True)
+        assert md.feed(s[:cut]) + md.feed(s[cut:]) + md.flush() == ref
+
+
+def test_control_bytes_stripped_before_render():
+    # Neutralized, not beautified: the ESC and BEL bytes vanish, so the
+    # terminal sees "[31m" as harmless literal text.
+    out = render("safe\x1b[31m text\x07\x00")
+    assert "\x1b[31m" not in out and "\x07" not in out and "\x00" not in out
+    assert visible(out) == "safe[31m text"
+
+
+def test_passthrough_strips_controls_too():
+    md = MarkdownStream(color=False)
+    assert md.feed("x\x1b]0;evil\x07y") == "x]0;evily"  # ESC and BEL gone
+
+
+def test_crlf_deltas_normalize_to_lf():
+    assert visible(render("a\r\nb\r\n")) == "a\nb\n"
