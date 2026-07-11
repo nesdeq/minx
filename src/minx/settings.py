@@ -1,7 +1,7 @@
 """Session settings, parameter vocabularies, and model pricing data.
 
 Vocabulary and pricing values mirror developers.openai.com (API reference,
-model pages, pricing page), read 2026-07-06.
+model pages, pricing page).
 """
 
 from __future__ import annotations
@@ -86,9 +86,7 @@ DEFAULT_ENABLED = (
     "apply_patch",
 )
 
-# The date PRICES and CONTEXT_WINDOWS were last read from developers.openai.com.
-# To refresh: pricing page (PRICES), each model page (CONTEXT_WINDOWS), then
-# bump this constant to the read date.
+# when PRICES/CONTEXT_WINDOWS were last read from developers.openai.com; bump on refresh
 MODEL_DATA_VERIFIED = "2026-07-06"
 
 # USD per 1M tokens (input, cached input, output); None = no cached rate published.
@@ -111,7 +109,7 @@ PRICES: dict[str, tuple[float, float | None, float]] = {
 WEB_SEARCH_PRICE_PER_CALL = 10.00 / 1000
 
 # Context windows (total input+output tokens) per model, same ids as PRICES;
-# values mirror the model table in docs/openai.md (verified 2026-07-06).
+# values mirror the model table in docs/openai.md.
 CONTEXT_WINDOWS: dict[str, int] = {
     "gpt-5.1": 400_000,
     "gpt-5.1-chat-latest": 128_000,
@@ -173,10 +171,10 @@ class Settings:
 
     model: str = DEFAULT_MODEL
     instructions: str = DEFAULT_INSTRUCTIONS
-    effort: str | None = "medium"  # user-approved default 2026-07-06; None omits reasoning{} (model default)
+    effort: str | None = "medium"  # None omits reasoning{} (model default)
     summary: str = "auto"  # requested only when effort is not "none" and reasoning display is on
     reasoning_context: str | None = None
-    verbosity: str | None = "low"  # user default 2026-07-06; None = model default
+    verbosity: str | None = "low"  # None = model default
     temperature: float | None = None
     top_p: float | None = None
     max_output_tokens: int | None = None
@@ -195,12 +193,12 @@ class Settings:
     web_context_size: str | None = None
     ci_memory_limit: str | None = None  # code_interpreter container memory
     out_dir: Path = field(default_factory=lambda: Path("minx-out"))
-    show_reasoning: bool = False  # user default 2026-07-06; gates both display and the summary request
+    show_reasoning: bool = False  # gates both display and the summary request
     stats: bool = False  # per-turn token/cost line; session totals stay at /usage and exit
     log_json: bool = False
     yes: bool = False  # auto-approve confirmation gates
-    stall_notice_seconds: float = 5.0  # user-approved 2026-07-06; 0 disables the notice
-    auto_compact_threshold: float = 0.8  # user-approved 2026-07-09; fraction of the context window that triggers auto-compaction; 0 disables it and overflow recovery
+    stall_notice_seconds: float = 5.0  # 0 disables the notice
+    auto_compact_threshold: float = 0.8  # fraction of the context window; 0 disables auto-compaction and overflow recovery
     memory: str = "mem0"  # off | file | mem0; falls back to file when mem0 cannot initialize
     auto_memory: bool = True  # post-turn extraction; silently off on non-mem0 backends
     memory_dir: Path = field(default_factory=lambda: Path.home() / ".minx")

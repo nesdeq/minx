@@ -25,17 +25,13 @@ _write_lock = threading.RLock()
 RESET, BOLD, DIM, ITALIC = "\033[0m", "\033[1m", "\033[2m", "\033[3m"
 CYAN, YELLOW, RED, GREEN, MAGENTA = "\033[36m", "\033[33m", "\033[31m", "\033[32m", "\033[35m"
 
-# C0 controls except \t and \n, plus DEL. ESC (0x1b) is the one that matters:
-# it heads every ANSI/OSC sequence an injected string could smuggle in.
+# C0 controls except \t and \n, plus DEL; stripping ESC kills ANSI/OSC injection
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
 def strip_controls(text: str) -> str:
-    """Drops control bytes from untrusted text (model output, web titles,
-    API error messages) so relayed content cannot inject terminal escape
-    sequences; \\t and \\n pass through as ordinary whitespace. The live
-    shell tee stays raw on purpose: the user approved that program's output,
-    colors included."""
+    """Drops control bytes from untrusted text so relayed content cannot
+    inject terminal escapes; \\t and \\n pass through."""
     return _CONTROL_RE.sub("", text)
 
 
@@ -114,9 +110,8 @@ def _line(text: str) -> None:
         _raw(text + "\n")
 
 
-# The line-oriented helpers strip control bytes: they routinely relay
-# model-, tool-, and network-controlled fragments (tool call labels, API
-# error text, refusals). plain() stays raw for the banner's own styling.
+# line helpers strip control bytes (they relay model/tool/network text);
+# plain() stays raw for the banner's own styling
 
 
 def status(msg: str) -> None:
@@ -219,8 +214,7 @@ def confirm_shell(prompt: str, auto_yes: bool = False) -> str:
 
 
 def show_block(body: str, title: str) -> None:
-    """Approval-gate display of model-authored content (scripts, diffs, tool
-    args); stripped so what the user reviews is what the bytes actually say."""
+    """Approval-gate display; stripped so the user reviews the real bytes."""
     body, title = strip_controls(body), strip_controls(title)
     _line(paint(f"--- {title} ---", DIM))
     _raw(body if body.endswith("\n") else body + "\n")

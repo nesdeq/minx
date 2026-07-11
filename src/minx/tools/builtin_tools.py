@@ -22,12 +22,9 @@ from minx import memory
 from minx.tools import jobs
 from minx.tools import news
 
-CALC_TIMEOUT_SECONDS = 10.0  # user-approved 2026-07-06; bounds runaway arithmetic
+CALC_TIMEOUT_SECONDS = 10.0  # bounds runaway arithmetic
 
-# User-approved 2026-07-11: bounds a hung script or user tool. Output is
-# captured, not teed, so a stall is invisible until the call returns;
-# long-running work belongs in the shell tool, whose output streams live.
-# Ctrl+C still aborts sooner. Shared by run_python and usertools.run.
+# bounds a hung run_python or user tool; long work belongs in the shell tool
 PYTHON_TIMEOUT_SECONDS = 180.0
 
 FUNCTION_DEFINITIONS: list[dict] = [

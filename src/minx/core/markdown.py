@@ -101,9 +101,7 @@ class MarkdownStream:
         self._wordw = 0
 
     def feed(self, chunk: str) -> str:
-        # Model text is untrusted: drop control bytes (ESC included) before
-        # they reach the terminal, in the passthrough path too. This also
-        # normalizes CRLF deltas to LF for the line-oriented renderer.
+        # untrusted model text: strip control bytes (CRLF normalizes to LF)
         chunk = ui.strip_controls(chunk)
         if not self.color:
             return chunk
@@ -314,11 +312,9 @@ class MarkdownStream:
         return True
 
     def _emit_table(self, out: list[str]) -> None:
-        """Renders the buffered block: aligned columns sized by visible cell
-        width, bold header, dim rule and borders. Rows are emitted whole and
-        never word-wrapped (a broken table reads worse than an overflowing
-        one). Without the header/separator shape the block is not a table and
-        its lines replay as ordinary text."""
+        """Renders the buffered block as aligned columns (bold header, dim
+        rule and borders), never word-wrapped; without the header/separator
+        shape the lines replay as ordinary text."""
         lines = self._table or []
         self._table = None
         rows = [_split_row(line) for line in lines]

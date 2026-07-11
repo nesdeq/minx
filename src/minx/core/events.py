@@ -77,7 +77,7 @@ _STALL_LINES = (
 class _StallWatchdog:
     """One dim snark line when the stream goes silent past the threshold.
 
-    The threshold lives in Settings (user-approved); 0 disables. Resets on
+    The threshold lives in Settings; 0 disables. Resets on
     every event, so each distinct stall notifies once, walking a shuffled
     pool of lines so consecutive stalls never sound alike. A stall inside an
     open text or reasoning line passes silently: a status line there would

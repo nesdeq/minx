@@ -31,9 +31,7 @@ LOCAL_TYPES = (
     "mcp_approval_request",
 )
 
-# Chosen 2026-07-11: per-stream capture bound (~0.5M tokens' worth), far above
-# any tool output a model can use, so a runaway command cannot exhaust memory.
-# The live tee keeps flowing; only the buffered copy is capped.
+# per-stream capture bound so a runaway command cannot exhaust memory; the live tee is uncapped
 SHELL_CAPTURE_LIMIT = 2_000_000
 
 
@@ -244,9 +242,8 @@ def _truncate_pair(stdout: str, stderr: str, max_len: int | None) -> tuple[str, 
 
 
 def _write_atomic(path: Path, text: str) -> None:
-    """Writes via a same-directory temp file and rename: a crash mid-write can
-    never leave the target truncated. An updated file keeps its permissions;
-    a created file gets the mode a plain open() would have given it."""
+    """Same-directory temp file plus rename: a crash mid-write never truncates
+    the target; an update keeps its mode, a create gets open()'s default."""
     try:
         mode = path.stat().st_mode
     except FileNotFoundError:

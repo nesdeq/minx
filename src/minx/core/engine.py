@@ -159,9 +159,8 @@ def _is_context_overflow(exc: APIStatusError) -> bool:
         return True
     message = str(exc).lower()
     if "context window" in message or "context length" in message:
-        # The structured code was absent and only the English wording matched.
-        # That wording is not contractual, so make this path visible: when an
-        # upstream rewording stops it matching, overflow recovery dies silently.
+        # only the non-contractual English wording matched; stay visible so an
+        # upstream rewording cannot kill overflow recovery silently
         ui.warn("overflow detected from the error text (no structured error code)")
         return True
     return False

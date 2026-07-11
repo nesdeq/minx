@@ -18,13 +18,10 @@ import time
 from minx import ui
 from minx.memory.backends import FileMemory, Mem0Memory, MemoryBackendError
 
-# User-approved 2026-07-11: rides out slow mem0 writes while still bounding
-# process exit against a wedged network. Unfinished daemon threads die with
-# the process.
+# bounds exit against a wedged write; unfinished daemon threads die with the process
 FLUSH_JOIN_SECONDS = 30.0
 
-# User-approved 2026-07-11: bounded wait for the lock while a background write
-# is in flight; interactive callers get a busy error instead of a frozen REPL.
+# bounded lock wait; interactive callers get a busy error instead of a frozen REPL
 LOCK_WAIT_SECONDS = 15.0
 
 _BUSY = "error: memory is busy (a background write is in flight); try again shortly"
@@ -154,10 +151,8 @@ def _auto_worker(user_text: str, assistant_text: str) -> None:
 
 
 def flush() -> None:
-    """Waits (bounded) for outstanding auto-retention writes, then closes the
-    backend. A write still hung past the deadline is abandoned: it is a daemon
-    thread and dies with the process; close() may then race it, which the
-    except below absorbs."""
+    """Bounded wait for outstanding auto-retention writes, then backend close;
+    a write hung past the deadline is abandoned (daemon thread)."""
     pending = [t for t in _auto_threads if t.is_alive()]
     if pending:
         ui.status(f"flushing {len(pending)} memory write(s)...")

@@ -176,8 +176,7 @@ class SessionUsage:
         self.web_calls += web_calls
         self.images += images
         if usage is None:
-            # The round trip happened but its usage block is missing (failed
-            # or incomplete response): token totals and cost are now partial.
+            # a round trip without a usage block: totals and cost are partial
             self.cost_complete = False
             return
         self.input_tokens += usage.input_tokens

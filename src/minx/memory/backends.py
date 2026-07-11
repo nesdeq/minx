@@ -20,9 +20,7 @@ from pathlib import Path
 CORE_HEADER = "## Core"
 LOG_HEADER = "## Log"
 
-# mem0's get_all pages at top_k (library default 20) with no offset to page
-# further, so listing "everything" means one explicitly-bounded call. The
-# bound is reported to the user whenever it is actually hit.
+# one explicitly-bounded get_all call (mem0 pages at top_k, no offset); hitting it is reported
 GET_ALL_TOP_K = 1000
 _PREAMBLE = "Managed by minx. Keep entries as single-line bullets under the two headers."
 _SKELETON = f"# minx memory\n\n{_PREAMBLE}\n\n{CORE_HEADER}\n\n{LOG_HEADER}\n"
@@ -52,10 +50,8 @@ class FileMemory:
 
     @contextmanager
     def _locked(self):
-        """Cross-process exclusion: two minx sessions share this file, and an
-        unguarded read-modify-write would silently drop the loser's entry.
-        The flock rides a sidecar because memory.md itself is truncated in
-        place on rewrite, which a lock on the file would not survive."""
+        """Cross-process flock on a sidecar (memory.md itself is truncated on
+        rewrite); guards the read-modify-write against a second session."""
         with self._lock_path.open("w") as fh:
             fcntl.flock(fh, fcntl.LOCK_EX)
             try:

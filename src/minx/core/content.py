@@ -8,8 +8,7 @@ from pathlib import Path
 
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 
-# Mirrors the API's 50 MB per-file input bound (docs/openai.md); refusing
-# locally beats base64-inflating the file only to have the request rejected.
+# the API's 50 MB per-file input bound; refuse locally before base64 inflation
 ATTACHMENT_LIMIT_BYTES = 50_000_000
 
 
@@ -50,11 +49,8 @@ def user_message(text: str, attachments: list[dict]) -> dict:
 
 
 def save_image(b64: str, out_dir: Path, stem: str, output_format: str) -> Path:
-    """Writes one base64 payload (final image or partial frame) under out_dir.
-
-    The stem comes from API-supplied item ids; reducing it to one safe path
-    component keeps a hostile id from escaping out_dir (the same guard
-    stores.download_container_files applies to cited filenames)."""
+    """Writes one base64 payload (final image or partial frame) under out_dir;
+    the API-supplied stem reduces to a safe leaf so it cannot escape."""
     stem = safe_name(stem, "image")
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{stem}.{output_format}"

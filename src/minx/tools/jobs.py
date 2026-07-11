@@ -13,8 +13,7 @@ from pathlib import Path
 
 from minx import ui
 
-# Chosen 2026-07-11: bounds one log read; a detached job can spool gigabytes,
-# and the tail is where its status and errors live.
+# bounds one log read; the tail is where a job's status and errors live
 LOG_TAIL_BYTES = 2_000_000
 
 

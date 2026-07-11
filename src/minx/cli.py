@@ -174,9 +174,7 @@ def build_settings(args: argparse.Namespace) -> Settings:
     if args.no_parallel_tools:
         s.parallel_tool_calls = False
     for key in args.tool or []:
-        # enable_tool displaces a rival group the API rejects alongside it
-        # (shell/code_interpreter); with both requested, the last one wins.
-        s.enable_tool(key)
+        s.enable_tool(key)  # displaces an API-rival group; last request wins
     for key in args.no_tool or []:
         s.enabled_tools.discard(key)
     for spec in args.mcp or []:
@@ -229,8 +227,7 @@ def build_settings(args: argparse.Namespace) -> Settings:
 
 
 def _warn_model_data(settings: Settings) -> None:
-    """An unpriced or unwindowed model silently loses cost estimates and
-    auto-compaction; say so up front instead of leaving both to be missed."""
+    """An unknown model loses cost estimates and auto-compaction; say so up front."""
     missing = []
     if price_for(settings.model) is None:
         missing.append("costs will not be estimated (no price data)")
