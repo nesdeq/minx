@@ -19,10 +19,10 @@ from minx import ui
 from minx.memory.backends import FileMemory, Mem0Memory, MemoryBackendError
 
 # bounds exit against a wedged write; unfinished daemon threads die with the process
-FLUSH_JOIN_SECONDS = 30.0
+FLUSH_JOIN_SECONDS = 90.0
 
 # bounded lock wait; interactive callers get a busy error instead of a frozen REPL
-LOCK_WAIT_SECONDS = 15.0
+LOCK_WAIT_SECONDS = 45.0
 
 _BUSY = "error: memory is busy (a background write is in flight); try again shortly"
 

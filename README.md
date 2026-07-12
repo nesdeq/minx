@@ -77,3 +77,26 @@ docs/         API research and design notes
   Qdrant + SQLite). Design rationale: [docs/mem0plan.md](docs/mem0plan.md).
 - The embedded Qdrant store is single-writer: one minx per memory dir. A
   second concurrent session falls back to file memory automatically.
+
+## Limits
+
+A limit that fires states its value in its runtime message.
+
+| Limit | Value | At the limit |
+|---|---|---|
+| Memory flush on exit (`memory.FLUSH_JOIN_SECONDS`) | 90 s, shared by all pending writes | still-hung writes abandoned with a warning |
+| Memory lock wait (`memory.LOCK_WAIT_SECONDS`) | 45 s | memory calls return "memory is busy" |
+| mem0 list/forget page (`backends.GET_ALL_TOP_K`) | 1,000 entries | overrun disclosed in the output |
+| `calc` runtime (`builtin_tools.CALC_TIMEOUT_SECONDS`) | 10 s | subprocess killed |
+| `run_python` / user tool runtime (`builtin_tools.PYTHON_TIMEOUT_SECONDS`) | 180 s | subprocess killed; error points at the shell tool |
+| Shell output capture (`executors.SHELL_CAPTURE_LIMIT`) | 2,000,000 chars per stream | capture truncates with a marker; terminal tee uncapped |
+| Job log read (`jobs.LOG_TAIL_BYTES`) | last 2,000,000 bytes | `/jobs` and `check_job` read the tail, marked |
+| News fetch (`news.py`) | 15 s per feed, 20 s per batch, 10 workers | overdue feeds dropped; header reports "N/M feeds answered" |
+| Attachment size (`content.ATTACHMENT_LIMIT_BYTES`) | 50 MB (API file-input bound) | refused locally before upload |
+| User tool name | 64 chars (API function-name bound) | `create_tool` rejects with the pattern |
+| Stall notice (`Settings.stall_notice_seconds`) | 5 s default | `--stall-notice`, `/set stall_notice`, 0 disables |
+| Auto-compact (`Settings.auto_compact_threshold`) | 0.8 of the context window | `--auto-compact`, `/set auto_compact`, 0 disables |
+
+Per-call bounds set by the model, honored not defined by minx: shell
+`timeout_ms` and `max_output_length`, `check_job` `max_output_length`,
+`search_memory` `max_results`.
