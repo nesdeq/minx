@@ -54,8 +54,12 @@ CREATE_TOOL_DEFINITION: dict = {
             "python_code": {
                 "type": "string",
                 "description": (
-                    "Python source defining run(args: dict) -> str. Standard library "
-                    "only; executes in a fresh subprocess; return value is shown to you."
+                    "Python source defining run(args: dict) -> str. Runs in a "
+                    "fresh subprocess under minx's interpreter, so the standard "
+                    "library and minx's installed dependencies are importable; "
+                    "prefer the standard library so the tool stays portable. "
+                    f"Stopped after {builtin_tools.PYTHON_TIMEOUT_SECONDS:g}s; "
+                    "the return value is shown to you."
                 ),
             },
         },

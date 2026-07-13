@@ -240,14 +240,15 @@ TOOL: dict = {
     "name": "fetch_news",
     "description": (
         "Fetch current stories from curated RSS feeds and answer from them. "
-        "Categories: news (tech, science, world), games (gaming press), finance "
-        "(markets, business). The user's !news, !games, and !finance bang "
-        "commands trigger this tool: when a message carries one, call fetch_news "
-        "immediately with every matching category, combined in a single call, "
-        "rather than explaining the command. It returns every story from every "
-        "feed, so read the whole result and answer with a thorough rundown that "
-        "spans the breadth of what came back, grouped by theme rather than a few "
-        "bullets, naming sources in plain prose."
+        "Each bang selects exactly one category: !news -> news (tech, science, "
+        "world), !games -> games (gaming press), !finance -> finance (markets, "
+        "business). When a message carries a bang, call fetch_news immediately "
+        "with only the categories the user actually typed (a message with just "
+        "!news means categories=[\"news\"]); never add a category the user did "
+        "not ask for, and never explain the command. It returns every story from "
+        "every feed, so read the whole result and answer with a thorough rundown "
+        "that spans the breadth of what came back, grouped by theme rather than a "
+        "few bullets, naming sources in plain prose."
     ),
     "strict": True,
     "parameters": {

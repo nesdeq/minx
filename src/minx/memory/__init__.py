@@ -179,7 +179,8 @@ TOOL_DEFINITIONS: list[dict] = [
         "name": "search_memory",
         "description": (
             "Search the user's persistent memory archive for facts from past "
-            "sessions. Results carry timestamps; on conflicts prefer recent entries."
+            "sessions. Results are timestamped where recorded; on conflicts "
+            "prefer recent entries."
         ),
         "strict": True,
         "parameters": {
