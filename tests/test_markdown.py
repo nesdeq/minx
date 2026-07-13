@@ -239,3 +239,34 @@ def test_passthrough_strips_controls_too():
 
 def test_crlf_deltas_normalize_to_lf():
     assert visible(render("a\r\nb\r\n")) == "a\nb\n"
+
+
+# OpenAI citation tokens:  cite  <refs>  (delimiters invisible).
+_CITE_OPEN, _CITE_DELIM, _CITE_CLOSE = chr(0xE200), chr(0xE202), chr(0xE201)
+
+
+def _cite(*sources: str) -> str:
+    return _CITE_OPEN + "cite" + _CITE_DELIM + _CITE_DELIM.join(sources) + _CITE_CLOSE
+
+
+def test_citation_token_stripped_whole():
+    assert visible(render("oil risk rose" + _cite("nytimes.com") + ".")) == "oil risk rose."
+
+
+def test_multi_source_citation_stripped_whole():
+    assert visible(render("cap" + _cite("techcrunch.com", "slashdot.org") + " x")) == "cap x"
+
+
+def test_citation_split_across_deltas_is_invariant():
+    s = "a" + _cite("nytimes.com", "slashdot.org") + "b"
+    ref = visible(render(s))
+    assert ref == "ab"  # the whole token vanishes, no "cite" residue
+    for cut in range(len(s) + 1):
+        md = MarkdownStream(color=True)
+        assert visible(md.feed(s[:cut]) + md.feed(s[cut:]) + md.flush()) == ref
+
+
+def test_citation_stripped_in_no_color_passthrough():
+    md = MarkdownStream(color=False)
+    assert md.feed("x" + _cite("src") + "y") == "xy"
+    md.flush()

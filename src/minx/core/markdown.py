@@ -38,6 +38,9 @@ _TABLE_RE = re.compile(r"^ {0,3}\|")
 _SEP_CELL_RE = re.compile(r":?-+:?")  # one separator-row cell, e.g. ---, :--:, --:
 _ANSI_RE = re.compile(r"\033\[[0-9;]*m")
 
+# OpenAI citation tokens (\ue200 opens, \ue201 closes) render invisibly; drop the span
+_CITE_OPEN, _CITE_CLOSE = "", ""
+
 
 def _split_row(line: str) -> list[str]:
     """Cells of one |-row: outer pipes dropped, split on raw '|' (escaped and
@@ -91,6 +94,8 @@ class MarkdownStream:
         self._url_depth = 0
         # table capture: raw |-rows buffered until the block ends
         self._table: list[str] | None = None
+        # citation capture: a split \ue200…\ue201 token held until it closes
+        self._cite_hold = ""
         # wrapping: current visible column, the continuation indent for this
         # line, whether we are still consuming a plain line's leading indent,
         # and the not-yet-placed trailing word (raw text, its visible width)
@@ -101,16 +106,35 @@ class MarkdownStream:
         self._wordw = 0
 
     def feed(self, chunk: str) -> str:
-        # untrusted model text: strip control bytes (CRLF normalizes to LF)
-        chunk = ui.strip_controls(chunk)
+        # untrusted model text: strip control bytes, then drop citation tokens
+        chunk = self._decite(ui.strip_controls(chunk))
         if not self.color:
             return chunk
         self._buf += chunk
         return self._drain(final=False)
 
+    def _decite(self, text: str) -> str:
+        """Strip citation tokens, holding a split \ue200…\ue201 span until it closes."""
+        text = self._cite_hold + text
+        self._cite_hold = ""
+        out: list[str] = []
+        while True:
+            open_at = text.find(_CITE_OPEN)
+            if open_at < 0:
+                out.append(text)
+                break
+            out.append(text[:open_at])
+            close_at = text.find(_CITE_CLOSE, open_at)
+            if close_at < 0:
+                self._cite_hold = text[open_at:]
+                break
+            text = text[close_at + 1:]
+        return "".join(out)
+
     def flush(self) -> str:
         """Emits any held tail, closes open styles, resets for the next message."""
         if not self.color:
+            self._cite_hold = ""
             return ""
         out: list[str] = [self._drain(final=True)]
         if self._table is not None:  # the stream ended inside a table
@@ -454,12 +478,12 @@ class MarkdownStream:
                 if i + 1 >= n and not final:
                     self._buf = buf[i:]
                     return False  # might be the first half of **
-                if buf[i + 1: i + 2] == "*":
+                nxt = buf[i + 1: i + 2]
+                if nxt == "*":
                     self._bold = not self._bold
                     self._emit_ansi(out, self._restyle())
                     i += 2
                     continue
-                nxt = buf[i + 1: i + 2]
                 if not self._italic and nxt and not nxt.isspace() and (
                     self._prev.isspace() or self._prev in "([{'\"-"
                 ):

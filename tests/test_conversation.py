@@ -104,3 +104,26 @@ def test_stateless_rollback_preserves_older_image_payload():
     igA = next(i for i in state.history if i.get("id") == "igA")
     assert igA["result"] == "BASE64_A"           # payload intact after rollback
     assert igA["result"] == state.build_input([])[-1]["result"]  # resent, not absent
+
+
+def test_stateless_evicts_ephemeral_output():
+    state = StatelessState()
+    state.commit([{"role": "user", "content": "!news"}], _response("r1"))
+    state.history.append({"type": "function_call", "call_id": "n1", "name": "fetch_news"})
+    state.history.append({"type": "function_call_output", "call_id": "n1",
+                          "output": "Title: A\nTitle: B\n" * 100})
+    state.evict_ephemeral({"n1"})
+    out = next(i for i in state.history if i.get("type") == "function_call_output")
+    assert "Title:" not in out["output"]           # the raw firehose is gone
+    assert "dropped from history" in out["output"]  # replaced by a stub
+    assert out["call_id"] == "n1"                   # still pairs its function_call
+    assert any(i.get("type") == "function_call" and i.get("call_id") == "n1"
+               for i in state.history)
+
+
+def test_stateless_evict_ignores_unlisted_and_empty():
+    state = StatelessState()
+    state.history.append({"type": "function_call_output", "call_id": "keep", "output": "raw"})
+    state.evict_ephemeral(set())      # no ids: nothing touched
+    state.evict_ephemeral({"other"})  # id not present: nothing touched
+    assert state.history[0]["output"] == "raw"

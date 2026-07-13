@@ -38,6 +38,8 @@ __all__ = [
     "get",
     "tool_save",
     "tool_search",
+    "TOOL_DEFINITIONS",
+    "HANDLERS",
 ]
 
 _lock = threading.Lock()
@@ -169,3 +171,68 @@ def flush() -> None:
             _backend.close()
         except Exception as exc:
             ui.warn(f"memory close failed: {type(exc).__name__}: {exc}")
+
+
+TOOL_DEFINITIONS: list[dict] = [
+    {
+        "type": "function",
+        "name": "search_memory",
+        "description": (
+            "Search the user's persistent memory archive for facts from past "
+            "sessions. Results carry timestamps; on conflicts prefer recent entries."
+        ),
+        "strict": True,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "What to look for."},
+                "max_results": {
+                    "type": ["integer", "null"],
+                    "description": "Cap on results; null uses the backend default.",
+                },
+            },
+            "required": ["query", "max_results"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "type": "function",
+        "name": "save_memory",
+        "description": (
+            "Persist a fact about the user to long-term memory. Use when the user "
+            "shares durable information or asks you to remember something. Set "
+            "core=true only for identity-level facts that belong in every future "
+            "session (name, role, standing preferences)."
+        ),
+        "strict": True,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "content": {
+                    "type": "string",
+                    "description": "The fact, stated plainly and self-contained.",
+                },
+                "core": {
+                    "type": "boolean",
+                    "description": "Promote into the always-loaded digest.",
+                },
+            },
+            "required": ["content", "core"],
+            "additionalProperties": False,
+        },
+    },
+]
+
+
+def _run_search(args: dict) -> str:
+    return tool_search(args["query"], args.get("max_results"))
+
+
+def _run_save(args: dict) -> str:
+    return tool_save(args["content"], bool(args.get("core")))
+
+
+HANDLERS = {
+    "search_memory": _run_search,
+    "save_memory": _run_save,
+}

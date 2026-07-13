@@ -231,3 +231,39 @@ def fetch_news(categories: list[str]) -> str:
         + ", ".join(domains)
     )
     return header + "\n\n" + "\n\n".join(_format_story(s) for s in stories)
+
+
+EPHEMERAL = True
+
+TOOL: dict = {
+    "type": "function",
+    "name": "fetch_news",
+    "description": (
+        "Fetch current stories from curated RSS feeds and answer from them. "
+        "Categories: news (tech, science, world), games (gaming press), finance "
+        "(markets, business). The user's !news, !games, and !finance bang "
+        "commands trigger this tool: when a message carries one, call fetch_news "
+        "immediately with every matching category, combined in a single call, "
+        "rather than explaining the command. It returns every story from every "
+        "feed, so read the whole result and answer with a thorough rundown that "
+        "spans the breadth of what came back, grouped by theme rather than a few "
+        "bullets, naming sources in plain prose."
+    ),
+    "strict": True,
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "categories": {
+                "type": "array",
+                "items": {"type": "string", "enum": ["news", "games", "finance"]},
+                "description": "Feed categories to fetch, at least one.",
+            },
+        },
+        "required": ["categories"],
+        "additionalProperties": False,
+    },
+}
+
+
+def run(args: dict) -> str:
+    return fetch_news(args["categories"])

@@ -39,6 +39,14 @@ def collect_work(response) -> list:
     return [item for item in response.output if item.type in LOCAL_TYPES]
 
 
+def ephemeral_call_ids(work: list) -> set[str]:
+    return {
+        item.call_id
+        for item in work
+        if item.type == "function_call" and item.name in builtin_tools.EPHEMERAL_TOOLS
+    }
+
+
 def execute_all(work: list, settings: Settings) -> list[dict]:
     return [_execute(item, settings) for item in work]
 
@@ -58,14 +66,10 @@ def _execute(item, settings: Settings) -> dict:
 
 
 def _function_call(item) -> dict:
-    if item.name == "create_tool":
-        ui.status("tool creation requested")
-        output = usertools.handle_create(item.arguments)
-    elif usertools.exists(item.name):
-        ui.status(_call_label(item))
-        output = usertools.run(item.name, item.arguments)
+    ui.status(_call_label(item))
+    if usertools.handles(item.name):
+        output = usertools.dispatch(item.name, item.arguments)
     else:
-        ui.status(_call_label(item))
         output = builtin_tools.call_function(item.name, item.arguments)
         if item.name == "search_memory":
             hits = 0 if output.startswith(("no matching", "error:")) else len(output.splitlines())
@@ -86,6 +90,8 @@ def _call_label(item) -> str:
         return f"memory ? {args['query']}"
     if item.name == "fetch_news" and args.get("categories"):
         return f"fetching feeds: {', '.join(args['categories'])}"
+    if item.name == "create_tool" and "name" in args:
+        return f"tool creation requested: {args['name']}"
     return f"{item.name}({item.arguments})"
 
 

@@ -124,6 +124,17 @@ def exists(name: str) -> bool:
     return name in _registry
 
 
+def handles(name: str) -> bool:
+    """True for the tools usertools dispatches: create_tool and any user tool."""
+    return name == CREATE_TOOL_DEFINITION["name"] or name in _registry
+
+
+def dispatch(name: str, arguments: str) -> str:
+    if name == CREATE_TOOL_DEFINITION["name"]:
+        return handle_create(arguments)
+    return run(name, arguments)
+
+
 def count() -> int:
     return len(_registry)
 

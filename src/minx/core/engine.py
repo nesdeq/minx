@@ -64,13 +64,6 @@ def build_request(settings: Settings, state, input_items: list[dict]) -> dict:
         instructions += (
             " When a reusable capability is missing, build it with create_tool."
         )
-    if "news" in settings.enabled_tools:
-        instructions += (
-            " The user can type bang commands: !news (tech and world), !games"
-            " (gaming), !finance (markets). When a message contains them, call"
-            " fetch_news once with every matching category and answer from the"
-            " returned stories."
-        )
     if settings.memory_digest:
         instructions += (
             "\n\n# Memory digest (persistent facts about the user)\n"
@@ -226,6 +219,7 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
     clean = False
     stream = None
     overflow_retried = False
+    ephemeral_ids: set[str] = set()
     try:
         while True:
             request = build_request(settings, state, state.build_input(pending))
@@ -304,8 +298,11 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
             if not work:
                 if settings.auto_memory and turn_user_text and final.output_text:
                     memory.auto_add(turn_user_text, final.output_text)
+                if state.evict_ephemeral(ephemeral_ids):
+                    repl.last_context_tokens = 0
                 clean = True
                 return
+            ephemeral_ids |= executors.ephemeral_call_ids(work)
             pending = executors.execute_all(work, settings)
     except KeyboardInterrupt:
         if stream is not None:

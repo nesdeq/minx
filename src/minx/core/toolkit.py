@@ -6,7 +6,9 @@ a byte-identical prefix across turns, and tool definitions are part of it.
 
 from __future__ import annotations
 
+from minx import memory
 from minx.tools import builtin_tools
+from minx.tools import news
 from minx.tools import usertools
 from minx.settings import Settings
 
@@ -18,14 +20,14 @@ def build_tools(settings: Settings) -> list[dict]:
     if "functions" in on:
         tools.extend(builtin_tools.FUNCTION_DEFINITIONS)
     if settings.memory != "off":
-        tools.extend(builtin_tools.MEMORY_TOOL_DEFINITIONS)
+        tools.extend(memory.TOOL_DEFINITIONS)
     if settings.usertools:
         tools.append(usertools.CREATE_TOOL_DEFINITION)
         tools.extend(usertools.definitions())
     if "python" in on:
         tools.append(builtin_tools.PYTHON_TOOL_DEFINITION)
     if "news" in on:
-        tools.append(builtin_tools.NEWS_TOOL_DEFINITION)
+        tools.append(news.TOOL)
 
     if "web_search" in on:
         ws: dict = {"type": "web_search"}

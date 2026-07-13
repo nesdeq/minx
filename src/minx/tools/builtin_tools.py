@@ -119,83 +119,6 @@ FUNCTION_DEFINITIONS: list[dict] = [
     },
 ]
 
-# Advertised only when settings.memory is not "off" (toolkit gates them).
-MEMORY_TOOL_DEFINITIONS: list[dict] = [
-    {
-        "type": "function",
-        "name": "search_memory",
-        "description": (
-            "Search the user's persistent memory archive for facts from past "
-            "sessions. Results carry timestamps; on conflicts prefer recent entries."
-        ),
-        "strict": True,
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "What to look for."},
-                "max_results": {
-                    "type": ["integer", "null"],
-                    "description": "Cap on results; null uses the backend default.",
-                },
-            },
-            "required": ["query", "max_results"],
-            "additionalProperties": False,
-        },
-    },
-    {
-        "type": "function",
-        "name": "save_memory",
-        "description": (
-            "Persist a fact about the user to long-term memory. Use when the user "
-            "shares durable information or asks you to remember something. Set "
-            "core=true only for identity-level facts that belong in every future "
-            "session (name, role, standing preferences)."
-        ),
-        "strict": True,
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "content": {
-                    "type": "string",
-                    "description": "The fact, stated plainly and self-contained.",
-                },
-                "core": {
-                    "type": "boolean",
-                    "description": "Promote into the always-loaded digest.",
-                },
-            },
-            "required": ["content", "core"],
-            "additionalProperties": False,
-        },
-    },
-]
-
-# Advertised only when the "news" tool group is enabled (toolkit gates it).
-NEWS_TOOL_DEFINITION: dict = {
-    "type": "function",
-    "name": "fetch_news",
-    "description": (
-        "Fetch current stories from curated RSS feeds; always returns every "
-        "story from every feed. Categories: news (tech, science, culture), "
-        "games (gaming press), finance (markets, business). Triggered by the "
-        "user's !news, !games, and !finance bang commands; combine categories "
-        "in one call."
-    ),
-    "strict": True,
-    "parameters": {
-        "type": "object",
-        "properties": {
-            "categories": {
-                "type": "array",
-                "items": {"type": "string", "enum": ["news", "games", "finance"]},
-                "description": "Feed categories to fetch, at least one.",
-            },
-        },
-        "required": ["categories"],
-        "additionalProperties": False,
-    },
-}
-
 # Freeform custom tool: input arrives as raw text, not JSON.
 PYTHON_TOOL_DEFINITION: dict = {
     "type": "custom",
@@ -308,17 +231,7 @@ def _check_job(args: dict) -> str:
     )
 
 
-def _fetch_news(args: dict) -> str:
-    return news.fetch_news(args["categories"])
-
-
-def _search_memory(args: dict) -> str:
-    return memory.tool_search(args["query"], args.get("max_results"))
-
-
-def _save_memory(args: dict) -> str:
-    return memory.tool_save(args["content"], bool(args.get("core")))
-
+_MODULE_TOOLS = (news,)
 
 _HANDLERS = {
     "get_local_time": _get_local_time,
@@ -326,10 +239,13 @@ _HANDLERS = {
     "list_dir": _list_dir,
     "calc": _calc,
     "check_job": _check_job,
-    "fetch_news": _fetch_news,
-    "search_memory": _search_memory,
-    "save_memory": _save_memory,
 }
+_HANDLERS.update(memory.HANDLERS)
+_HANDLERS.update({mod.TOOL["name"]: mod.run for mod in _MODULE_TOOLS})
+
+EPHEMERAL_TOOLS = frozenset(
+    mod.TOOL["name"] for mod in _MODULE_TOOLS if getattr(mod, "EPHEMERAL", False)
+)
 
 
 def call_function(name: str, arguments: str) -> str:

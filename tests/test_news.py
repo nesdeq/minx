@@ -143,7 +143,7 @@ def test_call_function_routes_fetch_news(monkeypatch):
 
 
 def test_news_definition_is_strict():
-    params = bt.NEWS_TOOL_DEFINITION["parameters"]
+    params = news.TOOL["parameters"]
     assert params["additionalProperties"] is False
     assert sorted(params["required"]) == sorted(params["properties"])
     assert params["properties"]["categories"]["items"]["enum"] == ["news", "games", "finance"]
@@ -151,7 +151,7 @@ def test_news_definition_is_strict():
 
 def test_toolkit_gates_news_tool():
     on = Settings()
-    assert bt.NEWS_TOOL_DEFINITION in toolkit.build_tools(on)
+    assert news.TOOL in toolkit.build_tools(on)
     off = Settings()
     off.enabled_tools.discard("news")
-    assert bt.NEWS_TOOL_DEFINITION not in toolkit.build_tools(off)
+    assert news.TOOL not in toolkit.build_tools(off)

@@ -23,6 +23,12 @@ def dump_item(item) -> dict:
     return item.model_dump(mode="json", exclude_none=True, warnings=False)
 
 
+_EVICTED_STUB = (
+    "[tool output summarized in the reply above and dropped from history to "
+    "save context; call the tool again for fresh results]"
+)
+
+
 class ChainState:
     mode = "chain"
 
@@ -49,6 +55,9 @@ class ChainState:
 
     def reset(self) -> None:
         self.last_id = None
+
+    def evict_ephemeral(self, call_ids: set[str]) -> int:
+        return 0
 
     def describe(self) -> str:
         return f"chain (previous_response_id={self.last_id or 'none yet'})"
@@ -105,6 +114,20 @@ class StatelessState:
     def reset(self) -> None:
         self.history.clear()
 
+    def evict_ephemeral(self, call_ids: set[str]) -> int:
+        """Stub out bulky tool outputs already answered from; return how many."""
+        if not call_ids:
+            return 0
+        evicted = 0
+        for item in self.history:
+            if (
+                item.get("type") == "function_call_output"
+                and item.get("call_id") in call_ids
+            ):
+                item["output"] = _EVICTED_STUB
+                evicted += 1
+        return evicted
+
     def describe(self) -> str:
         return f"stateless ({len(self.history)} history items, store=false)"
 
@@ -142,6 +165,9 @@ class ConversationState:
 
     def reset(self) -> None:
         self.conversation_id = None
+
+    def evict_ephemeral(self, call_ids: set[str]) -> int:
+        return 0
 
     def describe(self) -> str:
         return f"conversation ({self.conversation_id or 'created on first turn'})"

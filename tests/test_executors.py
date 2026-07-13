@@ -39,6 +39,15 @@ def test_collect_work_filters_local_types():
     assert [w.type for w in work] == ["function_call", "shell_call", "mcp_approval_request"]
 
 
+def test_ephemeral_call_ids_targets_fetch_news_only():
+    work = [
+        SimpleNamespace(type="function_call", name="fetch_news", call_id="c1"),
+        SimpleNamespace(type="function_call", name="read_file", call_id="c2"),
+        SimpleNamespace(type="shell_call", call_id="c3"),  # no .name; must not raise
+    ]
+    assert executors.ephemeral_call_ids(work) == {"c1"}
+
+
 def test_execute_unknown_type_raises():
     with pytest.raises(ValueError):
         executors._execute(SimpleNamespace(type="alien_call"), Settings())

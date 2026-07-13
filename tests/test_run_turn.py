@@ -167,6 +167,38 @@ def test_clean_tool_loop_commits_in_order():
     assert repl.compact_pending is False
 
 
+def test_fetch_news_output_evicted_after_turn(monkeypatch):
+    from minx.tools import news
+    monkeypatch.setattr(
+        news, "_fetch_all",
+        lambda feeds: ([{"title": "T", "link": "L", "published": "P",
+                         "summary": "S", "source_domain": "d.com"}], len(feeds)),
+    )
+    fc = _Item({"type": "function_call", "id": "fc1", "call_id": "n1",
+                "name": "fetch_news", "arguments": '{"categories": ["news"]}'})
+    message = _Item({"type": "message", "id": "m1"})
+    repl = _repl(script=[
+        _Stream(_completed_events(output=[fc])),
+        _Stream(_completed_events(output=[message], output_text="rundown")),
+    ], auto_memory=False)
+    repl.last_context_tokens = 999  # would arm a spurious auto-compact after eviction
+    engine.run_turn(repl, list(PENDING))
+    out = next(i for i in repl.state.history if i.get("type") == "function_call_output")
+    assert "Title: T" not in out["output"]          # raw firehose dropped from history
+    assert "dropped from history" in out["output"]   # replaced by the stub
+    assert out["call_id"] == "n1"                     # still pairs its function_call
+    assert ("minx", "rundown") in repl.transcript     # the model's summary stays
+    assert repl.last_context_tokens == 0              # reset so no needless compaction
+
+
+def test_news_guidance_rides_the_tool_not_the_prompt():
+    req = engine.build_request(Settings(), StatelessState(), [])
+    assert "fetch_news" not in req["instructions"]  # engine does not special-case it
+    tool = next(t for t in req["tools"] if t.get("name") == "fetch_news")
+    assert "call fetch_news immediately" in tool["description"]
+    assert "grouped by theme" in tool["description"]
+
+
 def test_no_exit_path_sets_compact_pending():
     for script in (
         [_Stream(raises=KeyboardInterrupt())],
