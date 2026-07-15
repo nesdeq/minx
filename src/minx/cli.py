@@ -93,7 +93,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--image-format", choices=IMAGE_FORMATS)
     p.add_argument("--image-background", choices=IMAGE_BACKGROUNDS)
     p.add_argument("--image-fidelity", choices=IMAGE_FIDELITIES)
-    p.add_argument("--image-partials", type=int, choices=(0, 1, 2, 3))
     p.add_argument("--search-context", choices=SEARCH_CONTEXT_SIZES)
     p.add_argument("--allow-domain", action="append", help="web search domain allowlist")
     p.add_argument("--block-domain", action="append", help="web search domain blocklist")
@@ -186,8 +185,6 @@ def build_settings(args: argparse.Namespace) -> Settings:
         s.image.background = args.image_background
     if args.image_fidelity:
         s.image.input_fidelity = args.image_fidelity
-    if args.image_partials is not None:
-        s.image.partial_images = args.image_partials
     if args.search_context:
         s.web_context_size = args.search_context
     s.web_allowed_domains = args.allow_domain or []

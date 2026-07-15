@@ -2,7 +2,8 @@
 session-level usage accounting.
 
 The full item history, including reasoning items with encrypted content, is
-resent every call; nothing retrievable is stored server-side.
+resent every call, minus generated-image items the API refuses on input;
+nothing retrievable is stored server-side.
 """
 
 from __future__ import annotations
@@ -30,39 +31,21 @@ class StatelessState:
         self.history: list[dict] = []
 
     def build_input(self, pending: list[dict]) -> list[dict]:
-        return self._trimmed_history() + pending
+        return self.history + pending
 
     def request_extras(self) -> dict:
         return {"store": False}
 
     def commit(self, sent: list[dict], response) -> None:
         self.history.extend(sent)
-        self.history.extend(dump_item(item) for item in response.output)
-
-    def _trimmed_history(self) -> list[dict]:
-        """History for resending, with every generated image's base64 dropped
-        except the newest.
-
-        store=false resends the whole history every call; without trimming,
-        each generated image would be re-uploaded on every later turn.
-        Trimming produces a copy at send time and never mutates stored
-        history, so every payload stays available to later turns. The newest
-        image keeps its result so edit-the-last-image flows keep working.
-        """
-        newest_image = None
-        for i, item in enumerate(self.history):
-            if item.get("type") == "image_generation_call" and item.get("result"):
-                newest_image = i
-        trimmed: list[dict] = []
-        for i, item in enumerate(self.history):
-            if (
-                i != newest_image
-                and item.get("type") == "image_generation_call"
-                and item.get("result")
-            ):
-                item = {k: v for k, v in item.items() if k != "result"}
-            trimmed.append(item)
-        return trimmed
+        for item in response.output:
+            dumped = dump_item(item)
+            # store=false cannot round-trip an image_generation_call: the server
+            # reads it as a stale reference (404) and it carries server-only
+            # fields the input schema rejects (action -> 400). Never resend it;
+            # the saved file and the model's own reply carry the context.
+            if dumped.get("type") != "image_generation_call":
+                self.history.append(dumped)
 
     def reset(self) -> None:
         self.history.clear()

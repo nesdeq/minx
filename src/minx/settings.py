@@ -235,7 +235,6 @@ class ImageSettings:
     output_format: str = "png"
     background: str = "auto"
     input_fidelity: str | None = None  # omit for gpt-image-2, which rejects it
-    partial_images: int = 0  # 0 = final only (API default); 1-3 streams partials
 
 
 @dataclass

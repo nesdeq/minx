@@ -187,19 +187,6 @@ def _consume(stream, ctx: StreamContext, md, watchdog: _StallWatchdog):
                 except OSError as exc:
                     ui.warn(f"could not save image: {exc}")
 
-        elif etype == "response.image_generation_call.partial_image":
-            _break_text(ctx)
-            try:
-                path = content.save_image(
-                    event.partial_image_b64,
-                    ctx.settings.out_dir,
-                    f"{event.item_id}-partial{event.partial_image_index}",
-                    ctx.settings.image.output_format,
-                )
-                ui.status(f"partial image: {path}")
-            except OSError as exc:
-                ui.warn(f"could not save partial image: {exc}")
-
         elif etype == "response.web_search_call.searching":
             _break_text(ctx)
             ui.status("searching the web...")

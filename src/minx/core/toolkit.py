@@ -53,8 +53,6 @@ def build_tools(settings: Settings) -> list[dict]:
             img["model"] = settings.image.model
         if settings.image.input_fidelity:
             img["input_fidelity"] = settings.image.input_fidelity
-        if settings.image.partial_images:
-            img["partial_images"] = settings.image.partial_images
         tools.append(img)
 
     if "shell" in on:

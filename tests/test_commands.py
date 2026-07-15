@@ -220,8 +220,6 @@ def test_image_settings_paths():
     assert img.input_fidelity == "high"
     commands.handle(repl, "/image fidelity off")
     assert img.input_fidelity is None
-    commands.handle(repl, "/image partials 2")
-    assert img.partial_images == 2
     commands.handle(repl, "/image model gpt-image-2")
     assert img.model == "gpt-image-2"
     commands.handle(repl, "/image model off")
@@ -231,13 +229,11 @@ def test_image_settings_paths():
 def test_image_rejects_bad_input(capsys):
     repl = _repl()
     img = repl.settings.image
-    commands.handle(repl, "/image partials 9")
-    assert img.partial_images == 0
     commands.handle(repl, "/image size huge")
     assert img.size == "auto"
     commands.handle(repl, "/image sharpness max")
     commands.handle(repl, "/image justonearg")
-    assert capsys.readouterr().out.count("!") == 4
+    assert capsys.readouterr().out.count("!") == 3
 
 
 # -- mcp and files --------------------------------------------------------------

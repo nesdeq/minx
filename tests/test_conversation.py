@@ -37,23 +37,24 @@ class _Item:
 
 
 def _img(item_id, result):
-    return _Item({"type": "image_generation_call", "id": item_id,
-                  "result": result, "status": "completed"})
+    return _Item({"type": "image_generation_call", "id": item_id, "result": result,
+                  "status": "completed", "action": "generate", "size": "1024x1024"})
 
 
-def test_stateless_trims_older_image_on_resend_not_in_history():
+def test_stateless_drops_image_calls_from_history():
+    # An image_generation_call cannot round-trip under store=false: the server
+    # 404s it as a stale reference and 400s on its server-only action field. So
+    # it is never committed and never resent; the reply message carries context.
     state = StatelessState()
-    state.commit([{"role": "user", "content": "draw"}],
-                 SimpleNamespace(id="r1", output=[_img("ig1", "AAA")]))
-    state.commit([{"role": "user", "content": "again"}],
-                 SimpleNamespace(id="r2", output=[_img("ig2", "BBB")]))
-    sent = state.build_input([])
-    images = [i for i in sent if i.get("type") == "image_generation_call"]
-    assert "result" not in images[0]      # older image trimmed on the resend copy
-    assert images[1]["result"] == "BBB"   # newest keeps its payload
-    # Stored history is never mutated, so both payloads survive for later resends.
-    stored = [i for i in state.history if i.get("type") == "image_generation_call"]
-    assert stored[0]["result"] == "AAA" and stored[1]["result"] == "BBB"
+    state.commit(
+        [{"role": "user", "content": "draw"}],
+        SimpleNamespace(id="r1", output=[_Item({"type": "message", "id": "m1"}),
+                                         _img("ig1", "AAA")]),
+    )
+    assert not any(i.get("type") == "image_generation_call" for i in state.history)
+    assert any(i.get("type") == "message" for i in state.history)
+    assert not any(i.get("type") == "image_generation_call"
+                   for i in state.build_input([]))
 
 
 def test_usage_counts_round_trips_without_usage_blocks():

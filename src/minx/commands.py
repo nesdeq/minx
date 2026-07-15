@@ -63,7 +63,7 @@ HELP = """\
 /tool <name> [on|off]       toggle one tool group
 /tool rm <name>             delete a model-created user tool
 /image [key value]          image tool settings (model size quality format
-                            background fidelity partials)
+                            background fidelity)
 /mcp [add <label> <url> [auth <token>] [approve always|never] | rm <label>]
                             manage remote MCP servers; bare /mcp lists them
 /files [add <path> | store <id>]  vector stores for file_search; bare /files
@@ -221,8 +221,7 @@ def _image(repl, arg: str):
         ui.info(
             f"model={img.model or '(server default)'} size={img.size} "
             f"quality={img.quality} format={img.output_format} "
-            f"background={img.background} fidelity={img.input_fidelity or '(default)'} "
-            f"partials={img.partial_images}"
+            f"background={img.background} fidelity={img.input_fidelity or '(default)'}"
         )
         return
     words = arg.split()
@@ -239,12 +238,6 @@ def _image(repl, arg: str):
     }
     if key == "model":
         img.model = None if value in ("off", "default") else value
-    elif key == "partials":
-        if value.isdigit() and 0 <= int(value) <= 3:
-            img.partial_images = int(value)
-        else:
-            ui.warn("partials must be 0-3")
-            return
     elif key in valid:
         if value not in valid[key] and not (key == "fidelity" and value in ("off", "default")):
             ui.warn(f"expected one of {', '.join(valid[key])}")

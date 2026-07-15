@@ -62,17 +62,16 @@ def test_image_generation_full_option_set():
     s.image.output_format = "webp"
     s.image.background = "transparent"
     s.image.input_fidelity = "high"
-    s.image.partial_images = 2
     img = [t for t in toolkit.build_tools(s) if t["type"] == "image_generation"][0]
     assert img["model"] == "gpt-image-2" and img["size"] == "1024x1536"
     assert img["quality"] == "high" and img["output_format"] == "webp"
     assert img["background"] == "transparent"
-    assert img["input_fidelity"] == "high" and img["partial_images"] == 2
+    assert img["input_fidelity"] == "high"
 
 
 def test_image_generation_defaults_omit_optionals():
     img = [t for t in toolkit.build_tools(Settings()) if t["type"] == "image_generation"][0]
-    assert "model" not in img and "input_fidelity" not in img and "partial_images" not in img
+    assert "model" not in img and "input_fidelity" not in img
 
 
 def test_mcp_server_with_and_without_auth():

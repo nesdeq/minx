@@ -50,7 +50,7 @@ docs/         codebase guide, API reference, memory design
 
 | Feature | Default | Control |
 |---|---|---|
-| Streaming (text, reasoning, tool status, partial images) | on; reasoning summaries hidden | `--reasoning`, `/reasoning on` |
+| Streaming (text, reasoning, tool status) | on; reasoning summaries hidden | `--reasoning`, `/reasoning on` |
 | Prompt caching (`prompt_cache_key`, `24h` retention, stats) | on | `/set cache_retention` |
 | Stateless threading (`store=false`, encrypted reasoning passback) | always | (no switch) |
 | Auto-compact: history compacts at 80% of the context window + overflow recovery | on | `--auto-compact`, `/set auto_compact` |
@@ -59,7 +59,7 @@ docs/         codebase guide, API reference, memory design
 | Custom tool: `run_python` (approval-gated) | on | `/tool python` |
 | Web search + citations + sources | on | `--search-context`, `--allow-domain`, `--block-domain` |
 | RSS news bangs: `!news` `!games` `!finance` -> `fetch_news` (curated feeds) | on | `/tool news` |
-| Image gen (partials, edits, input images) -> `minx-out/` | on | `--image-*`, `/image`, `/attach` |
+| Image gen (edits, input images) -> `minx-out/` | on | `--image-*`, `/image`, `/attach` |
 | Local shell (approval-gated, live output, `b` backgrounds the call, timeout_ms, max_output_length) | on | `/tool shell`, `/jobs`, `check_job` |
 | apply_patch (V4A engine, approval-gated) | on | `/tool apply_patch` |
 | Code interpreter (auto container, artifact download) | off | `--tool code_interpreter`, `--ci-memory` |

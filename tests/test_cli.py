@@ -91,13 +91,11 @@ def test_image_flags_map():
         "--image-model", "gpt-image-2", "--image-size", "1024x1024",
         "--image-quality", "high", "--image-format", "webp",
         "--image-background", "opaque", "--image-fidelity", "high",
-        "--image-partials", "3",
     ])
     img = s.image
     assert img.model == "gpt-image-2" and img.size == "1024x1024"
     assert img.quality == "high" and img.output_format == "webp"
     assert img.background == "opaque" and img.input_fidelity == "high"
-    assert img.partial_images == 3
 
 
 def test_domain_lists_and_search_context():
