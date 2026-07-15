@@ -28,6 +28,13 @@ def test_create_rejects_unprefixed_lines():
         apply_patch.apply_create("no prefix")
 
 
+def test_create_rejects_a_blank_body_line_not_just_the_terminator():
+    # Only the trailing split("\n") sentinel is a terminator; a blank line in
+    # the body is not +-prefixed and must raise, never be silently dropped.
+    with pytest.raises(apply_patch.PatchError):
+        apply_patch.apply_create("+a\n\n+b\n")
+
+
 def test_update_with_anchors():
     diff = """@@ def greet(name):
 -    msg = "hello"
@@ -119,6 +126,18 @@ def test_absent_anchor_still_raises():
     # An anchor that appears nowhere is an error, never a silent misplacement.
     with pytest.raises(apply_patch.PatchError):
         apply_patch.apply_update("t\nx\nt\n", "@@ ZZZ\n-x\n+Y\n")
+
+
+def test_recurring_anchor_is_not_greedily_reconsumed():
+    # An anchor whose text also recurs AFTER the cursor must not be grabbed as a
+    # fresh scope: the second hunk is located by context from where the first
+    # left the cursor, so a valid patch applies instead of being misplaced or
+    # spuriously rejected.
+    src = "one\none\nthree\ntwo\ntwo\none\nzero\nthree\nfour\nfour\nthree\nzero\ntwo\nzero\n"
+    diff = "@@ two\n two\n one\n-zero\n three\n four\n@@ three\n three\n zero\n-two\n-zero\n"
+    patched = apply_patch.apply_update(src, diff)
+    assert patched == "one\none\nthree\ntwo\ntwo\none\nthree\nfour\nfour\nthree\nzero\n"
+    assert patched.count("zero") == 1  # exactly the two deletions happened
 
 
 def test_newlineless_original_adopts_diff_crlf():

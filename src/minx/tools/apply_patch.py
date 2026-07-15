@@ -83,26 +83,31 @@ def _find_anchor(lines: list[str], anchor: str, start: int) -> int | None:
     """Index of the anchor at or after start; None when the anchor lies behind
     the cursor because an earlier hunk already consumed it (two hunks reusing
     one anchor, e.g. '@@ class Foo:' for two edits in the same class). A truly
-    absent anchor is an error."""
-    for mode in (0, 1, 2):
-        want = _canon(anchor, mode)
-        for i in range(start, len(lines)):
-            if _canon(lines[i], mode) == want:
-                return i
+    absent anchor is an error.
+
+    Per fuzz level, a match behind the cursor means the anchor was consumed and
+    the hunk is located by its context alone; only when no behind-match exists
+    at that level is a forward occurrence a fresh anchor. Checking behind before
+    scanning forward stops a later recurrence of the same anchor text from being
+    greedily re-consumed past the point an earlier hunk left the cursor."""
     for mode in (0, 1, 2):
         want = _canon(anchor, mode)
         if any(_canon(line, mode) == want for line in lines[:start]):
             return None
+        for i in range(start, len(lines)):
+            if _canon(lines[i], mode) == want:
+                return i
     raise PatchError(f"@@ anchor not found in file: {anchor!r}")
 
 
 def apply_create(diff: str) -> str:
     """File contents from a create_file diff, where every line is +-prefixed."""
     newline = "\r\n" if "\r\n" in diff else "\n"
+    lines = diff.replace("\r\n", "\n").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()  # the final newline is a terminator, not a content line
     out: list[str] = []
-    for raw in diff.replace("\r\n", "\n").split("\n"):
-        if raw == "":
-            continue
+    for raw in lines:
         if not raw.startswith("+"):
             raise PatchError(f"create_file diff line without + prefix: {raw!r}")
         out.append(raw[1:])

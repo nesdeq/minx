@@ -134,6 +134,19 @@ def test_interrupted_outputs_answer_every_dangling_call_type():
     assert by["m1"]["approve"] is False and "interrupted" in by["m1"]["reason"]
 
 
+def test_interrupted_outputs_pairs_by_type_not_bare_call_id():
+    # An output answers only a call of its own type; a shared call_id across two
+    # call kinds must not let one output silently answer the other.
+    items = [
+        {"type": "function_call", "call_id": "X", "name": "f", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "X", "output": "done"},
+        {"type": "shell_call", "call_id": "X", "action": {"commands": ["ls"]}},
+    ]
+    stubs = executors.interrupted_outputs(items)
+    assert [s["type"] for s in stubs] == ["shell_call_output"]
+    assert stubs[0]["call_id"] == "X"
+
+
 def test_interrupted_outputs_empty_when_nothing_dangles():
     items = [
         {"type": "function_call", "call_id": "f1", "name": "x", "arguments": "{}"},

@@ -45,8 +45,10 @@ def interrupted_outputs(items: list[dict]) -> list[dict]:
     """Synthesized outputs answering every tool call left dangling by an
     aborted turn; a thread carrying an unanswered call is rejected by the
     API on the next request."""
+    # pair each output to a call of the matching type, so a shared call_id across
+    # two call kinds cannot let one output silently answer the other
     answered = {
-        i.get("call_id")
+        (str(i["type"])[: -len("_output")], i.get("call_id"))
         for i in items
         if isinstance(i, dict) and str(i.get("type") or "").endswith("_output")
     }
@@ -60,11 +62,11 @@ def interrupted_outputs(items: list[dict]) -> list[dict]:
         if not isinstance(item, dict):
             continue
         itype = item.get("type")
-        if itype in ("function_call", "custom_tool_call") and item.get("call_id") not in answered:
+        if itype in ("function_call", "custom_tool_call") and (itype, item.get("call_id")) not in answered:
             stubs.append(
                 {"type": f"{itype}_output", "call_id": item["call_id"], "output": _INTERRUPT_NOTE}
             )
-        elif itype == "shell_call" and item.get("call_id") not in answered:
+        elif itype == "shell_call" and (itype, item.get("call_id")) not in answered:
             stubs.append(
                 {
                     "type": "shell_call_output",
@@ -78,7 +80,7 @@ def interrupted_outputs(items: list[dict]) -> list[dict]:
                     ],
                 }
             )
-        elif itype == "apply_patch_call" and item.get("call_id") not in answered:
+        elif itype == "apply_patch_call" and (itype, item.get("call_id")) not in answered:
             stubs.append(_patch_output(item["call_id"], "failed", _INTERRUPT_NOTE))
         elif itype == "mcp_approval_request" and item.get("id") not in approved:
             stubs.append(
