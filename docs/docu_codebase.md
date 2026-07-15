@@ -282,11 +282,14 @@ explicitly. `get_all` paging is bounded at `GET_ALL_TOP_K` (1,000);
 overruns are disclosed in the output.
 
 **Steering.** The instruction block in `engine.build_request` directs the
-model: search before asking for any personal fact, save durable facts the
-same turn, the core criterion (name, age, pronouns, home location and
-timezone, languages, profession, hard constraints, standing preferences),
-replaces-on-change, distrust of `auto`. The save_memory tool description
-repeats the criterion so it survives instruction overrides via `--system`.
+model: search before asking for a personal fact AND whenever a message
+references a person, title, work, topic, or preference it might have
+context on; save durable facts the same turn; the core criterion (name,
+age, pronouns, home location and timezone, languages, profession, hard
+constraints, and standing tastes the user states about themselves, so a
+plain "I love X" lands core, not `auto`); replaces-on-change; distrust of
+`auto`. The save_memory tool description repeats the criterion so it
+survives instruction overrides via `--system`.
 
 **Why this shape.**
 

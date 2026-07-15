@@ -274,8 +274,11 @@ TOOL_DEFINITIONS: list[dict] = [
             "whatever machine or context they run you from: name, age, "
             "pronouns, home location and timezone, languages they speak, "
             "profession, hard constraints (allergies, accessibility needs), "
-            "and standing preferences (units, tone, format). Keep core=false "
-            "for volatile, one-off, or host-specific facts. When a fact "
+            "and standing tastes they state about themselves (genres, "
+            "subjects, people, tools, styles they love or hate). A plainly "
+            "stated 'I love X' or 'I can't stand Y' is core, not chatter. "
+            "Keep core=false for volatile, one-off, or host-specific facts. "
+            "When a fact "
             "changes or corrects an earlier one, set replaces so the outdated "
             "entries are deleted instead of left to contradict the new fact."
         ),
