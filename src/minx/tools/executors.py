@@ -34,9 +34,62 @@ LOCAL_TYPES = (
 # per-stream capture bound so a runaway command cannot exhaust memory; the live tee is uncapped
 SHELL_CAPTURE_LIMIT = 2_000_000
 
+_INTERRUPT_NOTE = "interrupted by the user before this call could run"
+
 
 def collect_work(response) -> list:
     return [item for item in response.output if item.type in LOCAL_TYPES]
+
+
+def interrupted_outputs(items: list[dict]) -> list[dict]:
+    """Synthesized outputs answering every tool call left dangling by an
+    aborted turn; a thread carrying an unanswered call is rejected by the
+    API on the next request."""
+    answered = {
+        i.get("call_id")
+        for i in items
+        if isinstance(i, dict) and str(i.get("type") or "").endswith("_output")
+    }
+    approved = {
+        i.get("approval_request_id")
+        for i in items
+        if isinstance(i, dict) and i.get("type") == "mcp_approval_response"
+    }
+    stubs: list[dict] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        itype = item.get("type")
+        if itype in ("function_call", "custom_tool_call") and item.get("call_id") not in answered:
+            stubs.append(
+                {"type": f"{itype}_output", "call_id": item["call_id"], "output": _INTERRUPT_NOTE}
+            )
+        elif itype == "shell_call" and item.get("call_id") not in answered:
+            stubs.append(
+                {
+                    "type": "shell_call_output",
+                    "call_id": item["call_id"],
+                    "output": [
+                        {
+                            "stdout": "",
+                            "stderr": _INTERRUPT_NOTE,
+                            "outcome": {"type": "exit", "exit_code": 130},
+                        }
+                    ],
+                }
+            )
+        elif itype == "apply_patch_call" and item.get("call_id") not in answered:
+            stubs.append(_patch_output(item["call_id"], "failed", _INTERRUPT_NOTE))
+        elif itype == "mcp_approval_request" and item.get("id") not in approved:
+            stubs.append(
+                {
+                    "type": "mcp_approval_response",
+                    "approval_request_id": item["id"],
+                    "approve": False,
+                    "reason": _INTERRUPT_NOTE,
+                }
+            )
+    return stubs
 
 
 def ephemeral_call_ids(work: list) -> set[str]:

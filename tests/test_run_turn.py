@@ -86,70 +86,89 @@ ORIGINAL = [{"role": "user", "content": "old"}]
 PENDING = [{"role": "user", "content": "hi"}]
 
 
-def test_interrupt_mid_stream_abandons_before_commit(capsys):
+def test_interrupt_mid_stream_keeps_the_message(capsys):
     stream = _Stream(raises=KeyboardInterrupt())
     repl = _repl(script=[stream])
     engine.run_turn(repl, list(PENDING))
-    assert repl.state.history == ORIGINAL  # nothing committed, nothing to undo
+    assert repl.state.history == ORIGINAL + PENDING  # the typed message survives
     assert stream.closed  # the SSE connection is not left dangling
     out = capsys.readouterr().out
-    assert "interrupted; turn abandoned" in out
-    assert "rolled back" not in out
+    assert "interrupted" in out
+    assert "kept in context" in out
 
 
-def test_interrupt_mid_tool_loop_rolls_back(capsys):
+def test_interrupt_mid_tool_loop_keeps_executed_outputs(capsys):
     repl = _repl(script=[_Stream(_completed_events(output=[_fc_item()])),
                          KeyboardInterrupt()])
     engine.run_turn(repl, list(PENDING))
-    assert repl.state.history == ORIGINAL  # commit of round 1 undone
-    assert "turn rolled back" in capsys.readouterr().out
+    kinds = [item.get("type") or item.get("role") for item in repl.state.history]
+    assert kinds == ["user", "user", "function_call", "function_call_output"]
+    output = repl.state.history[-1]
+    assert output["call_id"] == "c1"
+    assert "interrupted" not in output["output"]  # the real result, not a stub
+    assert "kept in context" in capsys.readouterr().out
 
 
-def test_stream_error_event_leaves_state_untouched(capsys):
+def test_interrupt_during_execution_stubs_the_dangling_call(monkeypatch, capsys):
+    from minx.tools import executors
+
+    def boom(work, settings):
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(executors, "execute_all", boom)
+    repl = _repl(script=[_Stream(_completed_events(output=[_fc_item("c7")]))])
+    engine.run_turn(repl, list(PENDING))
+    output = repl.state.history[-1]
+    assert output["type"] == "function_call_output" and output["call_id"] == "c7"
+    assert "interrupted by the user" in output["output"]
+    assert "kept in context" in capsys.readouterr().out
+
+
+def test_stream_error_event_keeps_the_message(capsys):
     events = [SimpleNamespace(type="error", code="x", message="boom")]
     repl = _repl(script=[_Stream(events)])
     engine.run_turn(repl, list(PENDING))
-    assert repl.state.history == ORIGINAL
-    out = capsys.readouterr().out
-    assert "stream error" in out
-    assert "rolled back" not in out  # committed never became True
+    assert repl.state.history == ORIGINAL + PENDING
+    assert "stream error" in capsys.readouterr().out
 
 
-def test_failed_response_never_commits(capsys):
+def test_failed_response_never_commits_but_keeps_the_message(capsys):
     events = [SimpleNamespace(type="response.failed",
                               response=_final(status="failed", error=None))]
     repl = _repl(script=[_Stream(events)])
     engine.run_turn(repl, list(PENDING))
-    assert repl.state.history == ORIGINAL
+    assert repl.state.history == ORIGINAL + PENDING
     assert "response failed" in capsys.readouterr().out
 
 
-def test_incomplete_response_never_commits(capsys):
+def test_incomplete_response_never_commits_but_keeps_the_message(capsys):
     events = [SimpleNamespace(type="response.incomplete",
                               response=_final(status="incomplete"))]
     repl = _repl(script=[_Stream(events)])
     engine.run_turn(repl, list(PENDING))
-    assert repl.state.history == ORIGINAL
+    assert repl.state.history == ORIGINAL + PENDING
     assert "response incomplete: unknown reason" in capsys.readouterr().out
 
 
-def test_midloop_stream_error_rolls_back(capsys):
+def test_midloop_stream_error_keeps_executed_outputs(capsys):
     error_events = [SimpleNamespace(type="error", code="x", message="late boom")]
     repl = _repl(script=[_Stream(_completed_events(output=[_fc_item()])),
                          _Stream(error_events)])
     engine.run_turn(repl, list(PENDING))
-    assert repl.state.history == ORIGINAL
-    assert "turn rolled back" in capsys.readouterr().out
+    kinds = [item.get("type") or item.get("role") for item in repl.state.history]
+    assert kinds == ["user", "user", "function_call", "function_call_output"]
+    assert "stream error" in capsys.readouterr().out
 
 
-def test_midloop_transport_error_rolls_back(capsys):
+def test_midloop_transport_error_keeps_executed_outputs(capsys):
     repl = _repl(script=[_Stream(_completed_events(output=[_fc_item()])),
                          _Stream(raises=httpx.ReadError("net down"))])
     engine.run_turn(repl, list(PENDING))
-    assert repl.state.history == ORIGINAL
+    kinds = [item.get("type") or item.get("role") for item in repl.state.history]
+    assert kinds == ["user", "user", "function_call", "function_call_output"]
     out = capsys.readouterr().out
     assert "stream failed" in out
-    assert "turn rolled back" in out
+    assert "kept in context" in out
 
 
 def test_clean_tool_loop_commits_in_order():
@@ -197,6 +216,14 @@ def test_news_guidance_rides_the_tool_not_the_prompt():
     tool = next(t for t in req["tools"] if t.get("name") == "fetch_news")
     assert "call fetch_news immediately" in tool["description"]
     assert "grouped by theme" in tool["description"]
+
+
+def test_default_instructions_carry_all_39_reasoning_modules():
+    text = engine.build_request(Settings(), StatelessState(), [])["instructions"]
+    assert "1. How could I devise an experiment to help solve that problem?" in text
+    assert ("39. Let's make a step by step plan and implement it with good "
+            "notion and explanation.") in text
+    assert "SELF-DISCOVER" in text
 
 
 def test_no_exit_path_sets_compact_pending():

@@ -9,16 +9,14 @@ def _response(response_id: str):
     return SimpleNamespace(id=response_id, output=[])
 
 
-def test_stateless_commit_and_rollback():
+def test_stateless_commit_appends_sent_then_output():
     state = StatelessState()
     user = {"role": "user", "content": "hi"}
     state.commit([user], _response("resp_1"))
-    snap = state.snapshot()
+    assert state.history == [user]
     state.commit([{"type": "function_call_output", "call_id": "c1", "output": "x"}],
                  _response("resp_2"))
     assert len(state.history) == 2
-    state.restore(snap)
-    assert state.history == [user]
 
 
 def test_stateless_input_is_history_plus_pending():
@@ -53,7 +51,7 @@ def test_stateless_trims_older_image_on_resend_not_in_history():
     images = [i for i in sent if i.get("type") == "image_generation_call"]
     assert "result" not in images[0]      # older image trimmed on the resend copy
     assert images[1]["result"] == "BBB"   # newest keeps its payload
-    # Stored history is never mutated, so both payloads survive for rollback.
+    # Stored history is never mutated, so both payloads survive for later resends.
     stored = [i for i in state.history if i.get("type") == "image_generation_call"]
     assert stored[0]["result"] == "AAA" and stored[1]["result"] == "BBB"
 
@@ -66,27 +64,6 @@ def test_usage_counts_round_trips_without_usage_blocks():
     assert tally.calls == 1  # the round trip happened and is counted
     assert tally.web_calls == 1 and tally.images == 2
     assert tally.cost_complete is False  # its tokens are unknown: estimate partial
-
-
-def test_stateless_rollback_preserves_older_image_payload():
-    # Regression: a mid-turn abort after a round that emits a new image plus a
-    # local tool call must not lose a previously retained image's base64.
-    state = StatelessState()
-    state.commit([{"role": "user", "content": "draw A"}],
-                 SimpleNamespace(id="r1", output=[_img("igA", "BASE64_A")]))
-    snap = state.snapshot()
-    state.commit(
-        [{"role": "user", "content": "draw B and call a tool"}],
-        SimpleNamespace(id="r2", output=[
-            _img("igB", "BASE64_B"),
-            _Item({"type": "function_call", "id": "fc", "call_id": "c1",
-                   "name": "x", "arguments": "{}"}),
-        ]),
-    )
-    state.restore(snap)  # round 2's create raised; engine rolls back
-    igA = next(i for i in state.history if i.get("id") == "igA")
-    assert igA["result"] == "BASE64_A"           # payload intact after rollback
-    assert igA["result"] == state.build_input([])[-1]["result"]  # resent, not absent
 
 
 def test_stateless_evicts_ephemeral_output():

@@ -20,6 +20,16 @@ GET_ALL_TOP_K = 1000
 # empty-query listing cap when the model passes no max_results; mirrors mem0's search top_k default
 RECENT_DEFAULT = 20
 
+# steers mem0's extraction LLM; unsteered, it records assistant chatter and invents
+_EXTRACTION_RULES = (
+    "Extract only durable facts the user stated about themselves or their "
+    "world: preferences, possessions, plans, people, constraints, decisions. "
+    "Ignore everything the assistant said, meta-conversation about the "
+    "assistant or this exchange, transient task chatter, and anything merely "
+    "implied; never infer moods, locations, or events that were not stated "
+    "outright. When nothing qualifies, extract nothing."
+)
+
 
 class MemoryBackendError(Exception):
     """Raised when the memory backend cannot be constructed or used."""
@@ -175,8 +185,8 @@ class Mem0Memory:
         return f"deleted {len(victims)} memor{'y' if len(victims) == 1 else 'ies'}{scope}"
 
     def auto_add(self, user_text: str, assistant_text: str) -> None:
-        # infer=True: mem0's extraction pipeline decides what is worth keeping;
-        # the auto tier brands every extracted fact as unverified.
+        # infer=True: mem0's extraction pipeline decides what is worth keeping,
+        # bounded by _EXTRACTION_RULES; the auto tier brands the result unverified.
         self.mem.add(
             [
                 {"role": "user", "content": user_text},
@@ -185,6 +195,7 @@ class Mem0Memory:
             user_id=self.user_id,
             infer=True,
             metadata={"tier": "auto"},
+            prompt=_EXTRACTION_RULES,
         )
 
     def close(self) -> None:

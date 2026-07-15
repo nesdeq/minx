@@ -110,6 +110,39 @@ def test_save_memory_reports_result_and_failures(monkeypatch, capsys):
     assert "(replaces: old)" in out  # the status label shows the supersession
 
 
+def test_interrupted_outputs_answer_every_dangling_call_type():
+    items = [
+        {"role": "user", "content": "hi"},
+        {"type": "function_call", "call_id": "f1", "name": "x", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "f1", "output": "done"},
+        {"type": "function_call", "call_id": "f2", "name": "y", "arguments": "{}"},
+        {"type": "custom_tool_call", "call_id": "p1", "name": "run_python", "input": ""},
+        {"type": "shell_call", "call_id": "s1", "action": {"commands": ["ls"]}},
+        {"type": "apply_patch_call", "call_id": "a1", "operation": {}},
+        {"type": "mcp_approval_request", "id": "m1", "server_label": "lab",
+         "name": "t", "arguments": "{}"},
+        {"type": "mcp_approval_response", "approval_request_id": "m0", "approve": True},
+    ]
+    stubs = executors.interrupted_outputs(items)
+    by = {(s.get("call_id") or s.get("approval_request_id")): s for s in stubs}
+    assert set(by) == {"f2", "p1", "s1", "a1", "m1"}  # f1 answered, m0 approved
+    assert by["f2"]["type"] == "function_call_output"
+    assert "interrupted" in by["f2"]["output"]
+    assert by["p1"]["type"] == "custom_tool_call_output"
+    assert by["s1"]["output"][0]["outcome"] == {"type": "exit", "exit_code": 130}
+    assert by["a1"]["type"] == "apply_patch_call_output" and by["a1"]["status"] == "failed"
+    assert by["m1"]["approve"] is False and "interrupted" in by["m1"]["reason"]
+
+
+def test_interrupted_outputs_empty_when_nothing_dangles():
+    items = [
+        {"type": "function_call", "call_id": "f1", "name": "x", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "f1", "output": "x"},
+        {"role": "assistant", "content": "text"},
+    ]
+    assert executors.interrupted_outputs(items) == []
+
+
 # -- truncation budget ------------------------------------------------------
 
 

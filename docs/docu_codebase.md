@@ -36,10 +36,11 @@ Five decisions define the architecture; every module serves at least one:
    gate in executors. Tool handlers never raise at the model; they return
    `"error: ..."` strings the model can react to. Failures are shown to the
    user as failures, never disguised as empty results.
-5. **State advances only on completed responses.** A turn that dies mid-way
-   (interrupt, stream error, overflow) rolls history back to the turn
-   start, because a thread carrying tool calls without outputs is rejected
-   by the API on the next request.
+5. **State advances only on completed responses; aborted turns are
+   preserved, not erased.** A turn that dies mid-way (interrupt, stream
+   error, overflow) keeps its context: pending items join history and every
+   dangling tool call is answered with an interrupt stub, because a thread
+   carrying an unanswered call is rejected by the API on the next request.
 
 ## 2. Module map
 
@@ -100,12 +101,13 @@ everything else becomes a user message item and enters
 5. **Settle.** On the clean exit: post-turn memory extraction fires in the
    background (`memory.auto_add`), ephemeral tool outputs (fetch_news) are
    stubbed out of history, the transcript records the reply.
-6. **Recover.** `finally`: if something committed but the turn did not
-   finish cleanly, restore the snapshot ("turn rolled back"). A context
-   overflow before anything committed compacts (`responses.compact`) and
-   retries once; mid-turn overflow rolls back and arms a forced compaction
-   between turns (`maybe_auto_compact`, also triggered at 80% of the
-   window).
+6. **Recover.** `finally`: an aborted turn is preserved: uncommitted
+   pending items (the user message or executed tool outputs) join history
+   and `executors.interrupted_outputs` answers any dangling calls, so the
+   model keeps the context next turn. A context overflow before anything
+   committed compacts (`responses.compact`) and retries once; mid-turn
+   overflow preserves the turn and arms a forced compaction between turns
+   (`maybe_auto_compact`, also triggered at 80% of the window).
 
 Ctrl+C mid-stream closes the SSE connection and abandons the turn; Ctrl+C
 mid-shell kills only that command and reports the interrupt to the model.
@@ -265,9 +267,11 @@ newest first: enumeration the model otherwise has no way to get.
 
 **Retention, two speeds.** Explicit saves store verbatim (`infer=False`);
 after each completed turn with user text and a reply, a fire-and-forget
-daemon thread hands the turn to `add(infer=True)` tagged `auto`. Extraction
-sees existing memories and hash-dedups, so known facts are not
-re-extracted. It never blocks the REPL and never touches the request path.
+daemon thread hands the turn to `add(infer=True)` tagged `auto`, bounded by
+`_EXTRACTION_RULES` (user-stated durable facts only; assistant statements,
+meta-chatter, and inference excluded). Extraction sees existing memories
+and hash-dedups, so known facts are not re-extracted. It never blocks the
+REPL and never touches the request path.
 
 **Locking and lifecycle.** A module lock serializes all backend access
 (embedded Qdrant is not thread-safe against the retention thread);
@@ -347,8 +351,9 @@ any change must keep:
 - **Cache stability** (`test_cache_stability.py`): request prefix bytes
   identical across turns, tools in TOOL_KEYS order, rivals never coexist.
 - **Exit paths** (`test_run_turn.py`, `test_autocompact.py`): every way a
-  turn dies leaves history free of unanswered tool calls; overflow
-  recovery compacts-and-retries pre-commit, rolls-back-and-arms mid-turn.
+  turn dies leaves history free of unanswered tool calls (interrupt stubs
+  answer them) while keeping the turn's context; overflow recovery
+  compacts-and-retries pre-commit, preserves-and-arms mid-turn.
 - **Security boundaries** (`test_executors.py`, `test_content.py`,
   `test_stores.py`, `test_ui.py`): decline paths, hostile
   filenames/stems never escape their directories, control bytes never

@@ -219,14 +219,15 @@ def maybe_auto_compact(repl: Repl) -> None:
 
 
 def run_turn(repl: Repl, pending: list[dict]) -> None:
-    """Runs one turn; any exit before the tool loop resolves rolls the state
-    back to the turn start, so the thread never carries tool calls that will
-    never receive outputs (the API rejects such threads on the next turn)."""
+    """Runs one turn. A turn that ends early (interrupt, stream failure,
+    overflow) is preserved, not erased: its pending items join history and
+    every dangling tool call is answered with an interrupt stub, so the
+    thread stays valid and the model keeps the context next turn."""
     client, settings, state = repl.client, repl.settings, repl.state
     turn_user_text = _user_text(pending)
-    turn_snapshot = state.snapshot()
     committed = False
     clean = False
+    pending_committed = False
     stream = None
     overflow_retried = False
     ephemeral_ids: set[str] = set()
@@ -241,9 +242,9 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
                 reactive = overflow and settings.auto_compact_threshold > 0
                 # Before anything committed, the turn is salvageable: compact
                 # and resend the same pending items. Mid-turn it is not: the
-                # pending tool outputs reference call ids that compaction
-                # would erase, so the rollback below must run first and the
-                # compaction happens between turns instead.
+                # held outputs pair with committed call ids that compaction
+                # would erase, so the turn is preserved as-is and the forced
+                # compaction runs between turns instead.
                 if reactive and not committed and not overflow_retried and state.history:
                     overflow_retried = True
                     ui.warn("context window exceeded; compacting history and retrying...")
@@ -256,7 +257,7 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
                     continue
                 ui.error(f"API {exc.status_code}: {exc} (request id {exc.request_id})")
                 if reactive and committed:
-                    repl.compact_pending = True  # the finally rolls back first
+                    repl.compact_pending = True  # the finally preserves the turn first
                 elif overflow and overflow_retried:
                     ui.warn("still over the context window after compaction; the message itself may be too large")
                 elif overflow:
@@ -282,6 +283,7 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
             if final.status == "completed":
                 state.commit(pending, final)
                 committed = True
+                pending_committed = True
 
             ui.print_citations(ctx.citations)
             if ctx.container_files:
@@ -310,6 +312,7 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
                 return
             ephemeral_ids |= executors.ephemeral_call_ids(work)
             pending = executors.execute_all(work, settings)
+            pending_committed = False
     except KeyboardInterrupt:
         if stream is not None:
             try:
@@ -317,9 +320,21 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
             except Exception:
                 pass
         ui.ensure_line_start()
-        ui.warn("interrupted; turn abandoned")
+        ui.warn("interrupted")
         return
     finally:
-        if committed and not clean:
-            state.restore(turn_snapshot)
-            ui.warn("turn rolled back (unanswered tool calls would wedge the thread)")
+        if not clean:
+            _preserve_aborted_turn(state, pending, pending_committed)
+
+
+def _preserve_aborted_turn(state, pending: list[dict], pending_committed: bool) -> None:
+    """Keeps an aborted turn in history: uncommitted pending items (the user
+    message or executed tool outputs) are appended, and every tool call still
+    unanswered gets an interrupt stub, because a thread carrying an
+    unanswered call is rejected by the API on the next request."""
+    if not pending_committed and pending:
+        state.history.extend(pending)
+    stubs = executors.interrupted_outputs(state.history)
+    if stubs:
+        state.history.extend(stubs)
+    ui.status("aborted turn kept in context")

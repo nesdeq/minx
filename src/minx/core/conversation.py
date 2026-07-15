@@ -44,11 +44,10 @@ class StatelessState:
         except the newest.
 
         store=false resends the whole history every call; without trimming,
-        each generated image would be re-uploaded on every later turn. Trimming
-        produces a copy at send time and never mutates stored history, so a
-        mid-turn rollback (which truncates history by length) can never lose an
-        older image's payload. The newest image keeps its result so
-        edit-the-last-image flows keep working.
+        each generated image would be re-uploaded on every later turn.
+        Trimming produces a copy at send time and never mutates stored
+        history, so every payload stays available to later turns. The newest
+        image keeps its result so edit-the-last-image flows keep working.
         """
         newest_image = None
         for i, item in enumerate(self.history):
@@ -64,12 +63,6 @@ class StatelessState:
                 item = {k: v for k, v in item.items() if k != "result"}
             trimmed.append(item)
         return trimmed
-
-    def snapshot(self):
-        return len(self.history)
-
-    def restore(self, snap) -> None:
-        del self.history[snap:]
 
     def reset(self) -> None:
         self.history.clear()

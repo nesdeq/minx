@@ -202,10 +202,14 @@ def test_run_turn_overflow_without_autocompact_only_hints(capsys):
     fake = repl.client.responses
     assert fake.compact_calls == []
     assert "/compact or /new" in capsys.readouterr().out
-    assert repl.state.history == [{"role": "user", "content": "old"}]
+    # the failed turn's message is preserved, not erased
+    assert repl.state.history == [
+        {"role": "user", "content": "old"},
+        {"role": "user", "content": "hi"},
+    ]
 
 
-def test_run_turn_midturn_overflow_rolls_back_and_flags():
+def test_run_turn_midturn_overflow_preserves_turn_and_flags():
     call = _Item({
         "type": "function_call", "id": "fc1", "call_id": "c1",
         "name": "get_local_time", "arguments": '{"timezone": null}',
@@ -214,10 +218,11 @@ def test_run_turn_midturn_overflow_rolls_back_and_flags():
     repl.state.history = [{"role": "user", "content": "old"}]
     engine.run_turn(repl, [{"role": "user", "content": "hi"}])
     fake = repl.client.responses
-    # no inline compact mid-turn: pairing with pending tool outputs would break
+    # no inline compact mid-turn: pairing with the held tool outputs would break
     assert fake.compact_calls == []
     assert repl.compact_pending is True
-    assert repl.state.history == [{"role": "user", "content": "old"}]  # rolled back
+    kinds = [i.get("type") or i.get("role") for i in repl.state.history]
+    assert kinds == ["user", "user", "function_call", "function_call_output"]  # preserved
     # the between-turns hook then performs the forced compaction
     engine.maybe_auto_compact(repl)
     assert len(fake.compact_calls) == 1

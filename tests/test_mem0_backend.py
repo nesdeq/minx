@@ -177,7 +177,7 @@ def test_recent_sorts_newest_first_and_caps():
     assert len(backend.recent(0)) == RECENT_DEFAULT  # nonpositive: default cap
 
 
-def test_auto_add_tags_the_auto_tier():
+def test_auto_add_tags_the_auto_tier_and_steers_extraction():
     backend = _backend()
     backend.auto_add("hello", "hi there")
     payload, kwargs = backend.mem.added[0]
@@ -187,3 +187,4 @@ def test_auto_add_tags_the_auto_tier():
     ]
     assert kwargs["infer"] is True
     assert kwargs["metadata"] == {"tier": "auto"}
+    assert "Ignore everything the assistant said" in kwargs["prompt"]

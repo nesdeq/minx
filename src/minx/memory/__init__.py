@@ -300,7 +300,8 @@ TOOL_DEFINITIONS: list[dict] = [
                     "description": (
                         "Distinctive text from the outdated memory this fact "
                         "supersedes; every entry containing it is deleted "
-                        "first. Null when nothing is being corrected."
+                        "first, so choose text unique to the outdated fact. "
+                        "Null when nothing is being corrected."
                     ),
                 },
             },
