@@ -55,10 +55,17 @@ def build_request(settings: Settings, state, input_items: list[dict]) -> dict:
     instructions = settings.instructions
     if settings.memory != "off":
         instructions += (
-            " You have persistent memory across sessions: call save_memory the "
-            "moment the user shares durable facts or preferences (core=true for "
-            "identity-level facts like name, age, style) and search_memory when "
-            "earlier context could help."
+            " You have persistent memory across sessions. The turn the user "
+            "shares a durable fact or preference, call save_memory that same "
+            "turn, before you finish replying, even while you handle another "
+            "request; never defer it to a later turn. Set core=true for facts "
+            "about the user that stay true across sessions and hold whatever "
+            "machine or context they run you from: name, age, pronouns, home "
+            "location and timezone, languages they speak, profession, hard "
+            "constraints (allergies, accessibility needs), and standing "
+            "preferences (units, tone, format). Leave core=false for volatile, "
+            "one-off, or host-specific facts. Call search_memory when earlier "
+            "context could help."
         )
     if settings.usertools:
         instructions += (

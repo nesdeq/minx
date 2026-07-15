@@ -200,10 +200,15 @@ TOOL_DEFINITIONS: list[dict] = [
         "type": "function",
         "name": "save_memory",
         "description": (
-            "Persist a fact about the user to long-term memory. Use when the user "
-            "shares durable information or asks you to remember something. Set "
-            "core=true only for identity-level facts that belong in every future "
-            "session (name, role, standing preferences)."
+            "Persist a fact about the user to long-term memory. Call it the same "
+            "turn the user shares durable information or asks you to remember "
+            "something; do not wait for a later turn. Set core=true for facts "
+            "about the user that stay true across sessions and hold whatever "
+            "machine or context they run you from: name, age, pronouns, home "
+            "location and timezone, languages they speak, profession, hard "
+            "constraints (allergies, accessibility needs), and standing "
+            "preferences (units, tone, format). Keep core=false for volatile, "
+            "one-off, or host-specific facts."
         ),
         "strict": True,
         "parameters": {
@@ -215,7 +220,11 @@ TOOL_DEFINITIONS: list[dict] = [
                 },
                 "core": {
                     "type": "boolean",
-                    "description": "Promote into the always-loaded digest.",
+                    "description": (
+                        "True promotes the fact into the always-loaded digest; "
+                        "reserve it for durable personal facts that stay true "
+                        "across sessions and change your defaults."
+                    ),
                 },
             },
             "required": ["content", "core"],
