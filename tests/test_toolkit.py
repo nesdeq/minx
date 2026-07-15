@@ -23,11 +23,9 @@ def test_default_settings_tool_set():
     assert len(create) == 1             # usertools default on
 
 
-def test_memory_off_drops_memory_tools():
-    s = Settings()
-    s.memory = "off"
-    names = [t.get("name") for t in toolkit.build_tools(s)]
-    assert "search_memory" not in names and "save_memory" not in names
+def test_memory_tools_are_always_present():
+    names = [t.get("name") for t in toolkit.build_tools(Settings())]
+    assert "search_memory" in names and "save_memory" in names
 
 
 def test_usertools_off_drops_create_tool():
@@ -110,8 +108,8 @@ def test_file_search_needs_store_ids():
     assert fs["vector_store_ids"] == ["vs_1"]
 
 
-def test_build_include_tracks_tools_and_state():
-    s = Settings()  # web_search on, stateless
+def test_build_include_tracks_tools_and_always_ships_reasoning():
+    s = Settings()  # web_search on
     include = toolkit.build_include(s)
     assert include == ["web_search_call.action.sources", "reasoning.encrypted_content"]
     s.enable_tool("file_search")
@@ -120,5 +118,4 @@ def test_build_include_tracks_tools_and_state():
     include = toolkit.build_include(s)
     assert "file_search_call.results" in include
     assert "code_interpreter_call.outputs" in include
-    s.state_mode = "chain"
-    assert "reasoning.encrypted_content" not in toolkit.build_include(s)
+    assert include[-1] == "reasoning.encrypted_content"  # stateless passback, always

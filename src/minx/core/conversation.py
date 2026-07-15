@@ -1,12 +1,8 @@
-"""Conversation state: the three official Responses API patterns behind one
-interface, plus session-level usage accounting.
+"""Conversation state: stateless Responses API threading (store=false), plus
+session-level usage accounting.
 
-chain        previous_response_id points at the last completed response;
-             only new items are sent, the server replays history.
-stateless    store=false; the full item history (including reasoning items
-             with encrypted content) is resent every call.
-conversation server-side Conversations API object; the server appends
-             both input and output items automatically.
+The full item history, including reasoning items with encrypted content, is
+resent every call; nothing retrievable is stored server-side.
 """
 
 from __future__ import annotations
@@ -27,40 +23,6 @@ _EVICTED_STUB = (
     "[tool output summarized in the reply above and dropped from history to "
     "save context; call the tool again for fresh results]"
 )
-
-
-class ChainState:
-    mode = "chain"
-
-    def __init__(self) -> None:
-        self.last_id: str | None = None
-
-    def build_input(self, pending: list[dict]) -> list[dict]:
-        return pending
-
-    def request_extras(self) -> dict:
-        extras: dict = {"store": True}
-        if self.last_id:
-            extras["previous_response_id"] = self.last_id
-        return extras
-
-    def commit(self, sent: list[dict], response) -> None:
-        self.last_id = response.id
-
-    def snapshot(self):
-        return self.last_id
-
-    def restore(self, snap) -> None:
-        self.last_id = snap
-
-    def reset(self) -> None:
-        self.last_id = None
-
-    def evict_ephemeral(self, call_ids: set[str]) -> int:
-        return 0
-
-    def describe(self) -> str:
-        return f"chain (previous_response_id={self.last_id or 'none yet'})"
 
 
 class StatelessState:
@@ -130,57 +92,6 @@ class StatelessState:
 
     def describe(self) -> str:
         return f"stateless ({len(self.history)} history items, store=false)"
-
-
-class ConversationState:
-    mode = "conversation"
-
-    def __init__(self, client) -> None:
-        self.client = client
-        self.conversation_id: str | None = None
-        self._ensure()  # eager: the conversation exists before the first prompt
-
-    def _ensure(self) -> str:
-        if self.conversation_id is None:
-            self.conversation_id = self.client.conversations.create().id
-            ui.status(f"conversation created: {self.conversation_id}")
-        return self.conversation_id
-
-    def build_input(self, pending: list[dict]) -> list[dict]:
-        return pending
-
-    def request_extras(self) -> dict:
-        return {"conversation": self._ensure()}
-
-    def commit(self, sent: list[dict], response) -> None:
-        pass  # the server appends items to the conversation itself
-
-    def snapshot(self):
-        return None
-
-    def restore(self, snap) -> None:
-        # Server-side history cannot be rolled back; the thread may hold
-        # tool calls that never received outputs.
-        ui.warn("conversation thread may be inconsistent; /new starts a clean one")
-
-    def reset(self) -> None:
-        self.conversation_id = None
-
-    def evict_ephemeral(self, call_ids: set[str]) -> int:
-        return 0
-
-    def describe(self) -> str:
-        return f"conversation ({self.conversation_id or 'created on first turn'})"
-
-
-def make_state(mode: str, client):
-    if mode == "chain":
-        return ChainState()
-    if mode == "stateless":
-        return StatelessState()
-    if mode == "conversation":
-        return ConversationState(client)
-    raise ValueError(f"unknown state mode {mode!r}")
 
 
 class SessionUsage:

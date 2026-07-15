@@ -7,7 +7,6 @@ from pathlib import Path
 
 from openai import APIError
 
-from minx.core import conversation
 from minx.core import engine
 from minx.core import content
 from minx import memory
@@ -28,7 +27,6 @@ from minx.settings import (
     REASONING_CONTEXTS,
     SEARCH_CONTEXT_SIZES,
     SERVICE_TIERS,
-    STATE_MODES,
     SUMMARIES,
     TOOL_CHOICES,
     TOOL_KEYS,
@@ -60,7 +58,6 @@ HELP = """\
 /verbosity [low|medium|high|off]     text verbosity
 /summary [auto|concise|detailed]     reasoning summary style
 /reasoning [on|off]         show or hide reasoning summaries
-/state [chain|stateless|conversation]  conversation state mode
 /system [text]              show or replace the system instructions
 /tools                      list tool groups, user tools, and their status
 /tool <name> [on|off]       toggle one tool group
@@ -171,19 +168,6 @@ def _bool_setter(attr: str, label: str):
             ui.info(f"{label}: {'on' if getattr(repl.settings, attr) else 'off'}")
 
     return setter
-
-
-def _state(repl, arg: str):
-    if not arg:
-        ui.info(repl.state.describe())
-        return
-    if arg not in STATE_MODES:
-        ui.warn(f"expected one of {', '.join(STATE_MODES)}")
-        return
-    repl.settings.state_mode = arg
-    repl.state = conversation.make_state(arg, repl.client)
-    repl.last_context_tokens = 0
-    ui.status(f"state mode = {arg} (thread reset)")
 
 
 def _system(repl, arg: str):
@@ -396,17 +380,15 @@ def _set(repl, arg: str):
 
 
 def _memory(repl, arg: str):
-    backend = memory.get()
-    if backend is None:
-        ui.warn("memory is off (start with --memory file or --memory mem0)")
+    if memory.get() is None:
+        ui.warn("memory backend unavailable")  # unreachable after startup
         return
     words = arg.split(maxsplit=1)
     sub = words[0].lower() if words else ""
     rest = words[1].strip() if len(words) > 1 else ""
     if not sub:
         digest = "loaded" if repl.settings.memory_digest else "empty"
-        auto = "on" if repl.settings.auto_memory else "off"
-        ui.info(f"backend: {backend.kind} | digest: {digest} | auto: {auto} | dir: {repl.settings.memory_dir}")
+        ui.info(f"backend: mem0+auto | digest: {digest} | dir: {repl.settings.memory_dir}")
         ui.info("usage: /memory list | search <q> | add <text> | core <text> | forget <id:prefix|text> | reload")
     elif sub == "list":
         lines = memory.list_entries()
@@ -417,13 +399,14 @@ def _memory(repl, arg: str):
     elif sub == "search" and rest:
         ui.info(memory.tool_search(rest, None))
     elif sub == "add" and rest:
-        ui.status(memory.tool_save(rest, False))
+        ui.status(memory.tool_save(rest, False, None))
     elif sub == "core" and rest:
-        ui.status(memory.tool_save(rest, True) + " (run /memory reload to refresh the digest)")
+        # the digest listener already pushed the new digest into the prompt
+        ui.status(memory.tool_save(rest, True, None) + " (digest updated; cache resets next call)")
     elif sub == "forget" and rest:
         ui.status(memory.forget(rest))
     elif sub == "reload":
-        repl.settings.memory_digest = backend.digest()
+        repl.settings.memory_digest = memory.digest()
         ui.status("digest reloaded (prompt prefix changed; cache resets next call)")
     else:
         ui.warn("usage: /memory [list | search <q> | add <text> | core <text> | forget <id:prefix|text> | reload]")
@@ -468,10 +451,6 @@ def _tokens(repl, arg: str):
 
 
 def _compact(repl, arg: str):
-    if repl.state.mode != "stateless":
-        ui.warn("/compact works in stateless mode (/state stateless); "
-                "chain and conversation modes are compacted server-side")
-        return
     if not repl.state.history:
         ui.info("history is empty")
         return
@@ -515,7 +494,6 @@ _COMMANDS = {
     "verbosity": _choice_setter("verbosity", VERBOSITIES),
     "summary": _choice_setter("summary", SUMMARIES, clearable=False),
     "reasoning": _bool_setter("show_reasoning", "reasoning summaries"),
-    "state": _state,
     "system": _system,
     "tools": _tools,
     "tool": _tool,

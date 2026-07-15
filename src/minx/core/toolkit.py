@@ -19,8 +19,7 @@ def build_tools(settings: Settings) -> list[dict]:
 
     if "functions" in on:
         tools.extend(builtin_tools.FUNCTION_DEFINITIONS)
-    if settings.memory != "off":
-        tools.extend(memory.TOOL_DEFINITIONS)
+    tools.extend(memory.TOOL_DEFINITIONS)  # memory is not a tool group; it is always on
     if settings.usertools:
         tools.append(usertools.CREATE_TOOL_DEFINITION)
         tools.extend(usertools.definitions())
@@ -99,6 +98,6 @@ def build_include(settings: Settings) -> list[str]:
         include.append("file_search_call.results")
     if "code_interpreter" in on:
         include.append("code_interpreter_call.outputs")
-    if settings.state_mode == "stateless":
-        include.append("reasoning.encrypted_content")
+    # stateless store=false threading: reasoning items must round-trip encrypted
+    include.append("reasoning.encrypted_content")
     return include

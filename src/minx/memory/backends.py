@@ -1,151 +1,32 @@
-"""Memory archive backends.
+"""The mem0 memory backend: one embedded-Qdrant store, three entry tiers.
 
-FileMemory: zero-dependency markdown file, keyword search, and the owner of
-the digest ("## Core") in every mode. Mem0Memory: mem0 library archive
-(embedded Qdrant, hybrid retrieval, one gpt-5-mini call per inferred add)
-composed with FileMemory for the digest tier.
+Every entry carries a "tier" in its metadata: "core" (explicit save, always
+loaded into the instructions as the digest), "saved" (explicit save, archive
+only), or "auto" (post-turn extraction; machine-inferred and unverified).
+mem0 2.0 is ADD-only, so supersession is minx's job: save() takes a replaces
+needle that deletes the outdated entries in the same call.
 """
 
 from __future__ import annotations
 
-import datetime as dt
-import fcntl
 import getpass
 import os
-import re
 import warnings
-from contextlib import contextmanager
 from pathlib import Path
-
-CORE_HEADER = "## Core"
-LOG_HEADER = "## Log"
 
 # one explicitly-bounded get_all call (mem0 pages at top_k, no offset); hitting it is reported
 GET_ALL_TOP_K = 1000
-_PREAMBLE = "Managed by minx. Keep entries as single-line bullets under the two headers."
-_SKELETON = f"# minx memory\n\n{_PREAMBLE}\n\n{CORE_HEADER}\n\n{LOG_HEADER}\n"
-_STAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}: ")
 
-
-def _log_text(entry: str) -> str:
-    """A log bullet's content, without its leading 'YYYY-MM-DD HH:MM: ' stamp."""
-    return _STAMP_RE.sub("", entry)
+# empty-query listing cap when the model passes no max_results; mirrors mem0's search top_k default
+RECENT_DEFAULT = 20
 
 
 class MemoryBackendError(Exception):
-    """Raised when a memory backend cannot be constructed or used."""
-
-
-class FileMemory:
-    """Zero-dependency archive: markdown bullets, keyword search."""
-
-    kind = "file"
-
-    def __init__(self, directory: Path) -> None:
-        directory.mkdir(parents=True, exist_ok=True)
-        self.path = directory / "memory.md"
-        self._lock_path = directory / ".memory.md.lock"
-        if not self.path.exists():
-            self.path.write_text(_SKELETON, encoding="utf-8")
-
-    @contextmanager
-    def _locked(self):
-        """Cross-process flock on a sidecar (memory.md itself is truncated on
-        rewrite); guards the read-modify-write against a second session."""
-        with self._lock_path.open("w") as fh:
-            fcntl.flock(fh, fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(fh, fcntl.LOCK_UN)
-
-    def _sections(self) -> tuple[list[str], list[str]]:
-        core: list[str] = []
-        log: list[str] = []
-        bucket: list[str] | None = None
-        for line in self.path.read_text(encoding="utf-8").splitlines():
-            stripped = line.strip()
-            if stripped == CORE_HEADER:
-                bucket = core
-            elif stripped == LOG_HEADER:
-                bucket = log
-            elif bucket is not None and stripped.startswith("- "):
-                bucket.append(stripped[2:].strip())
-        return core, log
-
-    def _write(self, core: list[str], log: list[str]) -> None:
-        parts = ["# minx memory", "", _PREAMBLE, "", CORE_HEADER, ""]
-        parts.extend(f"- {entry}" for entry in core)
-        parts.extend(["", LOG_HEADER, ""])
-        parts.extend(f"- {entry}" for entry in log)
-        self.path.write_text("\n".join(parts) + "\n", encoding="utf-8")
-
-    def digest(self) -> str | None:
-        with self._locked():
-            core, _ = self._sections()
-        return "\n".join(f"- {entry}" for entry in core) or None
-
-    def save(self, text: str, core: bool) -> str:
-        text = " ".join(text.split())  # single-line bullets only
-        if not text:  # an empty bullet cannot survive the round-trip; refuse it
-            return "nothing to save (content was empty)"
-        with self._locked():
-            core_entries, log = self._sections()
-            stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
-            log.append(f"{stamp}: {text}")
-            if core:
-                core_entries.append(text)
-            self._write(core_entries, log)
-        where = "core digest and log" if core else "log"
-        return f"saved to memory ({where})"
-
-    def search(self, query: str, max_results: int | None) -> list[str]:
-        with self._locked():
-            core, log = self._sections()
-        candidates = [f"[core] {e}" for e in core]
-        for e in reversed(log):
-            stamp, sep, rest = e.partition(": ")
-            candidates.append(f"[{stamp}] {rest}" if sep else f"[log] {e}")
-        tokens = [t for t in query.lower().split() if t]
-        scored = []
-        for position, entry in enumerate(candidates):
-            score = sum(1 for t in tokens if t in entry.lower())
-            if score:
-                scored.append((-score, position, entry))
-        scored.sort()
-        results = [entry for _, _, entry in scored]
-        return results[:max_results] if max_results and max_results > 0 else results
-
-    def entries(self) -> list[str]:
-        with self._locked():
-            core, log = self._sections()
-        return [f"[core] {e}" for e in core] + [f"[log]  {e}" for e in log]
-
-    def forget(self, needle: str) -> str:
-        needle = needle.strip()
-        if not needle:  # an empty needle is a substring of everything
-            return "refusing to forget on an empty query (it would match every memory)"
-        lowered = needle.lower()
-        with self._locked():
-            core, log = self._sections()
-            kept_core = [e for e in core if lowered not in e.lower()]
-            # Match only the log entry's content, never its timestamp, so a date
-            # fragment like "2026" cannot sweep every dated entry.
-            kept_log = [e for e in log if lowered not in _log_text(e).lower()]
-            removed = (len(core) - len(kept_core)) + (len(log) - len(kept_log))
-            if removed:
-                self._write(kept_core, kept_log)
-        return f"removed {removed} entr{'y' if removed == 1 else 'ies'} matching {needle!r}"
-
-    def auto_add(self, user_text: str, assistant_text: str) -> None:
-        raise MemoryBackendError("auto memory requires the mem0 backend")
-
-    def close(self) -> None:
-        pass
+    """Raised when the memory backend cannot be constructed or used."""
 
 
 class Mem0Memory:
-    """mem0 archive (embedded Qdrant, hybrid retrieval); file-based digest."""
+    """mem0 archive (embedded Qdrant, hybrid retrieval) with tiered entries."""
 
     kind = "mem0"
 
@@ -165,7 +46,6 @@ class Mem0Memory:
             raise MemoryBackendError(
                 "the mem0 backend needs the mem0ai package: pip install mem0ai"
             ) from exc
-        self.file = FileMemory(directory)
         self.user_id = user_id or getpass.getuser()
         # Embedded Qdrant cannot use payload indexes; mem0 warns about that on
         # every collection open, which is noise for a deliberate local setup.
@@ -201,23 +81,57 @@ class Mem0Memory:
         # rather than lazily inside the first turn (no-lazy-loading policy).
         self.mem.search("warmup", filters={"user_id": self.user_id}, top_k=1)
 
-    def digest(self) -> str | None:
-        return self.file.digest()
-
-    def save(self, text: str, core: bool) -> str:
-        if not text.strip():  # never store an empty archive entry
-            return "nothing to save (content was empty)"
-        # infer=False: the fact is already distilled; store it verbatim.
-        self.mem.add(text, user_id=self.user_id, infer=False)
-        if core:
-            self.file.save(text, core=True)
-            return "saved to mem0 archive and core digest"
-        return "saved to mem0 archive"
+    def _all(self) -> list[dict]:
+        found = self.mem.get_all(filters={"user_id": self.user_id}, top_k=GET_ALL_TOP_K)
+        return found.get("results", [])
 
     @staticmethod
-    def _format(item: dict) -> str:
-        stamp = (item.get("created_at") or "")[:16].replace("T", " ")
-        return f"[{stamp or 'undated'}] {item.get('memory', '')}"
+    def _tier(item: dict) -> str | None:
+        return (item.get("metadata") or {}).get("tier")
+
+    @classmethod
+    def _format(cls, item: dict) -> str:
+        stamp = (item.get("created_at") or "")[:16].replace("T", " ") or "undated"
+        tier = cls._tier(item)
+        marker = f" · {tier}" if tier else ""
+        return f"[{stamp}{marker}] {item.get('memory', '')}"
+
+    @staticmethod
+    def _order_key(item: dict) -> tuple[str, str]:
+        return (item.get("created_at") or "", item.get("id") or "")
+
+    def digest(self) -> str | None:
+        """Core-tier entries as digest bullets, oldest first (stable bytes)."""
+        core = sorted(
+            (m for m in self._all() if self._tier(m) == "core"), key=self._order_key
+        )
+        return "\n".join(f"- {m.get('memory', '')}" for m in core) or None
+
+    def save(self, text: str, core: bool, replaces: str | None = None) -> str:
+        text = " ".join(text.split())
+        if not text:  # an empty entry would be undeletable noise; refuse it
+            return "nothing to save (content was empty)"
+        replaced = 0
+        if replaces and replaces.strip():
+            replaced = self._delete_text_matches(replaces.strip())
+        # infer=False: the fact is already distilled; store it verbatim.
+        self.mem.add(
+            text,
+            user_id=self.user_id,
+            infer=False,
+            metadata={"tier": "core" if core else "saved"},
+        )
+        where = "core digest" if core else "archive"
+        if replaces is None:
+            return f"saved to {where}"
+        return f"saved to {where}, replacing {replaced} outdated entr{'y' if replaced == 1 else 'ies'}"
+
+    def _delete_text_matches(self, needle: str) -> int:
+        lowered = needle.lower()
+        victims = [m for m in self._all() if lowered in (m.get("memory") or "").lower()]
+        for m in victims:
+            self.mem.delete(m["id"])
+        return len(victims)
 
     def search(self, query: str, max_results: int | None) -> list[str]:
         kwargs: dict = {"filters": {"user_id": self.user_id}}
@@ -226,18 +140,18 @@ class Mem0Memory:
         found = self.mem.search(query, **kwargs)
         return [self._format(m) for m in found.get("results", [])]
 
-    def _all(self) -> list[dict]:
-        found = self.mem.get_all(filters={"user_id": self.user_id}, top_k=GET_ALL_TOP_K)
-        return found.get("results", [])
+    def recent(self, max_results: int | None) -> list[str]:
+        """Newest entries first; what an empty search query returns."""
+        items = sorted(self._all(), key=self._order_key, reverse=True)
+        cap = max_results if max_results is not None and max_results > 0 else RECENT_DEFAULT
+        return [self._format(m) for m in items[:cap]]
 
     def entries(self) -> list[str]:
         results = self._all()
         # the "id:" prefix makes each line's id copy-paste ready for forget
-        lines = [f"id:{m.get('id', '')[:8]}  {self._format(m)}" for m in results]
+        lines = [f"id:{(m.get('id') or '')[:8]}  {self._format(m)}" for m in results]
         if len(results) >= GET_ALL_TOP_K:
-            lines.append(
-                f"(showing the first {GET_ALL_TOP_K}; use /memory search to narrow)"
-            )
+            lines.append(f"(showing the first {GET_ALL_TOP_K}; use /memory search to narrow)")
         return lines
 
     def forget(self, target: str) -> str:
@@ -249,10 +163,10 @@ class Mem0Memory:
         results = self._all()
         if target.startswith("id:"):
             prefix = target[3:]
-            victims = [m for m in results if prefix and m.get("id", "").startswith(prefix)]
+            victims = [m for m in results if prefix and (m.get("id") or "").startswith(prefix)]
         else:
             lowered = target.lower()
-            victims = [m for m in results if lowered in m.get("memory", "").lower()]
+            victims = [m for m in results if lowered in (m.get("memory") or "").lower()]
         for m in victims:
             self.mem.delete(m["id"])
         scope = (
@@ -263,7 +177,8 @@ class Mem0Memory:
         return f"deleted {len(victims)} memor{'y' if len(victims) == 1 else 'ies'}{scope}"
 
     def auto_add(self, user_text: str, assistant_text: str) -> None:
-        # infer=True: mem0's extraction pipeline decides what is worth keeping.
+        # infer=True: mem0's extraction pipeline decides what is worth keeping;
+        # the auto tier brands every extracted fact as unverified.
         self.mem.add(
             [
                 {"role": "user", "content": user_text},
@@ -271,6 +186,7 @@ class Mem0Memory:
             ],
             user_id=self.user_id,
             infer=True,
+            metadata={"tier": "auto"},
         )
 
     def close(self) -> None:

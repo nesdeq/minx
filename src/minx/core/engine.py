@@ -52,21 +52,25 @@ def build_request(settings: Settings, state, input_items: list[dict]) -> dict:
     Durable content (instructions, tools) is byte-identical across turns so the
     automatic prompt cache can hit; prompt_cache_key pins routing per session.
     """
-    instructions = settings.instructions
-    if settings.memory != "off":
-        instructions += (
-            " You have persistent memory across sessions. The turn the user "
-            "shares a durable fact or preference, call save_memory that same "
-            "turn, before you finish replying, even while you handle another "
-            "request; never defer it to a later turn. Set core=true for facts "
-            "about the user that stay true across sessions and hold whatever "
-            "machine or context they run you from: name, age, pronouns, home "
-            "location and timezone, languages they speak, profession, hard "
-            "constraints (allergies, accessibility needs), and standing "
-            "preferences (units, tone, format). Leave core=false for volatile, "
-            "one-off, or host-specific facts. Call search_memory when earlier "
-            "context could help."
-        )
+    instructions = settings.instructions + (
+        " You have persistent memory across sessions: a core digest of "
+        "durable facts rides these instructions when present, and a "
+        "searchable archive holds everything else. Before asking the user "
+        "for a personal fact (location, name, preferences, setup), call "
+        "search_memory; ask only when the archive comes up empty. Archive "
+        "entries marked auto were machine-extracted and may be wrong; "
+        "never present one as confirmed, and never promote one to core "
+        "unless the user states it themselves. The turn the user shares a "
+        "durable fact or a correction, call save_memory that same turn, "
+        "before you finish replying; never defer it. Set core=true for "
+        "facts that stay true across sessions and hold whatever machine "
+        "or context they run you from (name, age, pronouns, home location "
+        "and timezone, languages, profession, hard constraints, standing "
+        "preferences); core=false for volatile, one-off, or host-specific "
+        "facts. When a fact changes, set replaces to distinctive text "
+        "from the outdated memory so it is deleted, never left to "
+        "contradict the new fact. Core saves update the digest immediately."
+    )
     if settings.usertools:
         instructions += (
             " When a reusable capability is missing, build it with create_tool."
@@ -167,9 +171,8 @@ def _is_context_overflow(exc: APIStatusError) -> bool:
 
 
 def compact_history(repl: Repl) -> tuple[int, int, int]:
-    """Replaces stateless history with its server-side compaction; returns
-    (items before, items after, tokens the compact call used). Callers
-    guarantee stateless mode."""
+    """Replaces the history with its server-side compaction; returns
+    (items before, items after, tokens the compact call used)."""
     before = len(repl.state.history)
     result = repl.client.responses.compact(
         model=repl.settings.model,
@@ -184,10 +187,10 @@ def compact_history(repl: Repl) -> tuple[int, int, int]:
 def maybe_auto_compact(repl: Repl) -> None:
     """Between-turns compaction: forced by a mid-turn overflow, or triggered
     when the last response's total_tokens crossed the threshold fraction of
-    the model's context window. Stateless only; /compact stays the manual path."""
+    the model's context window. /compact stays the manual path."""
     forced = repl.compact_pending
     repl.compact_pending = False
-    if repl.state.mode != "stateless" or not repl.state.history:
+    if not repl.state.history:
         return
     if forced:
         ui.status("compacting history to make room...")
@@ -235,11 +238,7 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
                 stream = client.responses.create(**request)
             except APIStatusError as exc:
                 overflow = _is_context_overflow(exc)
-                reactive = (
-                    overflow
-                    and settings.auto_compact_threshold > 0
-                    and state.mode == "stateless"
-                )
+                reactive = overflow and settings.auto_compact_threshold > 0
                 # Before anything committed, the turn is salvageable: compact
                 # and resend the same pending items. Mid-turn it is not: the
                 # pending tool outputs reference call ids that compaction
@@ -261,7 +260,7 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
                 elif overflow and overflow_retried:
                     ui.warn("still over the context window after compaction; the message itself may be too large")
                 elif overflow:
-                    ui.warn("context window exceeded; /compact (stateless) or /new can free space")
+                    ui.warn("context window exceeded; /compact or /new can free space")
                 return
             except APIError as exc:
                 ui.error(f"API error: {exc}")
@@ -303,7 +302,7 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
                 return
             work = executors.collect_work(final)
             if not work:
-                if settings.auto_memory and turn_user_text and final.output_text:
+                if turn_user_text and final.output_text:
                     memory.auto_add(turn_user_text, final.output_text)
                 if state.evict_ephemeral(ephemeral_ids):
                     repl.last_context_tokens = 0

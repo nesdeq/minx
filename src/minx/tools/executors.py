@@ -72,8 +72,18 @@ def _function_call(item) -> dict:
     else:
         output = builtin_tools.call_function(item.name, item.arguments)
         if item.name == "search_memory":
-            hits = 0 if output.startswith(("no matching", "error:")) else len(output.splitlines())
-            ui.status(f"memory: {hits} hit(s)")
+            # a failure must never display as an empty archive
+            if output.startswith("error:"):
+                ui.warn(f"memory search failed: {output.removeprefix('error:').strip()}")
+            elif output.startswith(("no matching", "no memories")):
+                ui.status("memory: 0 hit(s)")
+            else:
+                ui.status(f"memory: {len(output.splitlines())} hit(s)")
+        elif item.name == "save_memory":
+            if output.startswith("error:"):
+                ui.warn(f"memory save failed: {output.removeprefix('error:').strip()}")
+            else:
+                ui.status(f"memory: {output}")
     return {"type": "function_call_output", "call_id": item.call_id, "output": output}
 
 
@@ -85,7 +95,10 @@ def _call_label(item) -> str:
         args = {}
     if item.name == "save_memory" and "content" in args:
         target = "core memory" if args.get("core") else "memory"
-        return f"{target} ← {args['content']}"
+        label = f"{target} ← {args['content']}"
+        if args.get("replaces"):
+            label += f" (replaces: {args['replaces']})"
+        return label
     if item.name == "search_memory" and "query" in args:
         return f"memory ? {args['query']}"
     if item.name == "fetch_news" and args.get("categories"):

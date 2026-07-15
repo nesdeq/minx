@@ -1,29 +1,12 @@
-"""State strategy tests: commit ordering and interrupt rollback."""
+"""Stateless state tests: commit ordering and interrupt rollback."""
 
 from types import SimpleNamespace
 
-from minx.core.conversation import ChainState, StatelessState
+from minx.core.conversation import StatelessState
 
 
 def _response(response_id: str):
     return SimpleNamespace(id=response_id, output=[])
-
-
-def test_chain_commit_and_rollback():
-    state = ChainState()
-    state.commit([], _response("resp_1"))
-    snap = state.snapshot()
-    state.commit([], _response("resp_2"))
-    assert state.last_id == "resp_2"
-    state.restore(snap)
-    assert state.last_id == "resp_1"
-
-
-def test_chain_first_request_has_no_previous_id():
-    state = ChainState()
-    assert "previous_response_id" not in state.request_extras()
-    state.commit([], _response("resp_1"))
-    assert state.request_extras()["previous_response_id"] == "resp_1"
 
 
 def test_stateless_commit_and_rollback():

@@ -180,7 +180,7 @@ def test_fetch_news_output_evicted_after_turn(monkeypatch):
     repl = _repl(script=[
         _Stream(_completed_events(output=[fc])),
         _Stream(_completed_events(output=[message], output_text="rundown")),
-    ], auto_memory=False)
+    ])
     repl.last_context_tokens = 999  # would arm a spurious auto-compact after eviction
     engine.run_turn(repl, list(PENDING))
     out = next(i for i in repl.state.history if i.get("type") == "function_call_output")

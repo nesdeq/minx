@@ -53,8 +53,6 @@ EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 VERBOSITIES = ("low", "medium", "high")
 SUMMARIES = ("auto", "concise", "detailed")
 REASONING_CONTEXTS = ("auto", "current_turn", "all_turns")
-STATE_MODES = ("chain", "stateless", "conversation")
-MEMORY_MODES = ("off", "file", "mem0")
 SERVICE_TIERS = ("auto", "default", "flex", "scale", "priority")
 CACHE_RETENTIONS = ("in_memory", "24h")
 TOOL_CHOICES = ("auto", "required", "none")
@@ -117,7 +115,7 @@ PRICES: dict[str, tuple[float, float | None, float]] = {
 WEB_SEARCH_PRICE_PER_CALL = 10.00 / 1000
 
 # Context windows (total input+output tokens) per model, same ids as PRICES;
-# values mirror the model table in docs/openai.md.
+# values mirror the model table in docs/docu_openai.md.
 CONTEXT_WINDOWS: dict[str, int] = {
     "gpt-5.1": 400_000,
     "gpt-5.1-chat-latest": 128_000,
@@ -188,7 +186,6 @@ class Settings:
     max_output_tokens: int | None = None
     tool_choice: str = "auto"
     parallel_tool_calls: bool | None = None
-    state_mode: str = "stateless"  # local-first default (store=false); chain/conversation opt-in
     service_tier: str | None = None
     cache_retention: str = "24h"
     cache_key: str = field(default_factory=lambda: f"minx-{uuid.uuid4().hex}")
@@ -207,8 +204,6 @@ class Settings:
     yes: bool = False  # auto-approve confirmation gates
     stall_notice_seconds: float = 5.0  # 0 disables the notice
     auto_compact_threshold: float = 0.8  # fraction of the context window; 0 disables auto-compaction and overflow recovery
-    memory: str = "mem0"  # off | file | mem0; falls back to file when mem0 cannot initialize
-    auto_memory: bool = True  # post-turn extraction; silently off on non-mem0 backends
     memory_dir: Path = field(default_factory=lambda: Path.home() / ".minx")
     memory_user: str | None = None  # mem0 user_id; defaults to the OS user
     memory_digest: str | None = None  # loaded at startup; refresh via /memory reload

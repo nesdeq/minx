@@ -34,13 +34,11 @@ from minx.settings import (
     IMAGE_FIDELITIES,
     IMAGE_QUALITIES,
     IMAGE_SIZES,
-    MEMORY_MODES,
     MODEL_DATA_VERIFIED,
     McpServer,
     REASONING_CONTEXTS,
     SEARCH_CONTEXT_SIZES,
     SERVICE_TIERS,
-    STATE_MODES,
     SUMMARIES,
     Settings,
     TOOL_CHOICES,
@@ -57,7 +55,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         description="Chat harness exercising the full OpenAI Responses API surface: "
         "streaming, prompt caching, function/custom tools, web search, image "
         "generation, local shell, apply_patch, code interpreter, file search, "
-        "remote MCP, and all three conversation state modes.",
+        "remote MCP, and stateless (store=false) threading with mem0 memory.",
     )
     p.add_argument("-m", "--model", help=f"model id (default {DEFAULT_MODEL})")
     p.add_argument("-p", "--prompt", help="one-shot prompt: run a single turn and exit")
@@ -68,8 +66,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--summary", choices=SUMMARIES, help="reasoning summary style")
     p.add_argument("--reasoning-context", choices=REASONING_CONTEXTS,
                    help="which reasoning items replay on later turns")
-    p.add_argument("--state", choices=STATE_MODES,
-                   help="conversation state mode (default stateless: no server-side thread)")
     p.add_argument("--stall-notice", type=float, metavar="SECONDS",
                    help="notice after this much mid-stream silence (0 disables)")
     p.add_argument("--auto-compact", type=float, metavar="FRACTION",
@@ -103,9 +99,6 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--block-domain", action="append", help="web search domain blocklist")
     p.add_argument("--ci-memory", choices=("1g", "4g", "16g", "64g"))
     p.add_argument("--out-dir", help="directory for images, downloads, logs")
-    p.add_argument("--memory", choices=MEMORY_MODES, help="memory backend (default mem0)")
-    p.add_argument("--auto-memory", action=argparse.BooleanOptionalAction, default=None,
-                   help="post-turn mem0 extraction (default on with the mem0 backend)")
     p.add_argument("--memory-dir", help="memory location (default ~/.minx)")
     p.add_argument("--memory-user", help="mem0 user id (default OS user)")
     p.add_argument("--no-usertools", action="store_true",
@@ -153,8 +146,6 @@ def build_settings(args: argparse.Namespace) -> Settings:
         s.summary = args.summary
     if args.reasoning_context:
         s.reasoning_context = args.reasoning_context
-    if args.state:
-        s.state_mode = args.state
     if args.stall_notice is not None:
         s.stall_notice_seconds = args.stall_notice
     if args.auto_compact is not None:
@@ -205,10 +196,6 @@ def build_settings(args: argparse.Namespace) -> Settings:
         s.ci_memory_limit = args.ci_memory
     if args.out_dir:
         s.out_dir = Path(args.out_dir)
-    if args.memory:
-        s.memory = args.memory
-    if args.auto_memory is not None:
-        s.auto_memory = args.auto_memory
     if args.memory_dir:
         s.memory_dir = Path(args.memory_dir).expanduser()
     if args.memory_user:
@@ -243,12 +230,11 @@ def _warn_model_data(settings: Settings) -> None:
 def banner(repl: engine.Repl) -> None:
     s = repl.settings
     tools = ", ".join(k for k in TOOL_KEYS if k in s.enabled_tools) or "none"
-    mem = s.memory + (" +auto" if s.auto_memory else "")
     digest = "digest loaded" if s.memory_digest else "digest empty"
     name = ui.paint("minx", ui.BOLD, ui.MAGENTA)
     model = ui.paint(s.model, ui.BOLD)
     custom = f" · {usertools.count()} user tool(s)" if s.usertools and usertools.count() else ""
-    ui.plain(f"{name} {model} · state={s.state_mode} · memory={mem} ({digest})")
+    ui.plain(f"{name} {model} · stateless · memory=mem0+auto ({digest})")
     ui.info(
         f"tools: {tools}{custom} · cache {s.cache_retention} (key {s.cache_key[:13]}…, /id for full) · "
         f"out: {s.out_dir} · /help"
@@ -282,28 +268,17 @@ def main(argv: list[str] | None = None) -> None:
     try:
         memory.configure(settings)
     except memory.MemoryBackendError as exc:
-        if args.memory:  # the user asked for this backend explicitly
-            ui.error(str(exc))
-            sys.exit(2)
-        ui.warn(f"{exc}; falling back to file memory")
-        settings.memory = "file"
-        try:
-            memory.configure(settings)
-        except memory.MemoryBackendError as fallback_exc:
-            ui.error(str(fallback_exc))
-            sys.exit(2)
-    backend = memory.get()
-    if settings.auto_memory and (backend is None or backend.kind != "mem0"):
-        if args.auto_memory:  # explicitly requested, so say why it cannot work
-            ui.warn("auto memory requires the mem0 backend; disabled")
-        settings.auto_memory = False
-    if backend is not None:
-        settings.memory_digest = backend.digest()
+        # memory is not optional; a locked store (second session) or broken
+        # backend stops startup the same way a bad key or model does
+        ui.error(f"{exc} (memory is required; is another minx holding {settings.memory_dir}?)")
+        sys.exit(2)
+    # core saves and forgets push the fresh digest straight into the prompt
+    memory.set_digest_listener(lambda text: setattr(settings, "memory_digest", text))
+    settings.memory_digest = memory.digest()
     if settings.usertools:
         usertools.configure(settings.memory_dir / "tools")
 
-    state = conversation.make_state(settings.state_mode, client)
-    repl = engine.Repl(client, settings, state, conversation.SessionUsage())
+    repl = engine.Repl(client, settings, conversation.StatelessState(), conversation.SessionUsage())
 
     if args.prompt:
         try:

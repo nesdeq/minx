@@ -1,8 +1,9 @@
 # minx
 
 OpenAI Responses API chat harness, CLI only. Default model: `gpt-5.1`.
-Deep reference: [docs/openai.md](docs/openai.md). Memory design:
-[docs/mem0plan.md](docs/mem0plan.md).
+Codebase and design guide: [docs/docu_codebase.md](docs/docu_codebase.md).
+OpenAI API reference: [docs/docu_openai.md](docs/docu_openai.md). mem0
+library analysis: [docs/docu_mem0.md](docs/docu_mem0.md).
 
 ## Setup
 
@@ -28,10 +29,20 @@ src/minx/
 ├── cli.py, commands.py, settings.py, ui.py    entry, REPL commands, config, terminal
 ├── core/     engine, conversation, events, markdown, toolkit, stores, content
 ├── tools/    executors, builtin_tools, usertools, apply_patch, news
-└── memory/   facade + backends (file digest/log, mem0 archive)
+└── memory/   facade + mem0 backend (single store, tiered entries)
 tests/        pytest suite (offline parts)
-docs/         API research and design notes
+docs/         codebase guide, API reference, memory design
 ```
+
+## Architecture invariants
+
+- **Stateless only.** Every call sends `store: false` with the full item
+  history (reasoning items round-trip as OpenAI-encrypted blobs). Nothing
+  retrievable is stored at OpenAI.
+- **Memory is mem0+auto, ride or die.** One embedded-Qdrant store under
+  `~/.minx/`, always on, auto-extraction always on. There is no off switch,
+  no file backend, no fallback: when the store cannot open (a second minx
+  holds it), startup fails with an error, exactly like a bad API key.
 
 ## Features
 
@@ -39,8 +50,8 @@ docs/         API research and design notes
 |---|---|---|
 | Streaming (text, reasoning, tool status, partial images) | on; reasoning summaries hidden | `--reasoning`, `/reasoning on` |
 | Prompt caching (`prompt_cache_key`, `24h` retention, stats) | on | `/set cache_retention` |
-| State: `stateless` / `chain` / `conversation` | stateless (nothing retrievable stored at OpenAI) | `--state`, `/state` |
-| Auto-compact: stateless history compacts at 80% of the context window + overflow recovery | on | `--auto-compact`, `/set auto_compact` |
+| Stateless threading (`store=false`, encrypted reasoning passback) | always | (no switch) |
+| Auto-compact: history compacts at 80% of the context window + overflow recovery | on | `--auto-compact`, `/set auto_compact` |
 | Function tools (strict): get_local_time, read_file, list_dir, calc | on | `/tool functions` |
 | Model-created tools: `create_tool`, persisted in `~/.minx/tools/` | on (creation always prompts) | `--no-usertools`, `/tool rm <name>` |
 | Custom tool: `run_python` (approval-gated) | on | `/tool python` |
@@ -54,14 +65,28 @@ docs/         API research and design notes
 | Remote MCP + approval flow | off | `--mcp 'label=url[;auth=T][;approve=never]'`, `/mcp` |
 | Reasoning effort / verbosity / summaries | effort `medium`, verbosity `low`, summaries hidden | `--effort`, `--verbosity`, `--summary` |
 | Cost + token accounting | per-turn line off; session totals on | `--stats`, `/stats`, `/usage`, `/tokens`, `/compact` |
-| Memory: core digest (in instructions) + archive tools | mem0 backend (file fallback) | `--memory {off,file,mem0}`, `/memory`, `/remember` |
-| Memory auto-extraction (mem0, post-turn, background) | on with mem0 | `--no-auto-memory` |
+| Memory: core digest (in instructions) + tiered mem0 archive + tools | always on | `/memory`, `/remember`, `--memory-dir`, `--memory-user` |
+| Memory auto-extraction (mem0, post-turn, background, tier `auto`) | always on | (no switch) |
 | JSONL wire log | off | `--log-json`, `/json on` |
 | Auto-approve side effects | off | `-y` |
 
+## Memory in one paragraph
+
+One mem0 store; every entry carries a tier. `core` entries form the digest
+that rides the instructions of every request, so the model always knows the
+durable facts without searching; `saved` entries are explicit archive saves;
+`auto` entries are post-turn extractions, marked as machine-inferred in every
+search result. The model's `save_memory(content, core, replaces)` deletes the
+entries matching `replaces` before adding, so a corrected fact removes its
+contradiction instead of coexisting with it, and a core save pushes the fresh
+digest into the very next request. `search_memory` failures surface as
+failures (one retry, then a visible error), never as "0 hits"; an empty query
+lists the newest entries. Humans operate the store via `/memory
+list|search|add|core|forget|reload` and `/remember`.
+
 ## Slash commands
 
-`/help /exit /quit /new /model /effort /verbosity /summary /reasoning /state /system
+`/help /exit /quit /new /model /effort /verbosity /summary /reasoning /system
 /tools /tool /image /mcp /files /attach /memory /remember /set /jobs /tokens
 /compact /stats /usage /id /json /save`
 
@@ -71,12 +96,12 @@ docs/         API research and design notes
 - `temperature` / `top_p`: honored only at reasoning effort `none` (gpt-5.1+).
 - file_search store creation needs the `vector_store.write` key scope.
 - Web search: $10 / 1k calls. Containers: billed per 20 min session.
-- Tool toggles change the prompt prefix: cache restarts next call.
+- Tool toggles change the prompt prefix: cache restarts next call. A core
+  memory save does the same, by design (the digest must be current).
 - Excluded: `computer_use` (needs display driver), `tool_search` (gpt-5.4+).
-- Memory lives in `~/.minx/` (`memory.md` digest+log; mem0 adds embedded
-  Qdrant + SQLite). Design rationale: [docs/mem0plan.md](docs/mem0plan.md).
-- The embedded Qdrant store is single-writer: one minx per memory dir. A
-  second concurrent session falls back to file memory automatically.
+- Memory lives in `~/.minx/` (embedded Qdrant + SQLite history). The store is
+  single-writer: a second concurrent minx on the same memory dir fails at
+  startup.
 
 ## Limits
 
@@ -87,6 +112,7 @@ A limit that fires states its value in its runtime message.
 | Memory flush on exit (`memory.FLUSH_JOIN_SECONDS`) | 90 s, shared by all pending writes | still-hung writes abandoned with a warning |
 | Memory lock wait (`memory.LOCK_WAIT_SECONDS`) | 45 s | memory calls return "memory is busy" |
 | mem0 list/forget page (`backends.GET_ALL_TOP_K`) | 1,000 entries | overrun disclosed in the output |
+| Empty-query listing (`backends.RECENT_DEFAULT`) | 20 entries (mem0's search top_k default) | `max_results` overrides per call |
 | `calc` runtime (`builtin_tools.CALC_TIMEOUT_SECONDS`) | 10 s | subprocess killed |
 | `run_python` / user tool runtime (`builtin_tools.PYTHON_TIMEOUT_SECONDS`) | 180 s | subprocess killed; error points at the shell tool |
 | Shell output capture (`executors.SHELL_CAPTURE_LIMIT`) | 2,000,000 chars per stream | capture truncates with a marker; terminal tee uncapped |

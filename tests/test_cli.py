@@ -17,7 +17,7 @@ def _settings(argv):
 def test_defaults_match_settings_dataclass():
     s = _settings([])
     d = Settings()
-    assert s.model == d.model and s.state_mode == "stateless"
+    assert s.model == d.model
     assert s.enabled_tools == d.enabled_tools
     assert s.effort == d.effort and s.auto_compact_threshold == d.auto_compact_threshold
 
@@ -26,14 +26,14 @@ def test_core_flags_map():
     s = _settings([
         "-m", "gpt-5.4", "--effort", "high", "--verbosity", "medium",
         "--summary", "detailed", "--reasoning-context", "all_turns",
-        "--state", "chain", "--stall-notice", "2.5", "--auto-compact", "0",
+        "--stall-notice", "2.5", "--auto-compact", "0",
         "--temperature", "0.7", "--top-p", "0.9", "--max-output-tokens", "512",
         "--service-tier", "flex", "--cache-retention", "in_memory",
         "--tool-choice", "required", "--no-parallel-tools",
     ])
     assert s.model == "gpt-5.4" and s.effort == "high" and s.verbosity == "medium"
     assert s.summary == "detailed" and s.reasoning_context == "all_turns"
-    assert s.state_mode == "chain" and s.stall_notice_seconds == 2.5
+    assert s.stall_notice_seconds == 2.5
     assert s.auto_compact_threshold == 0.0
     assert s.temperature == 0.7 and s.top_p == 0.9 and s.max_output_tokens == 512
     assert s.service_tier == "flex" and s.cache_retention == "in_memory"
@@ -109,9 +109,9 @@ def test_domain_lists_and_search_context():
 
 def test_behavior_flags():
     s = _settings(["--no-usertools", "--yes", "--stats", "--log-json",
-                   "--reasoning", "--no-auto-memory", "--memory", "file"])
+                   "--reasoning", "--memory-user", "u9"])
     assert s.usertools is False and s.yes and s.stats and s.log_json
-    assert s.show_reasoning is True and s.auto_memory is False and s.memory == "file"
+    assert s.show_reasoning is True and s.memory_user == "u9"
 
 
 def test_warn_model_data_unknown_model(capsys):

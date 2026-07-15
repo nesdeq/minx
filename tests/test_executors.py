@@ -64,6 +64,52 @@ def test_function_call_output_shape():
     assert not result["output"].startswith("error:")
 
 
+def _memory_call(name, arguments):
+    return SimpleNamespace(type="function_call", call_id="m1", name=name,
+                           arguments=arguments)
+
+
+def test_search_memory_error_displays_as_failure_not_zero_hits(monkeypatch, capsys):
+    from minx.tools import builtin_tools
+    monkeypatch.setitem(
+        builtin_tools._HANDLERS, "search_memory",
+        lambda args: "error: memory search failed: RuntimeError: boom",
+    )
+    executors._function_call(_memory_call("search_memory", '{"query": "x", "max_results": null}'))
+    out = capsys.readouterr().out
+    assert "memory search failed" in out
+    assert "0 hit(s)" not in out  # a failure must never masquerade as empty
+
+
+def test_search_memory_hit_count_and_empty_states(monkeypatch, capsys):
+    from minx.tools import builtin_tools
+    outputs = iter(["[a] one\n[b] two", "no matching memories", "no memories stored yet"])
+    monkeypatch.setitem(
+        builtin_tools._HANDLERS, "search_memory", lambda args: next(outputs)
+    )
+    for _ in range(3):
+        executors._function_call(_memory_call("search_memory", '{"query": "x", "max_results": null}'))
+    out = capsys.readouterr().out
+    assert "memory: 2 hit(s)" in out
+    assert out.count("memory: 0 hit(s)") == 2
+
+
+def test_save_memory_reports_result_and_failures(monkeypatch, capsys):
+    from minx.tools import builtin_tools
+    outputs = iter(["saved to core digest, replacing 1 outdated entry",
+                    "error: memory save failed: RuntimeError: boom"])
+    monkeypatch.setitem(
+        builtin_tools._HANDLERS, "save_memory", lambda args: next(outputs)
+    )
+    args = '{"content": "x", "core": true, "replaces": "old"}'
+    executors._function_call(_memory_call("save_memory", args))
+    executors._function_call(_memory_call("save_memory", args))
+    out = capsys.readouterr().out
+    assert "replacing 1 outdated entry" in out
+    assert "memory save failed" in out
+    assert "(replaces: old)" in out  # the status label shows the supersession
+
+
 # -- truncation budget ------------------------------------------------------
 
 

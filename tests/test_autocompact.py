@@ -7,7 +7,7 @@ import httpx
 from openai import APIConnectionError, APIStatusError
 
 from minx.core import engine
-from minx.core.conversation import ChainState, SessionUsage, StatelessState
+from minx.core.conversation import SessionUsage, StatelessState
 from minx.settings import Settings, window_for
 
 
@@ -145,15 +145,6 @@ def test_maybe_auto_compact_noop_for_unknown_model():
     assert repl.client.responses.compact_calls == []
 
 
-def test_maybe_auto_compact_noop_outside_stateless():
-    repl = _repl(state=ChainState())
-    repl.compact_pending = True
-    repl.last_context_tokens = 999_999
-    engine.maybe_auto_compact(repl)
-    assert repl.client.responses.compact_calls == []
-    assert repl.compact_pending is False  # flag cleared, not left to fire later
-
-
 def test_maybe_auto_compact_forced_ignores_threshold():
     repl = _repl()
     repl.state.history = [{"role": "user", "content": "old"}]
@@ -210,7 +201,7 @@ def test_run_turn_overflow_without_autocompact_only_hints(capsys):
     engine.run_turn(repl, [{"role": "user", "content": "hi"}])
     fake = repl.client.responses
     assert fake.compact_calls == []
-    assert "/compact (stateless) or /new" in capsys.readouterr().out
+    assert "/compact or /new" in capsys.readouterr().out
     assert repl.state.history == [{"role": "user", "content": "old"}]
 
 

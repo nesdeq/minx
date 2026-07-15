@@ -77,8 +77,5 @@ def test_rivals_never_coexist_in_tools():
     assert s.enable_tool("shell") == "code_interpreter"  # and back
 
 
-def test_stateless_include_carries_encrypted_reasoning():
-    s = _full_settings()
-    assert "reasoning.encrypted_content" in toolkit.build_include(s)
-    s.state_mode = "chain"
-    assert "reasoning.encrypted_content" not in toolkit.build_include(s)
+def test_include_always_carries_encrypted_reasoning():
+    assert "reasoning.encrypted_content" in toolkit.build_include(_full_settings())

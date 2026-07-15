@@ -1,8 +1,8 @@
-"""Mem0Memory archive logic against a faked mem0 client: explicit get_all
-paging, id:-prefixed forget forms, and the digest tier riding FileMemory.
+"""Mem0Memory logic against a faked mem0 client: tier tagging, the digest
+view, replaces-deletion, recent listing, and id:-prefixed forget forms.
 (The real mem0 pipeline needs network and stays live-tested.)"""
 
-from minx.memory.backends import GET_ALL_TOP_K, FileMemory, Mem0Memory
+from minx.memory.backends import GET_ALL_TOP_K, RECENT_DEFAULT, Mem0Memory
 
 
 class _FakeMem:
@@ -15,7 +15,7 @@ class _FakeMem:
 
     def get_all(self, **kwargs):
         self.get_all_kwargs = kwargs
-        return {"results": list(self.results)}
+        return {"results": [m for m in self.results if m["id"] not in self.deleted]}
 
     def search(self, query, **kwargs):
         self.search_kwargs = kwargs
@@ -28,17 +28,18 @@ class _FakeMem:
         self.deleted.append(memory_id)
 
 
-def _backend(results=(), tmp_path=None):
+def _backend(results=()):
     backend = object.__new__(Mem0Memory)  # skip __init__: no network, no qdrant
     backend.mem = _FakeMem(results)
     backend.user_id = "u1"
-    if tmp_path is not None:
-        backend.file = FileMemory(tmp_path)
     return backend
 
 
-def _memory(mid, text):
-    return {"id": mid, "memory": text, "created_at": "2026-07-10T10:00:00Z"}
+def _memory(mid, text, tier=None, created="2026-07-10T10:00:00Z"):
+    item = {"id": mid, "memory": text, "created_at": created}
+    if tier:
+        item["metadata"] = {"tier": tier}
+    return item
 
 
 def test_entries_pass_explicit_top_k_and_prefix_ids():
@@ -87,20 +88,58 @@ def test_forget_scope_note_when_listing_hit_the_cap():
     assert f"checked only the first {GET_ALL_TOP_K}" in note
 
 
-def test_save_verbatim_and_core_writes_digest(tmp_path):
-    backend = _backend(tmp_path=tmp_path)
+def test_save_tags_tier_and_stores_verbatim():
+    backend = _backend()
     assert "archive" in backend.save("drinks mate", core=False)
     payload, kwargs = backend.mem.added[0]
     assert payload == "drinks mate" and kwargs["infer"] is False
-    assert backend.file.digest() is None  # core=False stays out of the digest
-    backend.save("name is Q", core=True)
-    assert backend.file.digest() == "- name is Q"
+    assert kwargs["metadata"] == {"tier": "saved"}
+    assert "core digest" in backend.save("name is Q", core=True)
+    assert backend.mem.added[1][1]["metadata"] == {"tier": "core"}
+
+
+def test_save_replaces_deletes_matching_entries_first():
+    backend = _backend([
+        _memory("a1", "User lives in the United States", tier="core"),
+        _memory("a2", "likes tea", tier="auto"),
+    ])
+    result = backend.save("User lives in Münster", core=True, replaces="United States")
+    assert "replacing 1 outdated entry" in result
+    assert backend.mem.deleted == ["a1"]
+    assert backend.mem.added[0][1]["metadata"] == {"tier": "core"}
+
+
+def test_save_replaces_reports_a_missed_needle():
+    backend = _backend([_memory("a1", "likes tea", tier="auto")])
+    assert "replacing 0 outdated entries" in backend.save("x", core=False, replaces="zebra")
+    assert backend.mem.deleted == []
+
+
+def test_save_blank_replaces_deletes_nothing():
+    backend = _backend([_memory("a1", "anything")])
+    backend.save("x", core=False, replaces="   ")
+    assert backend.mem.deleted == []  # a blank needle must not match every entry
 
 
 def test_save_empty_refused():
     backend = _backend()
     assert "nothing to save" in backend.save("   ", core=True)
     assert backend.mem.added == []
+
+
+def test_digest_is_core_tier_only_oldest_first():
+    backend = _backend([
+        _memory("a1", "newer core fact", tier="core", created="2026-07-12T09:00:00Z"),
+        _memory("a2", "archive note", tier="saved"),
+        _memory("a3", "extracted trivia", tier="auto"),
+        _memory("a4", "older core fact", tier="core", created="2026-07-01T09:00:00Z"),
+        _memory("a5", "untagged legacy entry"),
+    ])
+    assert backend.digest() == "- older core fact\n- newer core fact"
+
+
+def test_digest_empty_store_is_none():
+    assert _backend().digest() is None
 
 
 def test_search_forwards_positive_caps_only():
@@ -113,12 +152,38 @@ def test_search_forwards_positive_caps_only():
     assert "top_k" not in backend.mem.search_kwargs
 
 
-def test_search_formats_timestamps():
-    backend = _backend([_memory("a1", "likes tea")])
-    assert backend.search("tea", None) == ["[2026-07-10 10:00] likes tea"]
+def test_format_carries_timestamp_and_tier_marker():
+    backend = _backend([
+        _memory("a1", "likes tea", tier="auto"),
+        _memory("a2", "name is Q", tier="core"),
+        _memory("a3", "untagged legacy"),
+    ])
+    hits = backend.search("q", None)
+    assert hits[0] == "[2026-07-10 10:00 · auto] likes tea"
+    assert hits[1] == "[2026-07-10 10:00 · core] name is Q"
+    assert hits[2] == "[2026-07-10 10:00] untagged legacy"
 
 
-def test_digest_rides_the_file_tier(tmp_path):
-    backend = _backend(tmp_path=tmp_path)
-    backend.file.save("core fact", core=True)
-    assert backend.digest() == "- core fact"
+def test_recent_sorts_newest_first_and_caps():
+    entries = [
+        _memory(f"a{i}", f"note {i}", created=f"2026-07-{i + 1:02d}T10:00:00Z")
+        for i in range(30)
+    ]
+    backend = _backend(entries)
+    listed = backend.recent(None)
+    assert len(listed) == RECENT_DEFAULT
+    assert "note 29" in listed[0]  # newest first
+    assert len(backend.recent(3)) == 3
+    assert len(backend.recent(0)) == RECENT_DEFAULT  # nonpositive: default cap
+
+
+def test_auto_add_tags_the_auto_tier():
+    backend = _backend()
+    backend.auto_add("hello", "hi there")
+    payload, kwargs = backend.mem.added[0]
+    assert payload == [
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "hi there"},
+    ]
+    assert kwargs["infer"] is True
+    assert kwargs["metadata"] == {"tier": "auto"}

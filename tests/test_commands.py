@@ -5,7 +5,7 @@ the session. Bad input must warn and leave settings untouched."""
 from types import SimpleNamespace
 
 from minx import commands, memory
-from minx.core.conversation import ChainState, SessionUsage, StatelessState
+from minx.core.conversation import SessionUsage, StatelessState
 from minx.settings import MODEL_DATA_VERIFIED, Settings
 
 
@@ -24,7 +24,7 @@ def _repl(state=None):
 
 
 class _FakeBackend:
-    kind = "fake"
+    kind = "mem0"
 
     def __init__(self):
         self.saved = []
@@ -35,15 +35,18 @@ class _FakeBackend:
     def search(self, query, max_results):
         return [f"hit {query}"]
 
-    def save(self, text, core):
-        self.saved.append((text, core))
+    def recent(self, max_results):
+        return ["newest"]
+
+    def save(self, text, core, replaces=None):
+        self.saved.append((text, core, replaces))
         return "saved"
 
     def entries(self):
         return ["one"]
 
     def forget(self, target):
-        return "removed 1"
+        return "deleted 1 memory"
 
 
 # -- dispatch ----------------------------------------------------------------
@@ -97,25 +100,7 @@ def test_reasoning_and_stats_toggles():
     assert repl.settings.stats is True
 
 
-# -- state and model -----------------------------------------------------------
-
-
-def test_state_switch_resets_thread():
-    repl = _repl()
-    repl.client = SimpleNamespace()  # chain state never touches it
-    repl.last_context_tokens = 999
-    commands.handle(repl, "/state chain")
-    assert isinstance(repl.state, ChainState)
-    assert repl.settings.state_mode == "chain"
-    assert repl.last_context_tokens == 0
-
-
-def test_state_rejects_unknown_mode(capsys):
-    repl = _repl()
-    original = repl.state
-    commands.handle(repl, "/state warp")
-    assert repl.state is original
-    assert "expected one of" in capsys.readouterr().out
+# -- model ----------------------------------------------------------------------
 
 
 def test_model_bare_prints_verification_date(capsys):
@@ -281,10 +266,10 @@ def test_files_store_attaches():
 # -- memory -------------------------------------------------------------------
 
 
-def test_memory_disabled_warns(monkeypatch, capsys):
+def test_memory_unavailable_warns(monkeypatch, capsys):
     monkeypatch.setattr(memory, "_backend", None)
     commands.handle(_repl(), "/memory")
-    assert "memory is off" in capsys.readouterr().out
+    assert "memory backend unavailable" in capsys.readouterr().out
 
 
 def test_memory_subcommands_route(monkeypatch, capsys):
@@ -292,22 +277,22 @@ def test_memory_subcommands_route(monkeypatch, capsys):
     monkeypatch.setattr(memory, "_backend", fake)
     repl = _repl()
     commands.handle(repl, "/memory add likes tea")
-    assert fake.saved == [("likes tea", False)]
+    assert fake.saved == [("likes tea", False, None)]
     commands.handle(repl, "/memory core name is Q")
-    assert fake.saved[-1] == ("name is Q", True)
+    assert fake.saved[-1] == ("name is Q", True, None)
     commands.handle(repl, "/memory reload")
     assert repl.settings.memory_digest == "- reloaded fact"
     commands.handle(repl, "/memory search tea")
     commands.handle(repl, "/memory list")
     out = capsys.readouterr().out
-    assert "hit tea" in out and "one" in out
+    assert "hit tea" in out and "one" in out and "digest updated" in out
 
 
 def test_remember_routes_to_add(monkeypatch):
     fake = _FakeBackend()
     monkeypatch.setattr(memory, "_backend", fake)
     commands.handle(_repl(), "/remember drinks mate")
-    assert fake.saved == [("drinks mate", False)]
+    assert fake.saved == [("drinks mate", False, None)]
 
 
 # -- misc ---------------------------------------------------------------------
@@ -319,12 +304,6 @@ def test_new_resets_thread():
     repl.last_context_tokens = 123
     commands.handle(repl, "/new")
     assert repl.state.history == [] and repl.last_context_tokens == 0
-
-
-def test_compact_outside_stateless_warns(capsys):
-    repl = _repl(state=ChainState())
-    commands.handle(repl, "/compact")
-    assert "/compact works in stateless mode" in capsys.readouterr().out
 
 
 def test_compact_empty_history_short_circuits(capsys):
