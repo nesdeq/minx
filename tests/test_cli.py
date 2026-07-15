@@ -1,6 +1,9 @@
 """Flag-to-Settings translation: the single point where untrusted argv shapes
 every API call of the session, plus the startup warning for unknown models."""
 
+import sys
+import types
+
 import pytest
 
 from minx import cli
@@ -134,3 +137,105 @@ def test_warn_model_data_skips_autocompact_note_when_disabled(capsys):
     out = capsys.readouterr().out
     assert "costs will not be estimated" in out
     assert "auto-compact" not in out
+
+
+class _FakeReadline:
+    """Records the readline calls _init_readline / _save_history make."""
+
+    def __init__(self, doc="GNU readline"):
+        self.__doc__ = doc
+        self.binds = []
+        self.read_calls = []
+        self.write_calls = []
+        self.read_error = None
+        self.write_error = None
+
+    def parse_and_bind(self, spec):
+        self.binds.append(spec)
+
+    def read_history_file(self, path):
+        if self.read_error:
+            raise self.read_error
+        self.read_calls.append(str(path))
+
+    def write_history_file(self, path):
+        if self.write_error:
+            raise self.write_error
+        self.write_calls.append(str(path))
+
+
+def _use_readline(monkeypatch, fake):
+    monkeypatch.setitem(sys.modules, "readline", fake)  # guard sees it as available
+    monkeypatch.setattr(cli, "readline", fake)
+
+
+def _fake_settings(tmp_path):
+    return types.SimpleNamespace(memory_dir=tmp_path)
+
+
+def test_init_readline_binds_ctrl_r_on_libedit(tmp_path, monkeypatch):
+    fake = _FakeReadline("Importing this module enables ... libedit ...")
+    _use_readline(monkeypatch, fake)
+    path = cli._init_readline(_fake_settings(tmp_path))
+    assert fake.binds == ["bind ^R em-inc-search-prev"]
+    assert path == tmp_path / "history"
+
+
+def test_init_readline_binds_ctrl_r_on_gnu(tmp_path, monkeypatch):
+    fake = _FakeReadline("Importing this module enables ... GNU readline ...")
+    _use_readline(monkeypatch, fake)
+    cli._init_readline(_fake_settings(tmp_path))
+    assert fake.binds == ["Control-r: reverse-search-history"]
+
+
+def test_init_readline_loads_existing_history(tmp_path, monkeypatch):
+    fake = _FakeReadline("libedit")
+    _use_readline(monkeypatch, fake)
+    (tmp_path / "history").write_text("prior line\n")
+    path = cli._init_readline(_fake_settings(tmp_path))
+    assert fake.read_calls == [str(tmp_path / "history")]
+    assert path == tmp_path / "history"
+
+
+def test_init_readline_returns_path_without_existing_file(tmp_path, monkeypatch):
+    fake = _FakeReadline("libedit")
+    _use_readline(monkeypatch, fake)
+    path = cli._init_readline(_fake_settings(tmp_path))
+    assert fake.read_calls == []  # nothing to load yet
+    assert path == tmp_path / "history"  # still returned so new lines persist
+
+
+def test_init_readline_none_when_readline_missing(tmp_path, monkeypatch):
+    monkeypatch.delitem(sys.modules, "readline", raising=False)
+    assert cli._init_readline(_fake_settings(tmp_path)) is None
+
+
+def test_init_readline_warns_and_returns_none_on_read_error(tmp_path, monkeypatch, capsys):
+    fake = _FakeReadline("libedit")
+    fake.read_error = OSError("bad history file")
+    _use_readline(monkeypatch, fake)
+    (tmp_path / "history").write_text("x")
+    assert cli._init_readline(_fake_settings(tmp_path)) is None
+    assert "input history not loaded" in capsys.readouterr().out
+
+
+def test_save_history_writes_to_path(tmp_path, monkeypatch):
+    fake = _FakeReadline()
+    monkeypatch.setattr(cli, "readline", fake)
+    cli._save_history(tmp_path / "history")
+    assert fake.write_calls == [str(tmp_path / "history")]
+
+
+def test_save_history_noop_when_path_none(monkeypatch):
+    fake = _FakeReadline()
+    monkeypatch.setattr(cli, "readline", fake)
+    cli._save_history(None)
+    assert fake.write_calls == []
+
+
+def test_save_history_warns_on_write_error(tmp_path, monkeypatch, capsys):
+    fake = _FakeReadline()
+    fake.write_error = OSError("disk full")
+    monkeypatch.setattr(cli, "readline", fake)
+    cli._save_history(tmp_path / "history")
+    assert "input history not saved" in capsys.readouterr().out

@@ -321,9 +321,11 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     banner(repl)
+    history_path = _init_readline(settings)
     try:
         _repl_loop(repl)
     finally:
+        _save_history(history_path)
         memory.flush()
         _report_jobs(settings)
     if repl.usage.calls:
@@ -337,6 +339,37 @@ def _report_jobs(settings) -> None:
             f"{len(left)} background job(s) still running (detached); "
             f"logs in {settings.out_dir / 'jobs'}"
         )
+
+
+def _init_readline(settings) -> Path | None:
+    """Bind Ctrl+R to reverse search and restore past REPL lines so the search
+    spans sessions; returns the history path to save back to, or None when
+    readline is unavailable."""
+    if "readline" not in sys.modules:
+        return None
+    # libedit (the macOS default) leaves ^R unbound; GNU readline binds it already
+    if "libedit" in (readline.__doc__ or ""):
+        readline.parse_and_bind("bind ^R em-inc-search-prev")
+    else:
+        readline.parse_and_bind("Control-r: reverse-search-history")
+    path = settings.memory_dir / "history"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            readline.read_history_file(path)
+    except OSError as exc:
+        ui.warn(f"input history not loaded: {exc}")
+        return None
+    return path
+
+
+def _save_history(path: Path | None) -> None:
+    if path is None:
+        return
+    try:
+        readline.write_history_file(path)
+    except OSError as exc:
+        ui.warn(f"input history not saved: {exc}")
 
 
 def _repl_loop(repl: engine.Repl) -> None:
