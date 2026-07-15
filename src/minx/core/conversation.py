@@ -26,8 +26,6 @@ _EVICTED_STUB = (
 
 
 class StatelessState:
-    mode = "stateless"
-
     def __init__(self) -> None:
         self.history: list[dict] = []
 

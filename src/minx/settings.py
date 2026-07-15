@@ -206,7 +206,7 @@ class Settings:
     auto_compact_threshold: float = 0.8  # fraction of the context window; 0 disables auto-compaction and overflow recovery
     memory_dir: Path = field(default_factory=lambda: Path.home() / ".minx")
     memory_user: str | None = None  # mem0 user_id; defaults to the OS user
-    memory_digest: str | None = None  # loaded at startup; refresh via /memory reload
+    memory_digest: str | None = None  # loaded at startup; kept fresh by the digest listener
     usertools: bool = True  # model may create new local tools (creation always prompts)
 
     def sampling_allowed(self) -> bool:

@@ -14,6 +14,8 @@ python -m venv .venv
 export OPENAI_API_KEY=sk-...
 ```
 
+Or `./install.sh`: uv-based, and it puts a `minx` launcher in `~/.local/bin`.
+
 ## Run
 
 ```sh

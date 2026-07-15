@@ -24,8 +24,6 @@ def _repl(state=None):
 
 
 class _FakeBackend:
-    kind = "mem0"
-
     def __init__(self):
         self.saved = []
 

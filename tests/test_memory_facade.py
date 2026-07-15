@@ -12,8 +12,6 @@ from minx.settings import Settings
 
 
 class _FakeBackend:
-    kind = "mem0"
-
     def __init__(self, fail=None, slow=0.0):
         self.fail = fail
         self.slow = slow

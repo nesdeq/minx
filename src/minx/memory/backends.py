@@ -28,8 +28,6 @@ class MemoryBackendError(Exception):
 class Mem0Memory:
     """mem0 archive (embedded Qdrant, hybrid retrieval) with tiered entries."""
 
-    kind = "mem0"
-
     def __init__(self, directory: Path, user_id: str | None) -> None:
         os.environ.setdefault("MEM0_TELEMETRY", "False")  # before the import; read at module load
         # fastembed (BM25 sparse encoder) caches its model under /tmp by

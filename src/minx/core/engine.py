@@ -27,7 +27,7 @@ from minx import memory
 from minx.core import stores
 from minx.core import toolkit
 from minx import ui
-from minx.core.conversation import SessionUsage, dump_item
+from minx.core.conversation import SessionUsage, StatelessState, dump_item
 from minx.settings import Settings, window_for
 
 
@@ -37,7 +37,7 @@ class Repl:
 
     client: Any  # openai.OpenAI; duck-typed so tests can script it
     settings: Settings
-    state: Any  # one of the conversation-state strategies
+    state: StatelessState
     usage: SessionUsage
     attachments: list = field(default_factory=list)
     transcript: list = field(default_factory=list)

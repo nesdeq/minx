@@ -69,7 +69,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--stall-notice", type=float, metavar="SECONDS",
                    help="notice after this much mid-stream silence (0 disables)")
     p.add_argument("--auto-compact", type=float, metavar="FRACTION",
-                   help="compact stateless history past this fraction of the "
+                   help="compact history past this fraction of the "
                         "context window (default 0.8; 0 disables)")
     p.add_argument("--temperature", type=float, help="only honored at effort none")
     p.add_argument("--top-p", type=float, help="only honored at effort none")

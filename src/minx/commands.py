@@ -78,7 +78,7 @@ HELP = """\
 /remember <text>            shorthand for /memory add
 /jobs [id]                  background shell jobs; bare lists them, id shows the log
 /tokens                     count input tokens for the current prompt prefix
-/compact                    compact history (stateless mode only)
+/compact                    compact the conversation history
 /stats [on|off]             show or hide the per-turn token/cost line
 /usage                      session totals
 /id                         state, response ids, cache key
