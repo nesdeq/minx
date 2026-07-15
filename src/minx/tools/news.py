@@ -247,8 +247,9 @@ TOOL: dict = {
         "!news means categories=[\"news\"]); never add a category the user did "
         "not ask for, and never explain the command. It returns every story from "
         "every feed, so read the whole result and answer with a thorough rundown "
-        "that spans the breadth of what came back, grouped by theme rather than a "
-        "few bullets, naming sources in plain prose."
+        "that spans the breadth of what came back, grouped by theme under a ## "
+        "heading each, bolding the key names and numbers a reader scans for, and "
+        "naming sources in plain prose."
     ),
     "strict": True,
     "parameters": {
