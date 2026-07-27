@@ -20,8 +20,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from minx.tools import builtin_tools
 from minx import ui
+from minx.tools import builtin_tools
 
 CREATE_TOOL_DEFINITION: dict = {
     "type": "function",
@@ -264,7 +264,7 @@ def handle_create(arguments: str) -> str:
         "parameters": schema,
     }
     action = "update" if name in _registry else "create"
-    stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+    stamp = dt.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
     # Render before prompting: pprint and json both recurse, and a depth that
     # blows the stack must not do it after the user has already approved.
     try:
@@ -306,6 +306,7 @@ def run(name: str, arguments: str) -> str:
             input=arguments or "{}",
             capture_output=True,
             text=True,
+            check=False,  # the caller reports the exit code to the model
         )
     except (OSError, ValueError) as exc:
         return f"error: tool {name!r} could not be run: {type(exc).__name__}: {exc}"

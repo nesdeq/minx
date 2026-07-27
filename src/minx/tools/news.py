@@ -139,8 +139,7 @@ def _feed_domain(url: str) -> str:
         if "feedburner.com" in domain:
             return parsed.path.strip("/").split("/")[0]
         prefix = "www."
-        if domain.startswith(prefix):
-            domain = domain[len(prefix):]
+        domain = domain.removeprefix(prefix)
         parts = domain.split(".")
         return ".".join(parts[-2:]) if len(parts) > 2 else domain
     except ValueError:
@@ -260,9 +259,9 @@ def fetch_news(categories: list[str]) -> str:
         )
     # Dict-order iteration dedupes repeated categories deterministically.
     feeds: list[str] = []
-    for category in CATEGORY_FEEDS:
+    for category, urls in CATEGORY_FEEDS.items():
         if category in categories:
-            feeds.extend(CATEGORY_FEEDS[category])
+            feeds.extend(urls)
     stories, answered = _fetch_all(feeds)
     if not stories:
         return f"error: no stories retrieved ({answered}/{len(feeds)} feeds answered)"

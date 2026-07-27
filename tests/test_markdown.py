@@ -2,8 +2,8 @@
 
 import re
 
-from minx.core.markdown import MarkdownStream
 from minx import ui
+from minx.core.markdown import MarkdownStream
 
 _ANSI = re.compile(r"\033\[[0-9;]*m")
 

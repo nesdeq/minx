@@ -24,7 +24,7 @@ def test_stateless_input_is_history_plus_pending():
     user = {"role": "user", "content": "hi"}
     state.commit([user], _response("resp_1"))
     pending = [{"role": "user", "content": "again"}]
-    assert state.build_input(pending) == [user] + pending
+    assert state.build_input(pending) == [user, *pending]
     assert state.request_extras() == {"store": False}
 
 

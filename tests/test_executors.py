@@ -7,9 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from minx import ui
 from minx.settings import Settings
 from minx.tools import executors, jobs
-from minx import ui
 
 
 def _shell_item(commands, timeout_ms=None, max_output_length=None, call_id="s1"):
@@ -361,7 +361,7 @@ def test_write_atomic_drops_setuid_bits(tmp_path):
     # made the old contents privileged must not carry over to the new ones.
     target = tmp_path / "helper.sh"
     target.write_text("original\n")
-    os.chmod(target, 0o4755)
+    os.chmod(target, 0o4755)  # noqa: S103  the setuid bit is what this test is about
     executors._write_atomic(target, "replaced\n")
     assert target.read_text() == "replaced\n"
     assert (target.stat().st_mode & 0o7777) == 0o755  # setuid gone, permissions kept

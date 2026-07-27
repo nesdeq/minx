@@ -35,7 +35,7 @@ def test_usertools_off_drops_create_tool():
 
 
 def test_shell_shape_is_local_environment():
-    shell = [t for t in toolkit.build_tools(Settings()) if t["type"] == "shell"][0]
+    shell = next(t for t in toolkit.build_tools(Settings()) if t["type"] == "shell")
     assert shell == {"type": "shell", "environment": {"type": "local"}}
 
 
@@ -44,13 +44,13 @@ def test_web_search_filters_and_context():
     s.web_context_size = "high"
     s.web_allowed_domains = ["a.com"]
     s.web_blocked_domains = ["b.com"]
-    ws = [t for t in toolkit.build_tools(s) if t["type"] == "web_search"][0]
+    ws = next(t for t in toolkit.build_tools(s) if t["type"] == "web_search")
     assert ws["search_context_size"] == "high"
     assert ws["filters"] == {"allowed_domains": ["a.com"], "blocked_domains": ["b.com"]}
 
 
 def test_web_search_omits_empty_filters():
-    ws = [t for t in toolkit.build_tools(Settings()) if t["type"] == "web_search"][0]
+    ws = next(t for t in toolkit.build_tools(Settings()) if t["type"] == "web_search")
     assert "filters" not in ws and "search_context_size" not in ws
 
 
@@ -62,7 +62,7 @@ def test_image_generation_full_option_set():
     s.image.output_format = "webp"
     s.image.background = "transparent"
     s.image.input_fidelity = "high"
-    img = [t for t in toolkit.build_tools(s) if t["type"] == "image_generation"][0]
+    img = next(t for t in toolkit.build_tools(s) if t["type"] == "image_generation")
     assert img["model"] == "gpt-image-2" and img["size"] == "1024x1536"
     assert img["quality"] == "high" and img["output_format"] == "webp"
     assert img["background"] == "transparent"
@@ -70,7 +70,7 @@ def test_image_generation_full_option_set():
 
 
 def test_image_generation_defaults_omit_optionals():
-    img = [t for t in toolkit.build_tools(Settings()) if t["type"] == "image_generation"][0]
+    img = next(t for t in toolkit.build_tools(Settings()) if t["type"] == "image_generation")
     assert "model" not in img and "input_fidelity" not in img
 
 
@@ -91,10 +91,10 @@ def test_mcp_server_with_and_without_auth():
 def test_code_interpreter_memory_limit():
     s = Settings()
     s.enable_tool("code_interpreter")
-    ci = [t for t in toolkit.build_tools(s) if t["type"] == "code_interpreter"][0]
+    ci = next(t for t in toolkit.build_tools(s) if t["type"] == "code_interpreter")
     assert ci["container"] == {"type": "auto"}
     s.ci_memory_limit = "4g"
-    ci = [t for t in toolkit.build_tools(s) if t["type"] == "code_interpreter"][0]
+    ci = next(t for t in toolkit.build_tools(s) if t["type"] == "code_interpreter")
     assert ci["container"] == {"type": "auto", "memory_limit": "4g"}
 
 
@@ -103,7 +103,7 @@ def test_file_search_needs_store_ids():
     s.enable_tool("file_search")
     assert "file_search" not in _types(s)  # enabled but storeless: omitted
     s.vector_store_ids.append("vs_1")
-    fs = [t for t in toolkit.build_tools(s) if t["type"] == "file_search"][0]
+    fs = next(t for t in toolkit.build_tools(s) if t["type"] == "file_search")
     assert fs["vector_store_ids"] == ["vs_1"]
 
 

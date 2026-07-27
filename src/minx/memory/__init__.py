@@ -30,20 +30,20 @@ from minx.memory.backends import Mem0Memory, MemoryBackendError
 # a blocking acquire and a join both raise KeyboardInterrupt on Ctrl+C.
 
 __all__ = [
-    "forget",
-    "list_entries",
+    "HANDLERS",
+    "TOOL_DEFINITIONS",
     "Mem0Memory",
     "MemoryBackendError",
     "auto_add",
     "configure",
     "digest",
     "flush",
+    "forget",
     "get",
+    "list_entries",
     "set_digest_listener",
     "tool_save",
     "tool_search",
-    "TOOL_DEFINITIONS",
-    "HANDLERS",
 ]
 
 _lock = threading.Lock()

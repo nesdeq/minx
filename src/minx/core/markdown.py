@@ -49,10 +49,8 @@ def _split_row(line: str) -> list[str]:
     """Cells of one |-row: outer pipes dropped, split on raw '|' (escaped and
     code-span pipes are not special-cased; models do not emit them)."""
     stripped = line.strip()
-    if stripped.startswith("|"):
-        stripped = stripped[1:]
-    if stripped.endswith("|"):
-        stripped = stripped[:-1]
+    stripped = stripped.removeprefix("|")
+    stripped = stripped.removesuffix("|")
     return [cell.strip() for cell in stripped.split("|")]
 
 
@@ -360,7 +358,7 @@ class MarkdownStream:
             self._replay_plain(out, lines)
             return
         aligns = [_alignment(cell) for cell in rows[1]]
-        rendered = [[self._inline(cell) for cell in row] for row in [rows[0]] + rows[2:]]
+        rendered = [[self._inline(cell) for cell in row] for row in [rows[0], *rows[2:]]]
         ncols = max(len(row) for row in rendered)
         aligns += ["left"] * (ncols - len(aligns))
         widths = [0] * ncols

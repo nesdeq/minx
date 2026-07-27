@@ -69,10 +69,16 @@ def test_strip_controls_keeps_tab_and_newline():
 
 def test_strip_controls_drops_bidi_overrides():
     # A bidi override makes the displayed text diverge from the bytes that will
-    # actually run, which defeats the whole point of an approval block.
-    for ch in ("‪", "‫", "‬", "‭", "‮",
-               "⁦", "⁧", "⁨", "⁩",
-               "‎", "‏", "؜", " ", " "):
+    # actually run, which defeats the whole point of an approval block. Escapes,
+    # not literals: the characters would reorder this test's own source.
+    reordering = (
+        "\u061c",                                    # ARABIC LETTER MARK
+        "\u200e", "\u200f",                          # LRM, RLM
+        "\u202a", "\u202b", "\u202c", "\u202d", "\u202e",  # embeddings, overrides
+        "\u2066", "\u2067", "\u2068", "\u2069",      # isolates
+        "\u2028", "\u2029",                          # LINE, PARAGRAPH SEPARATOR
+    )
+    for ch in reordering:
         assert ui.strip_controls(f"echo hi{ch}rm -rf") == "echo hirm -rf"
 
 

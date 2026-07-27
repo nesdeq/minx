@@ -12,43 +12,38 @@ import sys
 from pathlib import Path
 
 try:
-    import readline  # noqa: F401  input() gains history and line editing
+    import readline
 except ImportError:
     pass
 
 from openai import APIError, APIStatusError, OpenAI, OpenAIError
 
-from minx import commands
-from minx.core import conversation
-from minx.core import engine
-from minx.core import content
-from minx import memory
-from minx import ui
-from minx.tools import jobs
-from minx.tools import usertools
+from minx import commands, memory, ui
+from minx.core import content, conversation, engine
 from minx.settings import (
     CACHE_RETENTIONS,
     DEFAULT_MODEL,
     EFFORTS,
     IMAGE_BACKGROUNDS,
-    IMAGE_FORMATS,
     IMAGE_FIDELITIES,
+    IMAGE_FORMATS,
     IMAGE_QUALITIES,
     IMAGE_SIZES,
     MODEL_DATA_VERIFIED,
-    McpServer,
     REASONING_CONTEXTS,
     SEARCH_CONTEXT_SIZES,
     SERVICE_TIERS,
     SUMMARIES,
-    Settings,
     TOOL_CHOICES,
     TOOL_KEYS,
     VERBOSITIES,
+    McpServer,
+    Settings,
     narrow_value_note,
     price_for,
     window_for,
 )
+from minx.tools import jobs, usertools
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:

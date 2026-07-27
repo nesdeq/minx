@@ -7,10 +7,8 @@ a byte-identical prefix across turns, and tool definitions are part of it.
 from __future__ import annotations
 
 from minx import memory
-from minx.tools import builtin_tools
-from minx.tools import news
-from minx.tools import usertools
 from minx.settings import Settings
+from minx.tools import builtin_tools, news, usertools
 
 
 def build_tools(settings: Settings) -> list[dict]:

@@ -19,8 +19,13 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from minx import memory
-from minx.tools import jobs
-from minx.tools import news
+from minx.tools import jobs, news
+
+# the child program _calc runs: evaluate argv[1] and print it, nothing else
+_CALC_CHILD = (
+    "import sys; from minx.tools.builtin_tools import evaluate_expression; "
+    "print(evaluate_expression(sys.argv[1]), end='')"
+)
 
 FUNCTION_DEFINITIONS: list[dict] = [
     {
@@ -194,15 +199,10 @@ def _calc(args: dict) -> str:
     # arithmetic is allowed to legitimately take.
     try:
         proc = subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                "import sys; from minx.tools.builtin_tools import evaluate_expression; "
-                "print(evaluate_expression(sys.argv[1]), end='')",
-                args["expression"],
-            ],
+            [sys.executable, "-c", _CALC_CHILD, args["expression"]],
             capture_output=True,
             text=True,
+            check=False,  # the caller reports the exit code to the model
         )
     except (OSError, ValueError) as exc:
         # the expression rides argv: an oversized one or an embedded NUL fails
@@ -276,7 +276,9 @@ def run_python(code: str) -> str:
     the child through subprocess.run and ends it.
     """
     try:
-        proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        proc = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, check=False
+        )
     except (OSError, ValueError) as exc:
         return f"error: the script could not be run: {type(exc).__name__}: {exc}"
     parts = [f"exit_code: {proc.returncode}"]

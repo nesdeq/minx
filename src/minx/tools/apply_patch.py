@@ -38,8 +38,7 @@ def _parse(diff: str) -> list[_Hunk]:
             # by exact match first and can disambiguate lines that differ only
             # in whitespace. Bare "@@" introduces an anchorless hunk.
             rest = raw[2:]
-            if rest.startswith(" "):
-                rest = rest[1:]
+            rest = rest.removeprefix(" ")
             current = _Hunk(anchor=rest or None)
             hunks.append(current)
             continue

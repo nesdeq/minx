@@ -8,23 +8,17 @@ from pathlib import Path
 
 from openai import APIError
 
-from minx.core import engine
-from minx.core import content
-from minx import memory
-from minx.core import stores
-from minx.tools import jobs
-from minx import ui
-from minx.tools import usertools
+from minx import memory, ui
+from minx.core import content, engine, stores
 from minx.settings import (
     CACHE_RETENTIONS,
     EFFORTS,
-    MODEL_DATA_VERIFIED,
     IMAGE_BACKGROUNDS,
-    IMAGE_FORMATS,
     IMAGE_FIDELITIES,
+    IMAGE_FORMATS,
     IMAGE_QUALITIES,
     IMAGE_SIZES,
-    McpServer,
+    MODEL_DATA_VERIFIED,
     REASONING_CONTEXTS,
     SEARCH_CONTEXT_SIZES,
     SERVICE_TIERS,
@@ -32,10 +26,12 @@ from minx.settings import (
     TOOL_CHOICES,
     TOOL_KEYS,
     VERBOSITIES,
+    McpServer,
     narrow_value_note,
     price_for,
     window_for,
 )
+from minx.tools import jobs, usertools
 
 
 def _bounded_float(value: str, low: float, high: float | None, label: str) -> float:

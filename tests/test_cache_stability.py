@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 from minx.core import engine, toolkit
 from minx.core.conversation import StatelessState
-from minx.settings import McpServer, Settings, TOOL_KEYS
+from minx.settings import TOOL_KEYS, McpServer, Settings
 
 
 def _full_settings() -> Settings:

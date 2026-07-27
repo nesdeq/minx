@@ -2,8 +2,8 @@
 
 import time
 
-from minx.tools import builtin_tools, jobs
 from minx import ui
+from minx.tools import builtin_tools, jobs
 
 
 def _wait(job, seconds=5.0):

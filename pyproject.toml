@@ -20,7 +20,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "ruff", "mypy"]
+# Pinned: an unpinned linter changes its own default rule set between releases,
+# so CI would go red on code nobody touched. Bump these deliberately.
+dev = ["pytest==9.1.*", "ruff==0.16.*", "mypy==2.3.*"]
 
 [project.scripts]
 minx = "minx.cli:main"
@@ -33,6 +35,43 @@ version = {attr = "minx.__version__"}
 
 [tool.ruff]
 target-version = "py310"
+
+[tool.ruff.lint]
+# Selected explicitly so a new ruff release cannot silently widen or narrow it.
+select = [
+    "E", "W", "F",      # pycodestyle, pyflakes
+    "I",                # import order
+    "UP",               # pyupgrade
+    "B",                # bugbear
+    "S",                # bandit
+    "DTZ",              # naive datetimes
+    "ISC", "PIE", "RSE", "TRY", "FURB", "PERF",
+    "PL",               # pylint
+    "RUF",
+]
+ignore = [
+    # Tool handlers return "error: ..." strings the model can react to; a bare
+    # `except Exception` at those boundaries is the design, not an oversight.
+    "BLE001",
+    "TRY003",  # the message belongs at the raise site, not in a new class
+    "TRY300",  # a return in try reads better than an else here
+    "PLR0911", "PLR0912", "PLR0915",  # dispatchers branch once per case, by design
+    "PLR2004",  # inline literals; the numbers that matter are named already
+    "E501",    # line length is not enforced; comments carry reasoning
+    "S404", "S602", "S603", "S607",  # running a shell is what the shell tool is
+    "S110",    # best-effort cleanup on a path that must not raise
+    "PERF203",  # try/except in a loop is how per-item failures stay isolated
+    "PLW0603",  # module singletons (the backend, the ui cursor state) are the design
+    "PLC0415",  # mem0 must be imported after its env vars are set, not at module load
+    "RUF001",  # the prompt glyphs are chosen, not typos
+    "TRY004",  # handle_create translates ValueError into model feedback
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = [
+    "S101",  # asserts are what a test is
+    "S311",  # fuzzing wants a fast PRNG, not a cryptographic one
+]
 
 [tool.mypy]
 # pragmatic: duck-typed SDK objects and stubless deps (feedparser, mem0)

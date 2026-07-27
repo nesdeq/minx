@@ -23,14 +23,11 @@ from typing import Any
 import httpx
 from openai import APIError, APIStatusError
 
-from minx.core import events
-from minx.tools import executors
-from minx import memory
-from minx.core import stores
-from minx.core import toolkit
-from minx import ui
+from minx import memory, ui
+from minx.core import events, stores, toolkit
 from minx.core.conversation import SessionUsage, StatelessState, dump_item
 from minx.settings import Settings, window_for
+from minx.tools import executors
 
 
 @dataclass
@@ -131,7 +128,7 @@ def _log(repl: Repl, kind: str, payload: dict) -> None:
     if not repl.settings.log_json:
         return
     if repl.log_path is None:
-        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        stamp = dt.datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
         repl.settings.out_dir.mkdir(parents=True, exist_ok=True)
         repl.log_path = repl.settings.out_dir / f"minx-{stamp}.jsonl"
         # the log is a full unredacted transcript; keep it off other accounts
@@ -145,7 +142,7 @@ def _log(repl: Repl, kind: str, payload: dict) -> None:
             else tool
             for tool in payload["tools"]
         ]
-    record = {"ts": dt.datetime.now().isoformat(), "kind": kind, "payload": payload}
+    record = {"ts": dt.datetime.now().astimezone().isoformat(), "kind": kind, "payload": payload}
     with repl.log_path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record, default=str) + "\n")
 

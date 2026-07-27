@@ -12,9 +12,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from minx.core import content
-from minx.core import markdown
 from minx import ui
+from minx.core import content, markdown
 from minx.settings import Settings
 
 
@@ -94,7 +93,7 @@ class _StallWatchdog:
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
-    def start(self) -> "_StallWatchdog":
+    def start(self) -> _StallWatchdog:
         if self.threshold > 0:
             self._thread.start()
         return self

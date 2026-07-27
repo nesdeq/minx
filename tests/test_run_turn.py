@@ -113,7 +113,7 @@ def test_interrupt_during_execution_stubs_the_dangling_call(monkeypatch, capsys)
     from minx.tools import executors
 
     def boom(work, settings):
-        raise KeyboardInterrupt()
+        raise KeyboardInterrupt
 
     monkeypatch.setattr(executors, "execute_all", boom)
     repl = _repl(script=[_Stream(_completed_events(output=[_fc_item("c7")]))])

@@ -26,12 +26,19 @@ RESET, BOLD, DIM, ITALIC = "\033[0m", "\033[1m", "\033[2m", "\033[3m"
 CYAN, YELLOW, RED, GREEN, MAGENTA = "\033[36m", "\033[33m", "\033[31m", "\033[32m", "\033[35m"
 
 # C0 controls except \t and \n, plus DEL; stripping ESC kills ANSI/OSC injection.
-# Also the Unicode bidi overrides/embeddings/isolates and the two line
-# separators: a bidi override makes displayed text diverge from the bytes that
-# will actually run, which is the whole point of an approval block (the Trojan
-# Source technique, CVE-2021-42574). Directional marks stay, they reorder nothing.
+# Then the Unicode reordering controls: a bidi override makes displayed text
+# diverge from the bytes that will actually run, which is exactly what an
+# approval block must not allow (the Trojan Source technique, CVE-2021-42574).
+# Written as escapes on purpose: the literal characters would reorder this
+# source too, for anyone reviewing the guard itself.
 _CONTROL_RE = re.compile(
-    r"[\x00-\x08\x0b-\x1f\x7f؜‎‏‪-‮⁦-⁩  ]"
+    "[\x00-\x08\x0b-\x1f\x7f"
+    "\u061c"                    # ARABIC LETTER MARK
+    "\u200e\u200f"              # LEFT-TO-RIGHT / RIGHT-TO-LEFT MARK
+    "\u202a-\u202e"             # embeddings and overrides
+    "\u2066-\u2069"             # isolates
+    "\u2028\u2029"              # LINE / PARAGRAPH SEPARATOR
+    "]"
 )
 
 

@@ -24,12 +24,9 @@ import threading
 import time
 from pathlib import Path
 
-from minx.tools import apply_patch
-from minx.tools import builtin_tools
-from minx.tools import jobs
 from minx import ui
-from minx.tools import usertools
 from minx.settings import Settings
+from minx.tools import apply_patch, builtin_tools, jobs, usertools
 
 LOCAL_TYPES = (
     "function_call",
