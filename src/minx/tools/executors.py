@@ -34,6 +34,11 @@ LOCAL_TYPES = (
 # per-stream capture bound so a runaway command cannot exhaust memory; the live tee is uncapped
 SHELL_CAPTURE_LIMIT = 2_000_000
 
+# bounded wait for the reader threads after the command exits: a grandchild that
+# inherited the pipe (`cmd &`, or a setsid escape the process-group kill misses)
+# holds it open forever, and an unbounded join would wedge the REPL with no way out
+READER_DRAIN_SECONDS = 5.0
+
 _INTERRUPT_NOTE = "interrupted by the user before this call could run"
 
 
@@ -62,15 +67,20 @@ def interrupted_outputs(items: list[dict]) -> list[dict]:
         if not isinstance(item, dict):
             continue
         itype = item.get("type")
-        if itype in ("function_call", "custom_tool_call") and (itype, item.get("call_id")) not in answered:
+        call_id = str(item.get("call_id") or "")
+        if not call_id and itype in (
+            "function_call", "custom_tool_call", "shell_call", "apply_patch_call"
+        ):
+            continue  # nothing to answer: an output must name the call it pairs with
+        if itype in ("function_call", "custom_tool_call") and (itype, call_id) not in answered:
             stubs.append(
-                {"type": f"{itype}_output", "call_id": item["call_id"], "output": _INTERRUPT_NOTE}
+                {"type": f"{itype}_output", "call_id": call_id, "output": _INTERRUPT_NOTE}
             )
-        elif itype == "shell_call" and (itype, item.get("call_id")) not in answered:
+        elif itype == "shell_call" and (itype, call_id) not in answered:
             stubs.append(
                 {
                     "type": "shell_call_output",
-                    "call_id": item["call_id"],
+                    "call_id": call_id,
                     "output": [
                         {
                             "stdout": "",
@@ -80,9 +90,9 @@ def interrupted_outputs(items: list[dict]) -> list[dict]:
                     ],
                 }
             )
-        elif itype == "apply_patch_call" and (itype, item.get("call_id")) not in answered:
-            stubs.append(_patch_output(item["call_id"], "failed", _INTERRUPT_NOTE))
-        elif itype == "mcp_approval_request" and item.get("id") not in approved:
+        elif itype == "apply_patch_call" and (itype, call_id) not in answered:
+            stubs.append(_patch_output(call_id, "failed", _INTERRUPT_NOTE))
+        elif itype == "mcp_approval_request" and item.get("id") is not None and item.get("id") not in approved:
             stubs.append(
                 {
                     "type": "mcp_approval_response",
@@ -213,8 +223,8 @@ def _shell_call(item, settings: Settings) -> dict:
             for i in range(len(commands))
         ]
     else:
-        deadline = time.monotonic() + timeout_ms / 1000 if timeout_ms else None
-        remaining_cap = max_len  # combined stdout+stderr budget for the whole call
+        # timeout_ms is a real bound at 0, not "unset": only None means no deadline
+        deadline = time.monotonic() + timeout_ms / 1000 if timeout_ms is not None else None
         interrupted = False
         for cmd in commands:
             if interrupted:
@@ -231,9 +241,8 @@ def _shell_call(item, settings: Settings) -> dict:
                 entries.append({"stdout": "", "stderr": "", "outcome": {"type": "timeout"}})
                 continue
             stdout, stderr, outcome, interrupted = _run_live(cmd, remaining)
-            stdout, stderr = _truncate_pair(stdout, stderr, remaining_cap)
-            if remaining_cap is not None:
-                remaining_cap -= len(stdout) + len(stderr)
+            # the API defines max_output_length per command, not as a shared pool
+            stdout, stderr = _truncate_pair(stdout, stderr, max_len)
             entries.append({"stdout": stdout, "stderr": stderr, "outcome": outcome})
 
     result: dict = {"type": "shell_call_output", "call_id": item.call_id, "output": entries}
@@ -292,8 +301,14 @@ def _run_live(cmd: str, timeout_s: float | None) -> tuple[str, str, dict, bool]:
         interrupted = True
         err_buf.append("[interrupted by user]\n")
         outcome = {"type": "exit", "exit_code": 130}  # 128 + SIGINT, shell convention
+    drain_deadline = time.monotonic() + READER_DRAIN_SECONDS
     for reader in readers:
-        reader.join()
+        reader.join(max(0.0, drain_deadline - time.monotonic()))
+    if any(reader.is_alive() for reader in readers):
+        err_buf.append(
+            f"\n[a surviving background process still holds this command's output pipe;"
+            f" capture stopped after {READER_DRAIN_SECONDS:g}s]\n"
+        )
     ui.ensure_line_start()
     return "".join(out_buf), "".join(err_buf), outcome, interrupted
 
@@ -319,7 +334,9 @@ def _write_atomic(path: Path, text: str) -> None:
     """Same-directory temp file plus rename: a crash mid-write never truncates
     the target; an update keeps its mode, a create gets open()'s default."""
     try:
-        mode = path.stat().st_mode
+        # permission bits only: setuid/setgid/sticky must not survive a rewrite
+        # of the file's contents by model-authored text
+        mode = path.stat().st_mode & 0o777
     except FileNotFoundError:
         umask = os.umask(0)
         os.umask(umask)
@@ -357,7 +374,9 @@ def _apply_patch_call(item, settings: Settings) -> dict:
             path.unlink()
         else:
             return _patch_output(item.call_id, "failed", f"unknown operation {op.type!r}")
-    except (OSError, apply_patch.PatchError) as exc:
+    except (OSError, ValueError, apply_patch.PatchError) as exc:
+        # ValueError covers UnicodeDecodeError: a non-UTF-8 target is a failed
+        # patch, not an unhandled crash reported to the model as an interrupt
         return _patch_output(item.call_id, "failed", f"{type(exc).__name__}: {exc}")
     ui.status(f"{op.type} applied to {op.path}")
     return _patch_output(item.call_id, "completed", f"{op.type} applied to {op.path}")

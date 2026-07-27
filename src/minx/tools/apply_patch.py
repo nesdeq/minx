@@ -43,7 +43,7 @@ def _parse(diff: str) -> list[_Hunk]:
             current = _Hunk(anchor=rest or None)
             hunks.append(current)
             continue
-        if raw.strip() == EOF_MARKER:
+        if raw.rstrip() == EOF_MARKER:  # leading space means a context line, not the marker
             if current is None:
                 raise PatchError("end-of-file marker before any hunk")
             current.eof = True
@@ -89,8 +89,12 @@ def _find_anchor(lines: list[str], anchor: str, start: int) -> int | None:
     the hunk is located by its context alone; only when no behind-match exists
     at that level is a forward occurrence a fresh anchor. Checking behind before
     scanning forward stops a later recurrence of the same anchor text from being
-    greedily re-consumed past the point an earlier hunk left the cursor."""
-    for mode in (0, 1, 2):
+    greedily re-consumed past the point an earlier hunk left the cursor.
+
+    Anchors fuzz on exact and strip only, never rstrip: the reference algorithm
+    omits that level, and a file carrying both an rstrip-match and a strip-match
+    would otherwise resolve to a different line than the emitter intended."""
+    for mode in (0, 2):
         want = _canon(anchor, mode)
         if any(_canon(line, mode) == want for line in lines[:start]):
             return None
@@ -101,7 +105,13 @@ def _find_anchor(lines: list[str], anchor: str, start: int) -> int | None:
 
 
 def apply_create(diff: str) -> str:
-    """File contents from a create_file diff, where every line is +-prefixed."""
+    """File contents from a create_file diff, where every line is +-prefixed.
+
+    Lines are joined, never terminated: a trailing newline is content the diff
+    encodes as a final bare "+", exactly as the reference algorithm reads it.
+    Appending one unconditionally would give every created file a spurious
+    blank last line.
+    """
     newline = "\r\n" if "\r\n" in diff else "\n"
     lines = diff.replace("\r\n", "\n").split("\n")
     if lines and lines[-1] == "":
@@ -111,7 +121,7 @@ def apply_create(diff: str) -> str:
         if not raw.startswith("+"):
             raise PatchError(f"create_file diff line without + prefix: {raw!r}")
         out.append(raw[1:])
-    return newline.join(out) + newline
+    return newline.join(out)
 
 
 def apply_update(original: str, diff: str) -> str:

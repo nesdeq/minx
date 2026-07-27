@@ -12,12 +12,12 @@ model-controlled URL is ever fetched.
 from __future__ import annotations
 
 import html
+import ipaddress
+import queue
 import re
-from concurrent.futures import (
-    ThreadPoolExecutor,
-    TimeoutError as FuturesTimeoutError,
-    as_completed,
-)
+import socket
+import threading
+import time
 from urllib.parse import urlparse
 
 import feedparser
@@ -32,6 +32,13 @@ USER_AGENT = (
 FEED_FETCH_TIMEOUT_SECONDS = 15.0  # per-feed HTTP budget
 FETCH_DEADLINE_SECONDS = 20.0  # wall-clock for the whole batch
 FETCH_WORKERS = 10  # parallel feed fetches
+
+# decompressed body cap per feed: httpx inflates a compressed response with no
+# bound of its own, so a hostile host can expand a small payload without limit
+FEED_BYTE_LIMIT = 10_000_000
+
+# redirect hops allowed per feed; feedburner and rss.* hosts need one or two
+FEED_MAX_REDIRECTS = 5
 
 # Curated feed tables.
 CATEGORY_FEEDS: dict[str, tuple[str, ...]] = {
@@ -116,11 +123,15 @@ _TAG_RE = re.compile(r"<[^>]+>")
 
 
 def _clean_html(text: str) -> str:
-    """Feed summaries arrive as HTML fragments: strip tags, unescape entities,
-    collapse whitespace to one line."""
+    """Feed summaries arrive as HTML fragments: unescape entities, strip tags,
+    collapse whitespace to one line.
+
+    Unescaping first is what makes the strip total: a double-encoded feed (a
+    real CMS quirk) reaches here with its markup still entity-encoded, and
+    stripping before unescaping would hand the model a live tag."""
     if not text:
         return ""
-    return " ".join(html.unescape(_TAG_RE.sub(" ", text)).split())
+    return " ".join(_TAG_RE.sub(" ", html.unescape(text)).split())
 
 
 def _feed_domain(url: str) -> str:
@@ -128,7 +139,8 @@ def _feed_domain(url: str) -> str:
     slug, others by their last two host labels."""
     try:
         parsed = urlparse(url)
-        domain = parsed.netloc
+        # hostname drops userinfo and lowercases; netloc would leak credentials
+        domain = parsed.hostname or ""
         if "feedburner.com" in domain:
             return parsed.path.strip("/").split("/")[0]
         if domain.startswith("www."):
@@ -139,16 +151,52 @@ def _feed_domain(url: str) -> str:
         return url.replace("https://", "").replace("http://", "").split("/")[0]
 
 
-def _http_get(url: str) -> str:
-    """One feed body; redirects are followed (feedburner and rss.* hosts 301)."""
-    resp = httpx.get(
-        url,
-        headers={"User-Agent": USER_AGENT},
-        timeout=FEED_FETCH_TIMEOUT_SECONDS,
-        follow_redirects=True,
+def _public_host(url: str) -> bool:
+    """True when every address the URL's host resolves to is publicly routable.
+    The feed table is a fixed allowlist, but an allowlisted host can be hijacked
+    or can redirect; without this check that host reaches loopback, RFC1918, and
+    cloud metadata endpoints on minx's behalf."""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, None)
+    except OSError:
+        return False
+    return bool(infos) and all(
+        ipaddress.ip_address(info[4][0]).is_global for info in infos
     )
-    resp.raise_for_status()
-    return resp.text
+
+
+def _http_get(url: str) -> str:
+    """One feed body. Redirects are walked by hand (feedburner and rss.* hosts
+    301) so every hop is re-checked against _public_host, and the body is read
+    under a byte cap so a compressed response cannot expand without bound."""
+    with httpx.Client(
+        follow_redirects=False, timeout=FEED_FETCH_TIMEOUT_SECONDS
+    ) as client:
+        for _ in range(FEED_MAX_REDIRECTS + 1):
+            if not _public_host(url):
+                raise ValueError(f"refusing a non-public feed host: {url}")
+            with client.stream(
+                "GET", url, headers={"User-Agent": USER_AGENT}
+            ) as resp:
+                if resp.is_redirect and resp.next_request is not None:
+                    url = str(resp.next_request.url)
+                    continue
+                resp.raise_for_status()
+                encoding = resp.encoding or "utf-8"
+                chunks: list[bytes] = []
+                size = 0
+                for chunk in resp.iter_bytes():
+                    size += len(chunk)
+                    if size > FEED_BYTE_LIMIT:
+                        raise ValueError(
+                            f"feed body exceeded {FEED_BYTE_LIMIT:,} bytes: {url}"
+                        )
+                    chunks.append(chunk)
+            return b"".join(chunks).decode(encoding, errors="replace")
+    raise ValueError(f"more than {FEED_MAX_REDIRECTS} redirects: {url}")
 
 
 def _fetch_feed(url: str) -> list[dict]:
@@ -172,24 +220,45 @@ def _fetch_feed(url: str) -> list[dict]:
 def _fetch_all(feeds: list[str]) -> tuple[list[dict], int]:
     """Fetches every feed in parallel under one wall-clock deadline; returns
     (stories in completion order, feeds answered). Failed or overdue feeds are
-    dropped and surface only in the answered count."""
+    dropped and surface only in the answered count.
+
+    The workers are daemon threads, not a ThreadPoolExecutor: the executor
+    registers an atexit hook that joins every worker it ever started, so one
+    stuck feed would hold the whole process open at exit long after the batch
+    deadline passed. A daemon thread really does die with the process."""
+    pending: queue.Queue[str] = queue.Queue()
+    for url in feeds:
+        pending.put(url)
     stories: list[dict] = []
     answered = 0
-    pool = ThreadPoolExecutor(max_workers=FETCH_WORKERS)
-    futures = [pool.submit(_fetch_feed, url) for url in feeds]
-    try:
-        for future in as_completed(futures, timeout=FETCH_DEADLINE_SECONDS):
+    lock = threading.Lock()
+
+    def worker() -> None:
+        nonlocal answered
+        while True:
             try:
-                stories.extend(future.result())
-                answered += 1
+                url = pending.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                fetched = _fetch_feed(url)
             except Exception:
-                pass  # one dead feed must not kill the batch
-    except FuturesTimeoutError:
-        pass  # overdue feeds simply go uncounted
-    finally:
-        # Never block on stragglers: a stuck fetch dies with its thread.
-        pool.shutdown(wait=False, cancel_futures=True)
-    return stories, answered
+                continue  # one dead feed must not kill the batch
+            with lock:
+                stories.extend(fetched)
+                answered += 1
+
+    workers = [
+        threading.Thread(target=worker, daemon=True)
+        for _ in range(min(FETCH_WORKERS, len(feeds)))
+    ]
+    for thread in workers:
+        thread.start()
+    deadline = time.monotonic() + FETCH_DEADLINE_SECONDS
+    for thread in workers:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    with lock:
+        return list(stories), answered
 
 
 _STORY_FIELDS = (

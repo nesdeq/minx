@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import shlex
 from pathlib import Path
 
@@ -31,9 +32,21 @@ from minx.settings import (
     TOOL_CHOICES,
     TOOL_KEYS,
     VERBOSITIES,
+    narrow_value_note,
     price_for,
     window_for,
 )
+
+
+def _bounded_float(value: str, low: float, high: float | None, label: str) -> float:
+    """Finite and in range. A nan threshold is worse than a wrong one: every
+    comparison against it is False, so the guards it feeds all fall through."""
+    number = float(value)
+    if not math.isfinite(number) or number < low or (high is not None and number > high):
+        ceiling = f" and {high:g}" if high is not None else ""
+        raise ValueError(f"{label} must be a number of at least {low:g}{ceiling}")
+    return number
+
 
 # Only the parameters POST /responses/input_tokens accepts.
 _COUNT_KEYS = (
@@ -108,6 +121,11 @@ def handle(repl, line: str) -> bool:
     except ValueError as exc:
         ui.warn(str(exc))
         return True
+    except RuntimeError as exc:
+        # Path.expanduser raises this for an unknown ~user, from /attach, /save
+        # and /files add; it must not take the session down
+        ui.error(str(exc))
+        return True
     except KeyboardInterrupt:
         ui.ensure_line_start()
         ui.warn("command interrupted")
@@ -153,6 +171,9 @@ def _choice_setter(attr: str, choices: tuple, clearable: bool = True):
         elif arg in choices:
             setattr(repl.settings, attr, arg)
             ui.status(f"{attr} = {arg}")
+            note = narrow_value_note(attr, arg)
+            if note:
+                ui.warn(note)
         else:
             ui.warn(f"expected one of {', '.join(choices)}")
 
@@ -320,11 +341,11 @@ def _set(repl, arg: str):
     s = repl.settings
     try:
         if key == "temperature":
-            s.temperature = None if value == "off" else float(value)
+            s.temperature = None if value == "off" else _bounded_float(value, 0.0, 2.0, key)
             if s.temperature is not None and not s.sampling_allowed():
                 ui.warn("temperature is honored only at reasoning effort none; pre-5.1 reasoning models reject it outright")
         elif key == "top_p":
-            s.top_p = None if value == "off" else float(value)
+            s.top_p = None if value == "off" else _bounded_float(value, 0.0, 1.0, key)
             if s.top_p is not None and not s.sampling_allowed():
                 ui.warn("top_p is honored only at reasoning effort none; pre-5.1 reasoning models reject it outright")
         elif key == "max_output_tokens":
@@ -344,6 +365,9 @@ def _set(repl, arg: str):
                 ui.warn(f"expected one of {', '.join(REASONING_CONTEXTS)}")
                 return
             s.reasoning_context = None if value == "off" else value
+            note = narrow_value_note("reasoning_context", s.reasoning_context)
+            if note:
+                ui.warn(note)
         elif key == "tool_choice":
             if value not in TOOL_CHOICES:
                 ui.warn(f"expected one of {', '.join(TOOL_CHOICES)}")
@@ -360,9 +384,14 @@ def _set(repl, arg: str):
                 return
             s.parallel_tool_calls = None if value == "off" else value == "true"
         elif key == "stall_notice":
-            s.stall_notice_seconds = 0.0 if value == "off" else float(value)
+            s.stall_notice_seconds = (
+                0.0 if value == "off" else _bounded_float(value, 0.0, None, key)
+            )
         elif key == "auto_compact":
-            s.auto_compact_threshold = 0.0 if value == "off" else float(value)
+            # a fraction of the context window, so 1.0 is the ceiling by definition
+            s.auto_compact_threshold = (
+                0.0 if value == "off" else _bounded_float(value, 0.0, 1.0, key)
+            )
         else:
             ui.warn(f"unknown key {key!r}")
             return

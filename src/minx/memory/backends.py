@@ -14,6 +14,8 @@ import os
 import warnings
 from pathlib import Path
 
+from minx import ui
+
 # one explicitly-bounded get_all call (mem0 pages at top_k, no offset); hitting it is reported
 GET_ALL_TOP_K = 1000
 
@@ -110,18 +112,31 @@ class Mem0Memory:
 
     def digest(self) -> str | None:
         """Core-tier entries as digest bullets, oldest first (stable bytes)."""
-        core = sorted(
-            (m for m in self._all() if self._tier(m) == "core"), key=self._order_key
-        )
+        found = self._all()
+        if len(found) >= GET_ALL_TOP_K:
+            # the page is capped and unordered, so core entries can fall outside
+            # it; sibling views disclose the same truncation, this one must too
+            ui.warn(
+                f"memory holds at least {GET_ALL_TOP_K} entries; the core digest is "
+                "built from a capped page and may be missing facts (/memory forget "
+                "to prune)"
+            )
+        core = sorted((m for m in found if self._tier(m) == "core"), key=self._order_key)
         return "\n".join(f"- {m.get('memory', '')}" for m in core) or None
 
     def save(self, text: str, core: bool, replaces: str | None = None) -> str:
+        """Adds first, then deletes what it supersedes.
+
+        The order is the atomicity guarantee: mem0 has no transaction, so a
+        failure between the two steps must leave the old fact standing rather
+        than a hole. Deleting first and failing on the add would destroy the
+        user's fact and store nothing in its place.
+        """
         text = " ".join(text.split())
         if not text:  # an empty entry would be undeletable noise; refuse it
             return "nothing to save (content was empty)"
-        replaced = 0
-        if replaces and replaces.strip():
-            replaced = self._delete_text_matches(replaces.strip())
+        needle = (replaces or "").strip()
+        superseded = {m["id"] for m in self._all()} if needle else set()
         # infer=False: the fact is already distilled; store it verbatim.
         self.mem.add(
             text,
@@ -129,14 +144,22 @@ class Mem0Memory:
             infer=False,
             metadata={"tier": "core" if core else "saved"},
         )
+        replaced = 0
+        if superseded:
+            # scoped to ids that predate the add, so the new entry cannot delete itself
+            replaced = self._delete_text_matches(needle, superseded)
         where = "core digest" if core else "archive"
         if replaces is None:
             return f"saved to {where}"
         return f"saved to {where}, replacing {replaced} outdated entr{'y' if replaced == 1 else 'ies'}"
 
-    def _delete_text_matches(self, needle: str) -> int:
-        lowered = needle.lower()
-        victims = [m for m in self._all() if lowered in (m.get("memory") or "").lower()]
+    def _delete_text_matches(self, needle: str, only: set[str]) -> int:
+        folded = needle.casefold()  # casefold, not lower: "Straße" must match "strasse"
+        victims = [
+            m
+            for m in self._all()
+            if m.get("id") in only and folded in (m.get("memory") or "").casefold()
+        ]
         for m in victims:
             self.mem.delete(m["id"])
         return len(victims)
@@ -169,12 +192,12 @@ class Mem0Memory:
         if not target:  # an empty needle is a substring of everything
             return "refusing to forget on an empty query (it would match every memory)"
         results = self._all()
-        if target.startswith("id:"):
+        if target[:3].casefold() == "id:":  # a copy-pasted "ID:" is the same request
             prefix = target[3:]
             victims = [m for m in results if prefix and (m.get("id") or "").startswith(prefix)]
         else:
-            lowered = target.lower()
-            victims = [m for m in results if lowered in (m.get("memory") or "").lower()]
+            folded = target.casefold()
+            victims = [m for m in results if folded in (m.get("memory") or "").casefold()]
         for m in victims:
             self.mem.delete(m["id"])
         scope = (

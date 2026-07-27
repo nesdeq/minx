@@ -8,8 +8,10 @@ from pathlib import Path
 
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 
-# the API's 50 MB per-file input bound; refuse locally before base64 inflation
+# the API's per-input bounds, checked against raw size (it bills the file, not
+# the base64 string): 50 MB for documents, 512 MB of image payload per request
 ATTACHMENT_LIMIT_BYTES = 50_000_000
+IMAGE_LIMIT_BYTES = 512_000_000
 
 
 def safe_name(name: str, fallback: str) -> str:
@@ -22,15 +24,17 @@ def safe_name(name: str, fallback: str) -> str:
 def encode_attachment(path: str | Path) -> dict:
     """Builds an input_image or input_file content part with inline base64 data."""
     p = Path(path).expanduser()
+    is_image = p.suffix.lower() in IMAGE_SUFFIXES
+    limit = IMAGE_LIMIT_BYTES if is_image else ATTACHMENT_LIMIT_BYTES
     size = p.stat().st_size
-    if size > ATTACHMENT_LIMIT_BYTES:
+    if size > limit:
         raise ValueError(
-            f"attachment is {size / 1_000_000:.0f} MB; the API caps file inputs "
-            f"at {ATTACHMENT_LIMIT_BYTES // 1_000_000} MB"
+            f"attachment is {size / 1_000_000:.0f} MB; the API caps "
+            f"{'image' if is_image else 'file'} inputs at {limit // 1_000_000} MB"
         )
     mime = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
     data = base64.b64encode(p.read_bytes()).decode("ascii")
-    if p.suffix.lower() in IMAGE_SUFFIXES:
+    if is_image:
         return {"type": "input_image", "image_url": f"data:{mime};base64,{data}"}
     return {
         "type": "input_file",

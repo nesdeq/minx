@@ -99,6 +99,59 @@ def test_strictify_rejects_non_dict_properties():
         )
 
 
+def test_strictify_types_a_node_that_only_declares_properties():
+    # Strict mode requires an explicit type on every node; closing one without
+    # adding it ships a schema the API rejects on every later call.
+    schema = {"type": "object", "properties": {"inner": {"properties": {"x": {"type": "string"}}}}}
+    usertools._strictify(schema)
+    inner = schema["properties"]["inner"]
+    assert inner["type"] == "object"
+    assert inner["additionalProperties"] is False and inner["required"] == ["x"]
+
+
+def test_strictify_recurses_into_prefix_items():
+    schema = {
+        "type": "object",
+        "properties": {
+            "tup": {"type": "array", "prefixItems": [{"type": "object", "properties": {"p": {"type": "string"}}}]}
+        },
+    }
+    usertools._strictify(schema)
+    first = schema["properties"]["tup"]["prefixItems"][0]
+    assert first["additionalProperties"] is False and first["required"] == ["p"]
+
+
+def test_strictify_rejects_a_non_dict_property_value():
+    import pytest
+    with pytest.raises(ValueError):
+        usertools._strictify({"type": "object", "properties": {"x": 5}})
+
+
+def test_strictify_rejects_keywords_the_api_refuses():
+    import pytest
+    for keyword in ("not", "if", "then", "else"):
+        with pytest.raises(ValueError):
+            usertools._strictify({"type": "object", "properties": {}, keyword: {"type": "string"}})
+
+
+def test_create_reports_unrenderable_depth_instead_of_crashing(tmp_path):
+    # _strictify's own guard trips near the recursion limit, but pprint gives out
+    # far sooner; unguarded that crashed after the user had already approved.
+    import json
+    usertools.configure(tmp_path)
+    deep = {"type": "object", "properties": {}}
+    node = deep
+    for _ in range(300):
+        node["properties"]["n"] = {"type": "object", "properties": {}}
+        node = node["properties"]["n"]
+    out = usertools.handle_create(json.dumps({
+        "name": "deeptool", "description": "d", "parameters_json": json.dumps(deep),
+        "python_code": "def run(args):\n    return ''",
+    }))
+    assert out.startswith("error:") and "deeply" in out
+    assert list(tmp_path.glob("*.py")) == []  # nothing half-written
+
+
 def test_strictify_rejects_explicit_null_properties():
     # An explicit "properties": null is malformed, not "absent": it must get the
     # same error as any other non-map, not be silently coerced to {}.

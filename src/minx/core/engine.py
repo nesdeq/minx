@@ -132,6 +132,8 @@ def _log(repl: Repl, kind: str, payload: dict) -> None:
         stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         repl.settings.out_dir.mkdir(parents=True, exist_ok=True)
         repl.log_path = repl.settings.out_dir / f"minx-{stamp}.jsonl"
+        # the log is a full unredacted transcript; keep it off other accounts
+        repl.log_path.touch(mode=0o600, exist_ok=True)
         ui.status(f"logging JSON to {repl.log_path}")
     if isinstance(payload, dict) and payload.get("tools"):
         payload = dict(payload)
@@ -202,10 +204,13 @@ def maybe_auto_compact(repl: Repl) -> None:
         ui.status("compacting history to make room...")
     else:
         threshold = repl.settings.auto_compact_threshold
-        if threshold <= 0:
+        # not (threshold > 0) rather than threshold <= 0: every comparison
+        # against a nan is False, so the plain guard would fall through and
+        # compact on every turn instead of never
+        if not threshold > 0:
             return
         window = window_for(repl.settings.model)
-        if window is None or repl.last_context_tokens < threshold * window:
+        if window is None or not repl.last_context_tokens >= threshold * window:
             return
         ui.status(
             f"auto-compacting history ({repl.last_context_tokens:,} of "

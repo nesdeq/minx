@@ -209,15 +209,25 @@ def test_shell_deadline_times_out_and_skips_rest(monkeypatch):
     assert second["stdout"] == ""  # never ran; the deadline had passed
 
 
-def test_shell_output_budget_spans_commands(monkeypatch):
+def test_shell_output_budget_applies_per_command(monkeypatch):
+    # The API defines max_output_length per command, not as one pool shared
+    # across the batch: a later command must not be starved by an earlier one.
     monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
     result = executors._shell_call(
         _shell_item(["printf abcdefgh", "printf xyz"], max_output_length=5), Settings()
     )
     first, second = result["output"]
     assert first["stdout"] == "abcde"
-    assert second["stdout"] == "" and second["stderr"] == ""
+    assert second["stdout"] == "xyz"  # its own budget, untouched by the first
     assert result["max_output_length"] == 5  # echoed back per the API contract
+
+
+def test_shell_zero_timeout_is_a_bound_not_an_absence(monkeypatch):
+    # 0 means "no time", the way max_output_length=0 means "no output"; a falsy
+    # check would read it as "unset" and run the command unbounded.
+    monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
+    result = executors._shell_call(_shell_item(["sleep 5"], timeout_ms=0), Settings())
+    assert result["output"][0]["outcome"] == {"type": "timeout"}
 
 
 def test_shell_background_hands_off_to_jobs(monkeypatch, tmp_path):
@@ -267,9 +277,9 @@ def test_interrupted_command_skips_followers(monkeypatch):
 def test_patch_create_writes_file(monkeypatch, tmp_path):
     monkeypatch.setattr(ui, "confirm", lambda *a, **k: True)
     target = tmp_path / "sub" / "new.txt"
-    result = executors._apply_patch_call(_patch_item("create_file", target, "+hello\n"), Settings())
+    result = executors._apply_patch_call(_patch_item("create_file", target, "+hello\n+"), Settings())
     assert result["status"] == "completed"
-    assert target.read_text() == "hello\n"
+    assert target.read_text() == "hello\n"  # the trailing "+" is the final newline
 
 
 def test_patch_update_applies_and_keeps_permissions(monkeypatch, tmp_path):
@@ -333,6 +343,40 @@ def test_patch_failed_replace_leaves_original_and_no_temp(monkeypatch, tmp_path)
     assert result["status"] == "failed"
     assert target.read_text() == "original\n"  # untouched by the failed write
     assert list(tmp_path.iterdir()) == [target]  # temp file cleaned up
+
+
+def test_patch_on_a_non_utf8_file_fails_it_does_not_raise(monkeypatch, tmp_path):
+    # UnicodeDecodeError is a ValueError, not an OSError: uncaught it escapes as
+    # an "unexpected error" and the model is told its patch was interrupted.
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: True)
+    target = tmp_path / "bin.dat"
+    target.write_bytes(b"\xff\xfe\x00\x01binary\x80")
+    result = executors._apply_patch_call(_patch_item("update_file", target, "-x\n+y\n"), Settings())
+    assert result["status"] == "failed" and "UnicodeDecodeError" in result["output"]
+    assert target.read_bytes() == b"\xff\xfe\x00\x01binary\x80"
+
+
+def test_write_atomic_drops_setuid_bits(tmp_path):
+    # A patch rewrites contents with model-authored text; the elevated bits that
+    # made the old contents privileged must not carry over to the new ones.
+    target = tmp_path / "helper.sh"
+    target.write_text("original\n")
+    os.chmod(target, 0o4755)
+    executors._write_atomic(target, "replaced\n")
+    assert target.read_text() == "replaced\n"
+    assert (target.stat().st_mode & 0o7777) == 0o755  # setuid gone, permissions kept
+
+
+def test_interrupted_outputs_skips_a_call_with_no_id(capsys):
+    # The membership test used .get but the stub built with [], so a call item
+    # missing its id raised KeyError instead of being skipped.
+    items = [
+        {"type": "function_call", "name": "x", "arguments": "{}"},
+        {"type": "mcp_approval_request", "server_label": "lab", "name": "t"},
+        {"type": "shell_call", "call_id": "s1", "action": {"commands": ["ls"]}},
+    ]
+    stubs = executors.interrupted_outputs(items)
+    assert [s["type"] for s in stubs] == ["shell_call_output"]
 
 
 def test_write_atomic_new_file_gets_open_default_mode(tmp_path):

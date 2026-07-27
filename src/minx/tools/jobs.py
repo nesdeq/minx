@@ -43,13 +43,18 @@ def start(commands: list[str], out_dir: Path) -> Job:
         _next_id += 1
     log_path = jobs_dir / f"job-{job_id}.log"
     log = log_path.open("wb")
-    proc = subprocess.Popen(
-        "\n".join(commands),
-        shell=True,
-        stdout=log,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,  # detached: REPL Ctrl+C and minx exit leave it running
-    )
+    try:
+        proc = subprocess.Popen(
+            "\n".join(commands),
+            shell=True,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,  # detached: REPL Ctrl+C and minx exit leave it running
+        )
+    except BaseException:  # a spawn that never happened leaves no log behind
+        log.close()
+        log_path.unlink(missing_ok=True)
+        raise
     job = Job(id=job_id, commands=commands, log_path=log_path, proc=proc, started=time.monotonic())
     with _lock:
         _jobs[job_id] = job
@@ -60,8 +65,9 @@ def start(commands: list[str], out_dir: Path) -> Job:
 def _reap(job: Job, log) -> None:
     code = job.proc.wait()
     log.close()
-    job.finished = time.monotonic()
-    job.exit_code = code
+    # one statement: describe() reads exit_code for status and finished for
+    # elapsed, and must never see one set without the other
+    job.finished, job.exit_code = time.monotonic(), code
     ui.status(f"job {job.id} finished (exit {code}); /jobs {job.id} for the log")
 
 

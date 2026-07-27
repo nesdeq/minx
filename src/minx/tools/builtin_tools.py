@@ -210,6 +210,10 @@ def _calc(args: dict) -> str:
         )
     except subprocess.TimeoutExpired:
         return f"error: calculation exceeded {CALC_TIMEOUT_SECONDS:g}s and was stopped"
+    except (OSError, ValueError) as exc:
+        # the expression rides argv: an oversized one or an embedded NUL fails
+        # at spawn, before the evaluator ever sees it
+        return f"error: expression could not be run: {type(exc).__name__}: {exc}"
     if proc.returncode != 0:
         detail = proc.stderr.strip().splitlines()
         return f"error: {detail[-1] if detail else 'evaluation failed'}"
@@ -222,12 +226,20 @@ def _check_job(args: dict) -> str:
         return f"error: no job {args['job_id']}"
     log = jobs.read_log(job)
     cap = args.get("max_output_length")
+    note = ""
     if cap is not None:
-        log = log[-cap:] if cap > 0 else ""  # cap 0 means none, not log[-0:]==all
+        if cap <= 0:  # cap 0 means none, not log[-0:]==all
+            note = f"\n[max_output_length={cap} suppressed {len(log):,} characters]"
+            log = ""
+        elif len(log) > cap:
+            # say so: slicing the tail also cuts read_log's own truncation banner
+            note = f"\n[showing the last {cap:,} of {len(log):,} characters]"
+            log = log[-cap:]
+    body = log or ("" if note else "(no output yet)")
     return (
         f"job {job.id}: {jobs.describe(job)}\n"
         f"commands: {'; '.join(job.commands)}\n"
-        f"output:\n{log or '(no output yet)'}"
+        f"output:{note}\n{body}"
     )
 
 

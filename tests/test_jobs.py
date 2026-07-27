@@ -65,6 +65,36 @@ def test_failing_job_exit_code(tmp_path, monkeypatch):
     assert job.exit_code == 3
 
 
+def test_failed_spawn_leaves_no_orphan_log(tmp_path, monkeypatch):
+    # The log is opened before Popen; a spawn that raises must not leave a file
+    # behind that no registry entry will ever point at.
+    import pytest
+
+    def boom(*args, **kwargs):
+        raise OSError("cannot spawn")
+
+    monkeypatch.setattr(jobs.subprocess, "Popen", boom)
+    with pytest.raises(OSError):
+        jobs.start(["true"], tmp_path)
+    assert list((tmp_path / "jobs").glob("*.log")) == []
+
+
+def test_check_job_says_when_it_truncated(tmp_path, monkeypatch):
+    # Slicing the tail also cuts read_log's own truncation banner, so the model
+    # would see a shortened log with nothing marking it as shortened.
+    monkeypatch.setattr(ui, "status", lambda msg: None)
+    job = jobs.start(["printf 'aaaaaaaaaaaaaaaaaaaa'"], tmp_path)
+    _wait(job)
+    capped = builtin_tools.call_function(
+        "check_job", f'{{"job_id": {job.id}, "max_output_length": 4}}'
+    )
+    assert "showing the last 4" in capped
+    zero = builtin_tools.call_function(
+        "check_job", f'{{"job_id": {job.id}, "max_output_length": 0}}'
+    )
+    assert "suppressed" in zero and "(no output yet)" not in zero
+
+
 def test_read_log_caps_to_tail(tmp_path, monkeypatch):
     from types import SimpleNamespace
 

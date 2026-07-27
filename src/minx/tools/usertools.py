@@ -180,13 +180,22 @@ def _strictify(node) -> None:
         # schema the API rejects on every call. Only an ABSENT key is defaulted
         # above, so an explicit null gets the same clear error as any non-map.
         raise ValueError("'properties' must be a JSON object")
+    for keyword in ("not", "if", "then", "else"):
+        if keyword in node:
+            raise ValueError(f"{keyword!r} is not a supported strict-mode keyword")
     if isinstance(properties, dict) and ("object" in types or declared is None):
+        if declared is None:
+            node["type"] = "object"  # strict mode requires an explicit type on every node
         node["additionalProperties"] = False
         node["required"] = list(properties)
-        for prop_schema in properties.values():
+        for name, prop_schema in properties.items():
+            if not isinstance(prop_schema, dict):
+                raise ValueError(f"property {name!r} must be a JSON object")
             _strictify(prop_schema)
     if "items" in node:
         _strictify(node["items"])
+    if isinstance(node.get("prefixItems"), list):
+        _strictify(node["prefixItems"])
     defs = node.get("$defs")
     if isinstance(defs, dict):
         for value in defs.values():
@@ -240,18 +249,22 @@ def handle_create(arguments: str) -> str:
         "parameters": schema,
     }
     action = "update" if name in _registry else "create"
-    ui.show_block(
-        json.dumps(definition, indent=2) + "\n\n" + code,
-        f"create_tool: {action} {name}",
-    )
+    stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+    # Render before prompting: pprint and json both recurse, and a depth that
+    # blows the stack must not do it after the user has already approved.
+    try:
+        body = render_tool_file(definition, code, f"{action}d {stamp}")
+        preview = json.dumps(definition, indent=2)
+    except RecursionError:
+        return "error: parameters_json is nested too deeply to render"
+    ui.show_block(preview + "\n\n" + code, f"create_tool: {action} {name}")
     # Deliberately never auto-approved: reviewing model-authored code is the
     # security boundary, --yes does not extend to it.
     if not ui.confirm(f"register tool {name!r}? it will run locally when called"):
         return "user declined to register this tool"
 
-    stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
     path = _dir / f"{name}.py"
-    path.write_text(render_tool_file(definition, code, f"{action}d {stamp}"), encoding="utf-8")
+    path.write_text(body, encoding="utf-8")
     _registry[name] = (definition, path)
     ui.status(f"tool {name} registered ({path})")
     return f"tool {name!r} is registered and callable from now on"

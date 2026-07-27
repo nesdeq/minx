@@ -77,7 +77,28 @@ def test_mcp_spec_rejects_malformed():
     with pytest.raises(ValueError):
         _settings(["--mcp", "no-url-here"])
     with pytest.raises(ValueError):
-        _settings(["--mcp", "lab=https://x;bogus=1"])
+        _settings(["--mcp", "lab=https://x;auth=t;bogus=1"])
+
+
+def test_mcp_spec_keeps_semicolons_that_belong_to_the_url():
+    # Only a known option key separates; a ";" inside the url is url.
+    s = _settings(["--mcp", "lab=https://x/a;jsessionid=9;auth=tok"])
+    server = s.mcp_servers[0]
+    assert server.url == "https://x/a;jsessionid=9"
+    assert server.authorization == "tok"
+
+
+def test_nonfinite_and_out_of_range_numbers_are_refused():
+    for argv in (
+        ["--auto-compact", "nan"],
+        ["--auto-compact", "5"],
+        ["--auto-compact", "-1"],
+        ["--stall-notice", "inf"],
+        ["--temperature", "nan"],
+        ["--top-p", "3"],
+    ):
+        with pytest.raises(ValueError):
+            _settings(argv)
 
 
 def test_vector_store_attaches_and_enables():

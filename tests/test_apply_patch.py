@@ -19,8 +19,10 @@ def farewell(name):
 
 
 def test_create_strips_plus_prefixes():
-    created = apply_patch.apply_create("+line one\n+line two\n+")
-    assert created == "line one\nline two\n\n"
+    # Lines are joined, never terminated: the trailing "+" IS the final newline.
+    # Appending one as well would give every created file a blank last line.
+    assert apply_patch.apply_create("+line one\n+line two\n+") == "line one\nline two\n"
+    assert apply_patch.apply_create("+line one\n+line two") == "line one\nline two"
 
 
 def test_create_rejects_unprefixed_lines():
@@ -100,7 +102,24 @@ def test_crlf_file_keeps_consistent_line_endings():
 
 
 def test_crlf_create_uses_crlf():
-    assert apply_patch.apply_create("+a\r\n+b\r\n") == "a\r\nb\r\n"
+    assert apply_patch.apply_create("+a\r\n+b\r\n") == "a\r\nb"
+    assert apply_patch.apply_create("+a\r\n+b\r\n+") == "a\r\nb\r\n"
+
+
+def test_eof_marker_as_file_content_is_context_not_a_marker():
+    # A context line whose text is the marker carries the leading kind space;
+    # only a bare marker line ends a hunk, so this patch must apply, not raise.
+    original = "a\n*** End of File\nb\n"
+    diff = "@@\n a\n *** End of File\n-b\n+B\n"
+    assert apply_patch.apply_update(original, diff) == "a\n*** End of File\nB\n"
+
+
+def test_anchor_never_fuzzes_at_the_rstrip_level():
+    # Two candidate anchors, one matching only after rstrip and one only after
+    # strip. The reference algorithm skips the rstrip pass, so the strip match
+    # wins; fuzzing at rstrip would silently place the edit at the other line.
+    original = "  foo\nX\nfoo  \nX\n"
+    assert apply_patch.apply_update(original, "@@ foo\n X\n+INS\n") == "  foo\nX\nINS\nfoo  \nX\n"
 
 
 def test_fuzzy_context_keeps_source_bytes():
@@ -187,6 +206,35 @@ def test_fuzz_round_trip_generated_diffs():
             continue
         patched = apply_patch.apply_update("\n".join(before) + "\n", _v4a(before, after))
         assert patched == "\n".join(after) + "\n", f"trial {trial} diverged"
+
+
+def test_fuzz_duplicate_lines_apply_without_corruption():
+    """Files drawn from a tiny alphabet, where the generators above cannot reach.
+
+    A context block can then occur more than once, so the diff is genuinely
+    ambiguous and 'first match from the cursor' may legally land somewhere other
+    than where difflib meant. The result is therefore not comparable to `after`;
+    what must hold is that the patch applies and moves exactly as many lines as
+    the hunks say, never dropping or duplicating any.
+    """
+    rng = random.Random(4242)
+    fresh = itertools.count()
+    for trial in range(300):
+        alphabet = [f"L{i}" for i in range(rng.randint(2, 5))]
+        before = [rng.choice(alphabet) for _ in range(rng.randint(2, 20))]
+        after = _mutate(before, rng, fresh)
+        if after == before:
+            continue
+        diff = _v4a(before, after)
+        patched = apply_patch.apply_update("\n".join(before) + "\n", diff)
+        delta = sum(
+            line.startswith("+") - line.startswith("-")
+            for line in diff.split("\n")
+            if not line.startswith("@@")
+        )
+        assert len(patched.split("\n")) == len(before) + 1 + delta, f"trial {trial}"
+        for inserted in (line[1:] for line in diff.split("\n") if line.startswith("+")):
+            assert inserted in patched, f"trial {trial} lost {inserted!r}"
 
 
 def test_fuzz_round_trip_crlf_files():

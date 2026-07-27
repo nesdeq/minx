@@ -228,10 +228,18 @@ def flush() -> None:
                 f"{hung} memory write(s) still hung after {FLUSH_JOIN_SECONDS:g}s; abandoned"
             )
     if _backend is not None:
+        # close under the lock: tearing the store down beneath an abandoned
+        # write leaves that thread writing into a half-closed backend
+        held = _lock.acquire(timeout=LOCK_WAIT_SECONDS)
+        if not held:
+            ui.warn("a memory write is still in flight; closing the store anyway")
         try:
             _backend.close()
         except Exception as exc:
             ui.warn(f"memory close failed: {type(exc).__name__}: {exc}")
+        finally:
+            if held:
+                _lock.release()
 
 
 TOOL_DEFINITIONS: list[dict] = [

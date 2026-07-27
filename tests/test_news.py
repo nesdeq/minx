@@ -53,6 +53,45 @@ def test_clean_html_strips_tags_entities_whitespace():
     assert news._clean_html("   ") == ""
 
 
+def test_clean_html_unescapes_before_stripping():
+    # A double-encoded feed reaches here with its markup still entity-encoded;
+    # stripping first would unescape a live tag straight into the model's context.
+    cleaned = news._clean_html("Tip: &lt;script&gt;alert(1)&lt;/script&gt; is bad")
+    assert cleaned == "Tip: alert(1) is bad"  # tag neutralized, its text kept
+    assert "<script>" not in cleaned
+
+
+def test_feed_domain_drops_credentials_and_folds_case():
+    assert news._feed_domain("https://user:pass@example.com/feed") == "example.com"
+    assert news._feed_domain("https://WWW.Wired.COM/feed/rss") == "wired.com"
+
+
+def test_public_host_rejects_private_and_non_http_targets():
+    # The feed table is a fixed allowlist, but an allowlisted host can redirect;
+    # every hop is re-checked so it cannot reach loopback or link-local space.
+    assert not news._public_host("http://127.0.0.1/feed")
+    assert not news._public_host("http://169.254.169.254/latest/meta-data/")
+    assert not news._public_host("http://[::1]/feed")
+    assert not news._public_host("file:///etc/passwd")
+    assert not news._public_host("https://")
+
+
+def test_fetch_workers_are_daemon_threads(monkeypatch):
+    # A ThreadPoolExecutor joins every worker it ever started at interpreter
+    # exit, so one stuck feed would hold the process open past the deadline.
+    import threading
+
+    seen = []
+
+    def slow(url):
+        seen.append(threading.current_thread().daemon)
+        return [_story(1)]
+
+    monkeypatch.setattr(news, "_fetch_feed", slow)
+    news._fetch_all(["https://a.example/f", "https://b.example/f"])
+    assert seen and all(seen)
+
+
 def test_feed_domain_www_and_subdomain_collapse():
     assert news._feed_domain("https://www.wired.com/feed/rss") == "wired.com"
     assert news._feed_domain("https://feeds.arstechnica.com/arstechnica/index") == "arstechnica.com"

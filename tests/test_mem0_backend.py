@@ -109,6 +109,55 @@ def test_save_replaces_deletes_matching_entries_first():
     assert backend.mem.added[0][1]["metadata"] == {"tier": "core"}
 
 
+def test_save_adds_before_deleting_so_a_failed_add_keeps_the_old_fact():
+    # mem0 has no transaction: deleting first and failing on the add would
+    # destroy the user's fact and store nothing in its place.
+    backend = _backend([_memory("a1", "favorite language is Python", tier="core")])
+
+    def boom(payload, **kwargs):
+        raise RuntimeError("embedding endpoint down")
+
+    backend.mem.add = boom
+    try:
+        backend.save("favorite language is Rust", core=True, replaces="Python")
+    except RuntimeError:
+        pass
+    assert backend.mem.deleted == []  # the old fact is still there to correct later
+
+
+def test_save_replaces_cannot_delete_the_entry_it_just_wrote():
+    # The new text contains the needle; supersession is scoped to ids that
+    # predate the add, so it removes the old entry and not the new one.
+    backend = _backend([_memory("a1", "lives in Berlin", tier="core")])
+    result = backend.save("lives in Berlin-Mitte now", core=True, replaces="Berlin")
+    assert "replacing 1 outdated entry" in result
+    assert backend.mem.deleted == ["a1"]
+
+
+def test_supersession_and_forget_fold_case_fully():
+    # .lower() leaves ß alone; .casefold() expands it, which is why caseless
+    # matching needs casefold.
+    backend = _backend([_memory("a1", "surname is Straße", tier="saved")])
+    assert "replacing 1 outdated entry" in backend.save("surname is Meyer", False, "strasse")
+    assert backend.mem.deleted == ["a1"]
+
+
+def test_forget_id_prefix_is_case_insensitive():
+    # A copy-pasted "ID:" is the same request; falling through to text matching
+    # made it a silent no-op.
+    backend = _backend([_memory("abc111", "note about zebras")])
+    assert "deleted 1" in backend.forget("ID:abc")
+    assert backend.mem.deleted == ["abc111"]
+
+
+def test_digest_discloses_a_capped_page(capsys):
+    # entries() and forget() both warn when the page is full; a digest built
+    # from the same capped page silently dropping core facts must warn too.
+    full = [_memory(f"id{i}", "filler", tier="auto") for i in range(GET_ALL_TOP_K)]
+    _backend(full).digest()
+    assert "capped page" in capsys.readouterr().out
+
+
 def test_save_replaces_reports_a_missed_needle():
     backend = _backend([_memory("a1", "likes tea", tier="auto")])
     assert "replacing 0 outdated entries" in backend.save("x", core=False, replaces="zebra")

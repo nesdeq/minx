@@ -7,6 +7,7 @@ Defaults to gpt-5.1. Reads OPENAI_API_KEY from the environment.
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from pathlib import Path
 
@@ -44,6 +45,7 @@ from minx.settings import (
     TOOL_CHOICES,
     TOOL_KEYS,
     VERBOSITIES,
+    narrow_value_note,
     price_for,
     window_for,
 )
@@ -114,6 +116,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def _parse_mcp(spec: str) -> McpServer:
     head, *rest = spec.split(";")
+    # a ";" inside the url is part of the url; only a known option key separates
+    while rest and not rest[0].startswith(("auth=", "approve=")):
+        head += ";" + rest.pop(0)
     label, sep, url = head.partition("=")
     if not sep or not label or not url:
         raise ValueError(f"--mcp expects LABEL=URL, got {spec!r}")
@@ -129,6 +134,15 @@ def _parse_mcp(spec: str) -> McpServer:
     return server
 
 
+def _finite(number: float, low: float, high: float | None, flag: str) -> float:
+    """argparse's float accepts nan and inf; a nan threshold defeats every
+    comparison guard downstream instead of disabling the feature."""
+    if not math.isfinite(number) or number < low or (high is not None and number > high):
+        ceiling = f" and {high:g}" if high is not None else ""
+        raise ValueError(f"{flag} must be a number of at least {low:g}{ceiling}")
+    return number
+
+
 def build_settings(args: argparse.Namespace) -> Settings:
     s = Settings()
     if args.model:
@@ -139,20 +153,27 @@ def build_settings(args: argparse.Namespace) -> Settings:
         s.instructions = Path(args.system_file).expanduser().read_text(encoding="utf-8")
     if args.effort:
         s.effort = args.effort
+        note = narrow_value_note("effort", s.effort)
+        if note:
+            ui.warn(note)
     if args.verbosity:
         s.verbosity = args.verbosity
     if args.summary:
         s.summary = args.summary
     if args.reasoning_context:
         s.reasoning_context = args.reasoning_context
+        note = narrow_value_note("reasoning_context", s.reasoning_context)
+        if note:
+            ui.warn(note)
     if args.stall_notice is not None:
-        s.stall_notice_seconds = args.stall_notice
+        s.stall_notice_seconds = _finite(args.stall_notice, 0.0, None, "--stall-notice")
     if args.auto_compact is not None:
-        s.auto_compact_threshold = args.auto_compact
+        # a fraction of the context window, so 1.0 is the ceiling by definition
+        s.auto_compact_threshold = _finite(args.auto_compact, 0.0, 1.0, "--auto-compact")
     if args.temperature is not None:
-        s.temperature = args.temperature
+        s.temperature = _finite(args.temperature, 0.0, 2.0, "--temperature")
     if args.top_p is not None:
-        s.top_p = args.top_p
+        s.top_p = _finite(args.top_p, 0.0, 1.0, "--top-p")
     if args.max_output_tokens is not None:
         s.max_output_tokens = args.max_output_tokens
     if args.service_tier:
@@ -244,7 +265,8 @@ def main(argv: list[str] | None = None) -> None:
         ui.set_color(False)
     try:
         settings = build_settings(args)
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, RuntimeError) as exc:
+        # RuntimeError: Path.expanduser on an unknown ~user, via --system-file
         ui.error(str(exc))
         sys.exit(2)
     try:
@@ -360,8 +382,13 @@ def _repl_loop(repl: engine.Repl) -> None:
         if not line:
             continue
         if line.startswith("/"):
-            if not commands.handle(repl, line):
-                break
+            try:
+                if not commands.handle(repl, line):
+                    break
+            except Exception as exc:
+                # last resort: no command may take the session down
+                ui.ensure_line_start()
+                ui.error(f"unexpected error: {type(exc).__name__}: {exc}")
             continue
         repl.transcript.append(("you", line))
         items = [content.user_message(line, repl.attachments)]

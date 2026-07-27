@@ -1,4 +1,6 @@
-"""Sources-block wrapping helpers."""
+"""Sources-block wrapping helpers, control stripping, and cost arithmetic."""
+
+import pytest
 
 from minx import ui
 
@@ -63,6 +65,49 @@ def test_print_citations_puts_url_on_its_own_line(capsys):
 
 def test_strip_controls_keeps_tab_and_newline():
     assert ui.strip_controls("a\tb\nc\x1b\x00\x7f") == "a\tb\nc"
+
+
+def test_strip_controls_drops_bidi_overrides():
+    # A bidi override makes the displayed text diverge from the bytes that will
+    # actually run, which defeats the whole point of an approval block.
+    for ch in ("‪", "‫", "‬", "‭", "‮",
+               "⁦", "⁧", "⁨", "⁩",
+               "‎", "‏", "؜", " ", " "):
+        assert ui.strip_controls(f"echo hi{ch}rm -rf") == "echo hirm -rf"
+
+
+def test_strip_controls_keeps_ordinary_text():
+    # Only reordering controls go; joiners and real script characters stay.
+    assert ui.strip_controls("naïve 日本語 👨‍👩‍👧 ｱ") == "naïve 日本語 👨‍👩‍👧 ｱ"
+
+
+def _usage(input_tokens, output_tokens, cached=0):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        input_tokens_details=SimpleNamespace(cached_tokens=cached),
+        output_tokens_details=SimpleNamespace(reasoning_tokens=0),
+    )
+
+
+def test_turn_cost_uses_the_long_context_tier_past_the_threshold():
+    from minx.settings import LONG_CONTEXT_THRESHOLD
+
+    short = ui.turn_cost(_usage(LONG_CONTEXT_THRESHOLD, 1_000), "gpt-5.5")
+    long = ui.turn_cost(_usage(LONG_CONTEXT_THRESHOLD + 1, 1_000), "gpt-5.5")
+    assert short == pytest.approx(272_000 / 1e6 * 5.00 + 1_000 / 1e6 * 30.00)
+    assert long == pytest.approx(272_001 / 1e6 * 10.00 + 1_000 / 1e6 * 45.00)
+    # a model without a second tier bills one flat rate at any size
+    assert ui.turn_cost(_usage(400_000, 0), "gpt-5.1") == pytest.approx(400_000 / 1e6 * 1.25)
+
+
+def test_turn_cost_never_goes_negative_on_a_bad_cached_count():
+    # cached_tokens is a subset of input_tokens; a count above the total would
+    # price the turn negative and silently deflate the session estimate.
+    cost = ui.turn_cost(_usage(50, 0, cached=2_000_000), "gpt-5.1")
+    assert cost == pytest.approx(50 / 1e6 * 0.125)
 
 
 def test_line_helpers_strip_escape_sequences(capsys):

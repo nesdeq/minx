@@ -40,6 +40,7 @@ _ANSI_RE = re.compile(r"\033\[[0-9;]*m")
 
 # OpenAI citation tokens (\ue200 opens, \ue201 closes) render invisibly; drop the span
 _CITE_OPEN, _CITE_CLOSE = "", ""
+_CITE_MARKS = re.compile(r"[-]")  # open, close, and the source separator between them
 
 
 def _split_row(line: str) -> list[str]:
@@ -131,12 +132,23 @@ class MarkdownStream:
             text = text[close_at + 1:]
         return "".join(out)
 
+    def _release_cite_hold(self) -> str:
+        """An unclosed citation span is text, not a token: strip the delimiters
+        and keep the words. Holding it silently would swallow every later chunk
+        of the message, since _decite prepends the hold to each one."""
+        held = self._cite_hold
+        self._cite_hold = ""
+        return _CITE_MARKS.sub("", held)
+
     def flush(self) -> str:
         """Emits any held tail, closes open styles, resets for the next message."""
+        held = self._release_cite_hold()
         if not self.color:
-            self._cite_hold = ""
-            return ""
+            return held
         out: list[str] = [self._drain(final=True)]
+        if held:
+            self._buf = held
+            out.append(self._drain(final=True))
         if self._table is not None:  # the stream ended inside a table
             self._emit_table(out)
         if self._link == _LINK_LABEL:  # dangling "[label" was never a link

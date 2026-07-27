@@ -266,6 +266,23 @@ def test_citation_split_across_deltas_is_invariant():
         assert visible(md.feed(s[:cut]) + md.feed(s[cut:]) + md.flush()) == ref
 
 
+def test_unterminated_citation_releases_the_rest_of_the_message():
+    # An unclosed token makes _decite hold every later chunk; dropping the hold
+    # at flush would silently erase the whole tail of the reply.
+    md = MarkdownStream(color=True)
+    out = md.feed("Revenue rose " + _CITE_OPEN + "cite" + _CITE_DELIM + "reuters.com")
+    out += md.feed(", beating forecasts.")
+    out += md.flush()
+    assert "beating forecasts." in visible(out)
+    assert _CITE_OPEN not in out and _CITE_CLOSE not in out
+
+
+def test_unterminated_citation_releases_in_no_color_mode_too():
+    md = MarkdownStream(color=False)
+    out = md.feed("a" + _CITE_OPEN + "cite") + md.feed("rest of the message")
+    assert "rest of the message" in out + md.flush()
+
+
 def test_citation_stripped_in_no_color_passthrough():
     md = MarkdownStream(color=False)
     assert md.feed("x" + _cite("src") + "y") == "xy"

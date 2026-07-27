@@ -67,6 +67,35 @@ def test_os_errors_are_reported_not_raised(capsys):
     assert repl.attachments == []
 
 
+def test_unknown_home_directory_is_reported_not_raised(capsys):
+    # Path.expanduser raises RuntimeError for an unknown ~user, which is in none
+    # of the usual except clauses; a typo must not end the session.
+    repl = _repl()
+    for line in ("/attach ~nosuchuser123456xyz/x.png", "/save ~nosuchuser123456xyz/t.txt"):
+        assert commands.handle(repl, line) is True
+    assert "✗" in capsys.readouterr().out
+
+
+def test_set_refuses_nonfinite_and_out_of_range_numbers(capsys):
+    # A nan threshold is worse than a wrong one: every comparison against it is
+    # False, so maybe_auto_compact's guards all fall through and it fires always.
+    repl = _repl()
+    defaults = Settings()
+    for line in (
+        "/set auto_compact nan",
+        "/set auto_compact 5",
+        "/set auto_compact -1",
+        "/set stall_notice inf",
+        "/set temperature nan",
+        "/set top_p 3",
+    ):
+        commands.handle(repl, line)
+    assert repl.settings.auto_compact_threshold == defaults.auto_compact_threshold
+    assert repl.settings.stall_notice_seconds == defaults.stall_notice_seconds
+    assert repl.settings.temperature is None and repl.settings.top_p is None
+    assert capsys.readouterr().out.count("!") >= 6
+
+
 # -- choice and bool setters --------------------------------------------------
 
 

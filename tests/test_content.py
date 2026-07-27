@@ -30,6 +30,22 @@ def test_encode_attachment_unknown_type_falls_back_to_octet_stream(tmp_path):
     assert part["file_data"].startswith("data:application/octet-stream;base64,")
 
 
+def test_image_and_file_inputs_have_their_own_limits(tmp_path, monkeypatch):
+    # The API caps documents at 50 MB and image payload at 512 MB; one blanket
+    # constant refuses images the API would happily take.
+    monkeypatch.setattr(content, "ATTACHMENT_LIMIT_BYTES", 4)
+    monkeypatch.setattr(content, "IMAGE_LIMIT_BYTES", 64)
+    img = tmp_path / "pic.png"
+    img.write_bytes(b"\x89PNG" * 4)  # 16 bytes: over the file cap, under the image cap
+    assert content.encode_attachment(img)["type"] == "input_image"
+    doc = tmp_path / "doc.pdf"
+    doc.write_bytes(b"%PDF" * 4)
+    import pytest
+
+    with pytest.raises(ValueError, match="file inputs"):
+        content.encode_attachment(doc)
+
+
 def test_encode_attachment_refuses_oversized_files(tmp_path, monkeypatch):
     monkeypatch.setattr(content, "ATTACHMENT_LIMIT_BYTES", 4)
     p = tmp_path / "big.pdf"

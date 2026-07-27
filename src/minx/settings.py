@@ -130,7 +130,7 @@ EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 VERBOSITIES = ("low", "medium", "high")
 SUMMARIES = ("auto", "concise", "detailed")
 REASONING_CONTEXTS = ("auto", "current_turn", "all_turns")
-SERVICE_TIERS = ("auto", "default", "flex", "scale", "priority")
+SERVICE_TIERS = ("auto", "default", "flex", "priority")
 CACHE_RETENTIONS = ("in_memory", "24h")
 TOOL_CHOICES = ("auto", "required", "none")
 SEARCH_CONTEXT_SIZES = ("low", "medium", "high")
@@ -188,8 +188,37 @@ PRICES: dict[str, tuple[float, float | None, float]] = {
     "gpt-5.5-pro": (30.00, None, 180.00),
 }
 
+# Past this many input tokens the wide-window models bill a second rate tier for
+# the whole request; models absent from LONG_CONTEXT_PRICES bill one flat rate.
+LONG_CONTEXT_THRESHOLD = 272_000
+
+# USD per 1M tokens (input, cached input, output) above LONG_CONTEXT_THRESHOLD.
+LONG_CONTEXT_PRICES: dict[str, tuple[float, float | None, float]] = {
+    "gpt-5.4": (5.00, 0.50, 22.50),
+    "gpt-5.4-pro": (60.00, None, 270.00),
+    "gpt-5.5": (10.00, 1.00, 45.00),
+    "gpt-5.5-pro": (60.00, None, 270.00),
+}
+
 # $10.00 per 1k web search tool calls, all models.
 WEB_SEARCH_PRICE_PER_CALL = 10.00 / 1000
+
+# Vocabulary values the API accepts only on some model generations. Membership
+# alone cannot validate them, so the setter warns instead of failing at send time.
+NARROW_VALUES: dict[str, dict[str, str]] = {
+    "effort": {
+        "minimal": "exists only on the gpt-5 generation",
+        "xhigh": "exists only on models after gpt-5.1-codex-max",
+    },
+    "reasoning_context": {"all_turns": "is rejected by gpt-5.1"},
+}
+
+
+def narrow_value_note(field: str, value: str | None) -> str | None:
+    """Warning text for a value whose model support is narrower than the
+    vocabulary, or None when the value is universally accepted."""
+    reason = NARROW_VALUES.get(field, {}).get(value or "")
+    return f"{field}={value} {reason}; the request fails on models without it" if reason else None
 
 # Context windows (total input+output tokens) per model, same ids as PRICES;
 # values mirror the model table in docs/docu_openai.md.
@@ -215,9 +244,13 @@ _TOOL_RIVALS = {"code_interpreter": "shell", "shell": "code_interpreter"}
 _SNAPSHOT_SUFFIX = re.compile(r"-\d{4}-\d{2}-\d{2}$")
 
 
-def price_for(model: str) -> tuple[float, float | None, float] | None:
-    """Per-token pricing lookup that tolerates dated snapshot ids."""
-    return PRICES.get(model) or PRICES.get(_SNAPSHOT_SUFFIX.sub("", model))
+def price_for(model: str, input_tokens: int = 0) -> tuple[float, float | None, float] | None:
+    """Per-token pricing lookup that tolerates dated snapshot ids, and returns
+    the long-context tier once a request crosses LONG_CONTEXT_THRESHOLD."""
+    base = model if model in PRICES else _SNAPSHOT_SUFFIX.sub("", model)
+    if input_tokens > LONG_CONTEXT_THRESHOLD and base in LONG_CONTEXT_PRICES:
+        return LONG_CONTEXT_PRICES[base]
+    return PRICES.get(base)
 
 
 def window_for(model: str) -> int | None:

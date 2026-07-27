@@ -25,13 +25,19 @@ _write_lock = threading.RLock()
 RESET, BOLD, DIM, ITALIC = "\033[0m", "\033[1m", "\033[2m", "\033[3m"
 CYAN, YELLOW, RED, GREEN, MAGENTA = "\033[36m", "\033[33m", "\033[31m", "\033[32m", "\033[35m"
 
-# C0 controls except \t and \n, plus DEL; stripping ESC kills ANSI/OSC injection
-_CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+# C0 controls except \t and \n, plus DEL; stripping ESC kills ANSI/OSC injection.
+# Also the Unicode bidi overrides/embeddings/isolates and the two line
+# separators: a bidi override makes displayed text diverge from the bytes that
+# will actually run, which is the whole point of an approval block (the Trojan
+# Source technique, CVE-2021-42574). Directional marks stay, they reorder nothing.
+_CONTROL_RE = re.compile(
+    r"[\x00-\x08\x0b-\x1f\x7f؜‎‏‪-‮⁦-⁩  ]"
+)
 
 
 def strip_controls(text: str) -> str:
-    """Drops control bytes from untrusted text so relayed content cannot
-    inject terminal escapes; \\t and \\n pass through."""
+    """Drops control characters from untrusted text so relayed content cannot
+    inject terminal escapes or reorder what the user reads; \\t and \\n pass through."""
     return _CONTROL_RE.sub("", text)
 
 
@@ -228,12 +234,12 @@ def print_citations(citations: list[dict]) -> None:
     for c in citations:
         kind = c.get("type")
         if kind == "url_citation" and c.get("url"):
-            # titles and urls are web-controlled; strip before they hit the terminal
-            url = strip_controls(c["url"])
-            urls.setdefault(url, strip_controls(c.get("title") or url))
+            # titles and urls are web-controlled; coerce and strip before the terminal
+            url = strip_controls(str(c["url"]))
+            urls.setdefault(url, strip_controls(str(c.get("title") or url)))
         elif kind in ("file_citation", "container_file_citation"):
-            fid = strip_controls(c.get("file_id", ""))
-            cited_files.setdefault(fid, strip_controls(c.get("filename") or fid))
+            fid = strip_controls(str(c.get("file_id", "")))
+            cited_files.setdefault(fid, strip_controls(str(c.get("filename") or fid)))
     if urls:
         _line(paint("  sources:", DIM))
         width = wrap_width()
@@ -268,11 +274,16 @@ def print_usage(usage, model: str, web_calls: int, session_cost: float | None) -
 
 def turn_cost(usage, model: str, web_calls: int = 0) -> float | None:
     """USD estimate for one turn; None when the model has no price entry."""
-    prices = price_for(model)
-    if prices is None or usage is None:
+    if usage is None:
+        return None
+    prices = price_for(model, usage.input_tokens)  # picks the long-context tier when it applies
+    if prices is None:
         return None
     per_in, per_cached, per_out = prices
     cached = getattr(usage.input_tokens_details, "cached_tokens", 0) or 0
+    # cached tokens are a subset of input_tokens; a count above the total would
+    # price the turn negative and silently deflate the session estimate
+    cached = min(max(cached, 0), usage.input_tokens)
     uncached = usage.input_tokens - cached
     cost = uncached / 1e6 * per_in + usage.output_tokens / 1e6 * per_out
     cost += cached / 1e6 * (per_cached if per_cached is not None else per_in)
