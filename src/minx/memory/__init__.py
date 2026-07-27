@@ -18,19 +18,16 @@ thread and embedded Qdrant is not safe for concurrent use.
 from __future__ import annotations
 
 import threading
-import time
 from collections.abc import Callable
 
 from minx import ui
 from minx.memory.backends import Mem0Memory, MemoryBackendError
 
-# bounds exit against a wedged write; unfinished daemon threads die with the process
-FLUSH_JOIN_SECONDS = 90.0
-
-# bounded lock wait; interactive callers get a busy error instead of a frozen REPL
-LOCK_WAIT_SECONDS = 45.0
-
-_BUSY = "error: memory is busy (a background write is in flight); try again shortly"
+# The lock is taken without a deadline, and flush joins without one. A guessed
+# span cannot tell "slow" from "wedged", so it only decides how long to wait
+# before being wrong either way. What actually bounds these is the HTTP call
+# underneath (the OpenAI client's own timeout) and, failing that, the user:
+# a blocking acquire and a join both raise KeyboardInterrupt on Ctrl+C.
 
 __all__ = [
     "forget",
@@ -85,20 +82,17 @@ def set_digest_listener(listener: Callable[[str | None], None] | None) -> None:
 
 
 def digest() -> str | None:
-    """Current core digest, refreshing the module cache; on a busy lock the
-    last known digest stands rather than silently blanking the instructions."""
+    """Current core digest, refreshing the module cache; a failed read leaves
+    the last known digest standing rather than silently blanking the
+    instructions."""
     global _last_digest
     if _backend is None:
         return None
-    if not _lock.acquire(timeout=LOCK_WAIT_SECONDS):
-        ui.warn("memory is busy; digest unchanged")
-        return _last_digest
-    try:
-        _last_digest = _backend.digest()
-    except Exception as exc:
-        ui.warn(f"memory digest failed: {type(exc).__name__}: {exc}")
-    finally:
-        _lock.release()
+    with _lock:
+        try:
+            _last_digest = _backend.digest()
+        except Exception as exc:
+            ui.warn(f"memory digest failed: {type(exc).__name__}: {exc}")
     return _last_digest
 
 
@@ -122,24 +116,21 @@ def _notify_digest() -> None:
 def tool_search(query: str, max_results: int | None) -> str:
     if _backend is None:
         return "error: memory is disabled"
-    if not _lock.acquire(timeout=LOCK_WAIT_SECONDS):
-        return _BUSY
     try:
-        if not query.strip():
-            results = _backend.recent(max_results)
-            if not results:
-                return "no memories stored yet"
-        else:
-            try:
-                results = _backend.search(query, max_results)
-            except Exception:
-                # one retry: query embedding rides a network call and a
-                # transient failure must not read as an empty archive
-                results = _backend.search(query, max_results)
+        with _lock:
+            if not query.strip():
+                results = _backend.recent(max_results)
+                if not results:
+                    return "no memories stored yet"
+            else:
+                try:
+                    results = _backend.search(query, max_results)
+                except Exception:
+                    # one retry: query embedding rides a network call and a
+                    # transient failure must not read as an empty archive
+                    results = _backend.search(query, max_results)
     except Exception as exc:
         return f"error: memory search failed: {type(exc).__name__}: {exc}"
-    finally:
-        _lock.release()
     if not results:
         return "no matching memories"
     return "\n".join(results)
@@ -148,15 +139,12 @@ def tool_search(query: str, max_results: int | None) -> str:
 def tool_save(content: str, core: bool, replaces: str | None) -> str:
     if _backend is None:
         return "error: memory is disabled"
-    if not _lock.acquire(timeout=LOCK_WAIT_SECONDS):
-        return _BUSY
     try:
-        result = _backend.save(content, core, replaces)
-        _refresh_digest_locked()
+        with _lock:
+            result = _backend.save(content, core, replaces)
+            _refresh_digest_locked()
     except Exception as exc:
         return f"error: memory save failed: {type(exc).__name__}: {exc}"
-    finally:
-        _lock.release()
     _notify_digest()
     return result
 
@@ -164,28 +152,22 @@ def tool_save(content: str, core: bool, replaces: str | None) -> str:
 def list_entries() -> list[str]:
     if _backend is None:
         return []
-    if not _lock.acquire(timeout=LOCK_WAIT_SECONDS):
-        return [_BUSY]
     try:
-        return _backend.entries()
+        with _lock:
+            return _backend.entries()
     except Exception as exc:
         return [f"error: memory list failed: {type(exc).__name__}: {exc}"]
-    finally:
-        _lock.release()
 
 
 def forget(target: str) -> str:
     if _backend is None:
         return "error: memory is disabled"
-    if not _lock.acquire(timeout=LOCK_WAIT_SECONDS):
-        return _BUSY
     try:
-        result = _backend.forget(target)
-        _refresh_digest_locked()
+        with _lock:
+            result = _backend.forget(target)
+            _refresh_digest_locked()
     except Exception as exc:
         return f"error: memory forget failed: {type(exc).__name__}: {exc}"
-    finally:
-        _lock.release()
     _notify_digest()
     return result
 
@@ -214,32 +196,31 @@ def _auto_worker(user_text: str, assistant_text: str) -> None:
 
 
 def flush() -> None:
-    """Bounded wait for outstanding auto-retention writes, then backend close;
-    a write hung past the deadline is abandoned (daemon thread)."""
+    """Waits out the outstanding auto-retention writes, then closes the backend.
+
+    The wait is unbounded on purpose. Each write terminates because the HTTP
+    call under it does, and if one truly wedges, Ctrl+C breaks the join and
+    abandons it (the threads are daemons, so they die with the process).
+    """
     pending = [t for t in _auto_threads if t.is_alive()]
     if pending:
-        ui.status(f"flushing {len(pending)} memory write(s)...")
-        deadline = time.monotonic() + FLUSH_JOIN_SECONDS
-        for thread in pending:
-            thread.join(max(0.0, deadline - time.monotonic()))
-        hung = sum(1 for t in pending if t.is_alive())
-        if hung:
+        ui.status(f"flushing {len(pending)} memory write(s), Ctrl+C to abandon...")
+        try:
+            for thread in pending:
+                thread.join()
+        except KeyboardInterrupt:
+            ui.ensure_line_start()
             ui.warn(
-                f"{hung} memory write(s) still hung after {FLUSH_JOIN_SECONDS:g}s; abandoned"
+                f"{sum(1 for t in pending if t.is_alive())} memory write(s) abandoned"
             )
     if _backend is not None:
         # close under the lock: tearing the store down beneath an abandoned
         # write leaves that thread writing into a half-closed backend
-        held = _lock.acquire(timeout=LOCK_WAIT_SECONDS)
-        if not held:
-            ui.warn("a memory write is still in flight; closing the store anyway")
         try:
-            _backend.close()
+            with _lock:
+                _backend.close()
         except Exception as exc:
             ui.warn(f"memory close failed: {type(exc).__name__}: {exc}")
-        finally:
-            if held:
-                _lock.release()
 
 
 TOOL_DEFINITIONS: list[dict] = [

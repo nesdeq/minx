@@ -22,11 +22,6 @@ from minx import memory
 from minx.tools import jobs
 from minx.tools import news
 
-CALC_TIMEOUT_SECONDS = 10.0  # bounds runaway arithmetic
-
-# bounds a hung run_python or user tool; long work belongs in the shell tool
-PYTHON_TIMEOUT_SECONDS = 180.0
-
 FUNCTION_DEFINITIONS: list[dict] = [
     {
         "type": "function",
@@ -126,8 +121,8 @@ PYTHON_TOOL_DEFINITION: dict = {
     "description": (
         "Run a Python script on the user's machine and get back stdout, stderr and "
         "the exit code. Send raw Python source as the tool input, no markdown fences. "
-        "The user must approve every run. Scripts are stopped after "
-        f"{PYTHON_TIMEOUT_SECONDS:g}s; use the shell tool for long-running work."
+        "The user must approve every run, and runs it to completion; they can "
+        "interrupt it themselves. Use the shell tool for work you want backgrounded."
     ),
 }
 
@@ -193,8 +188,10 @@ def evaluate_expression(expression: str) -> str:
 
 
 def _calc(args: dict) -> str:
-    # A subprocess isolates the arithmetic: Ctrl+C or the timeout kills the
-    # child instead of freezing the REPL inside an unbreakable pow().
+    # A subprocess isolates the arithmetic so Ctrl+C reaches it: an unbreakable
+    # pow() in-process would freeze the REPL. subprocess.run kills the child on
+    # any exception, so the interrupt is the bound, not a guess at how long
+    # arithmetic is allowed to legitimately take.
     try:
         proc = subprocess.run(
             [
@@ -206,10 +203,7 @@ def _calc(args: dict) -> str:
             ],
             capture_output=True,
             text=True,
-            timeout=CALC_TIMEOUT_SECONDS,
         )
-    except subprocess.TimeoutExpired:
-        return f"error: calculation exceeded {CALC_TIMEOUT_SECONDS:g}s and was stopped"
     except (OSError, ValueError) as exc:
         # the expression rides argv: an oversized one or an embedded NUL fails
         # at spawn, before the evaluator ever sees it
@@ -225,14 +219,13 @@ def _check_job(args: dict) -> str:
     if job is None:
         return f"error: no job {args['job_id']}"
     log = jobs.read_log(job)
-    cap = args.get("max_output_length")
+    cap = args.get("max_output_length")  # the model's own bound, the only one there is
     note = ""
     if cap is not None:
         if cap <= 0:  # cap 0 means none, not log[-0:]==all
             note = f"\n[max_output_length={cap} suppressed {len(log):,} characters]"
             log = ""
         elif len(log) > cap:
-            # say so: slicing the tail also cuts read_log's own truncation banner
             note = f"\n[showing the last {cap:,} of {len(log):,} characters]"
             log = log[-cap:]
     body = log or ("" if note else "(no output yet)")
@@ -276,19 +269,16 @@ def call_function(name: str, arguments: str) -> str:
 
 
 def run_python(code: str) -> str:
-    """Executes the custom tool's Python payload; approval happens in executors."""
+    """Executes the custom tool's Python payload; approval happens in executors.
+
+    It runs to completion: the user approved this exact script, so cutting it
+    off at some span would only ever kill work they asked for. Ctrl+C reaches
+    the child through subprocess.run and ends it.
+    """
     try:
-        proc = subprocess.run(
-            [sys.executable, "-c", code],
-            capture_output=True,
-            text=True,
-            timeout=PYTHON_TIMEOUT_SECONDS,
-        )
-    except subprocess.TimeoutExpired:
-        return (
-            f"error: the script exceeded {PYTHON_TIMEOUT_SECONDS:g}s and was stopped; "
-            "run long work through the shell tool instead"
-        )
+        proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    except (OSError, ValueError) as exc:
+        return f"error: the script could not be run: {type(exc).__name__}: {exc}"
     parts = [f"exit_code: {proc.returncode}"]
     if proc.stdout:
         parts.append(f"stdout:\n{proc.stdout}")

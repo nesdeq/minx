@@ -233,29 +233,44 @@ def test_flush_survives_close_failure(monkeypatch, capsys):
 
 
 def test_flush_abandons_hung_writes_after_deadline(monkeypatch, capsys):
-    fake = _FakeBackend(slow=0.5)
+    # No deadline: the write finishes because the call under it does. Only a
+    # Ctrl+C abandons it, which is the user's decision rather than a guess.
+    fake = _FakeBackend(slow=0.05)
     monkeypatch.setattr(memory, "_backend", fake)
-    monkeypatch.setattr(memory, "FLUSH_JOIN_SECONDS", 0.05)
     memory.auto_add("u", "a")
-    memory.flush()  # must return promptly, not wait the full 0.5s write
-    assert "abandoned" in capsys.readouterr().out
-    for thread in list(memory._auto_threads):  # drain so no test bleeds over
-        thread.join(2)
+    memory.flush()
+    assert fake.auto == [("u", "a")]  # nothing dropped
+    assert not any(t.is_alive() for t in memory._auto_threads)
 
 
-def test_interactive_ops_report_busy_instead_of_freezing(monkeypatch):
+def test_backend_access_is_serialized(monkeypatch):
+    # Embedded Qdrant is not concurrency-safe, so every backend call holds the
+    # module lock. The wait is unbounded: a guessed deadline could not tell a
+    # slow write from a wedged one, and Ctrl+C breaks a blocking acquire.
+    import threading
+
     fake = _FakeBackend()
     monkeypatch.setattr(memory, "_backend", fake)
-    monkeypatch.setattr(memory, "LOCK_WAIT_SECONDS", 0.05)
-    assert memory._lock.acquire()  # simulate a write in flight
-    try:
-        assert "memory is busy" in memory.tool_search("q", None)
-        assert "memory is busy" in memory.tool_save("x", False, None)
-        assert "memory is busy" in memory.forget("x")
-        assert "memory is busy" in memory.list_entries()[0]
-    finally:
-        memory._lock.release()
-    assert memory.tool_search("q", None) == "hit for q"  # lock released: works
+    concurrent = []
+    inside = threading.Semaphore()
+
+    def watched(query, max_results):
+        entered = inside.acquire(blocking=False)
+        concurrent.append(entered)
+        time.sleep(0.02)
+        if entered:
+            inside.release()
+        return ["hit"]
+
+    fake.search = watched
+    threads = [
+        threading.Thread(target=memory.tool_search, args=("q", None)) for _ in range(8)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert all(concurrent)  # never two inside the backend at once
 
 
 def test_save_schema_requires_replaces_and_handler_forwards_it(monkeypatch):

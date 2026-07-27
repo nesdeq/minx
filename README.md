@@ -107,26 +107,30 @@ list|search|add|core|forget|reload` and `/remember`.
 
 ## Limits
 
-A limit that fires states its value in its runtime message.
+minx defines two numbers of its own. Everything else that bounds a run is
+either the caller's, a published API figure, or derived from the data.
 
 | Limit | Value | At the limit |
 |---|---|---|
-| Memory flush on exit (`memory.FLUSH_JOIN_SECONDS`) | 90 s, shared by all pending writes | still-hung writes abandoned with a warning |
-| Memory lock wait (`memory.LOCK_WAIT_SECONDS`) | 45 s | memory calls return "memory is busy" |
-| mem0 list/forget page (`backends.GET_ALL_TOP_K`) | 1,000 entries | overrun disclosed in the output |
-| Empty-query listing (`backends.RECENT_DEFAULT`) | 20 entries (mem0's search top_k default) | `max_results` overrides per call |
-| `calc` runtime (`builtin_tools.CALC_TIMEOUT_SECONDS`) | 10 s | subprocess killed |
-| `run_python` / user tool runtime (`builtin_tools.PYTHON_TIMEOUT_SECONDS`) | 180 s | subprocess killed; error points at the shell tool |
-| Shell output capture (`executors.SHELL_CAPTURE_LIMIT`) | 2,000,000 chars per stream | capture truncates with a marker; terminal tee uncapped |
-| Job log read (`jobs.LOG_TAIL_BYTES`) | last 2,000,000 bytes | `/jobs` and `check_job` read the tail, marked |
-| News fetch (`news.py`) | 15 s per feed, 20 s per batch, 10 workers | overdue feeds dropped; header reports "N/M feeds answered" |
-| Feed body (`news.FEED_BYTE_LIMIT`) | 10,000,000 bytes decompressed | feed dropped; a compressed response cannot expand without bound |
-| Feed redirects (`news.FEED_MAX_REDIRECTS`) | 5 hops | every hop re-checked: a feed host may not redirect to a private address |
-| Attachment size (`content.ATTACHMENT_LIMIT_BYTES`, `IMAGE_LIMIT_BYTES`) | 50 MB per document, 512 MB per image | refused locally before upload |
-| User tool name | 64 chars (API function-name bound) | `create_tool` rejects with the pattern |
-| Stall notice (`Settings.stall_notice_seconds`) | 5 s default | `--stall-notice`, `/set stall_notice`, 0 disables |
+| Stall notice (`Settings.stall_notice_seconds`) | 5 s | `--stall-notice`, `/set stall_notice`, 0 disables |
 | Auto-compact (`Settings.auto_compact_threshold`) | 0.8 of the context window | `--auto-compact`, `/set auto_compact`, 0 disables |
 
-Per-call bounds set by the model, honored not defined by minx: shell
-`timeout_ms` and `max_output_length`, `check_job` `max_output_length`,
-`search_memory` `max_results`.
+**Set by the caller, honored not invented.** Shell `timeout_ms` and
+`max_output_length` (per command, per the API contract), `check_job`
+`max_output_length`, `search_memory` `max_results`. A shell command's captured
+output is bounded only by the `max_output_length` the model asked for; with
+none set it gets everything, and the terminal tee is always whole.
+
+**Published API figures**, carrying their source in a comment: model prices and
+context windows (`settings.py`, verified 2026-07-06), the `>272K` long-context
+pricing tier, `$10/1k` web searches, 50 MB per document and 512 MB of image
+payload (`content.py`), the 128-character function-name bound (`usertools.py`),
+and text-embedding-3-small's 1536 dimensions.
+
+**Derived, not chosen.** A memory listing pages at the collection's own point
+count, so it is complete rather than capped. `calc`, `run_python` and user tools
+run to completion under a subprocess and end on Ctrl+C. Memory writes are waited
+out rather than deadlined; Ctrl+C abandons them. A shell command's output is
+read until the command exits, not until its pipe closes. Feeds get one thread
+each, bounded by httpx's own timeout and redirect limit, and are requested
+uncompressed so a small response cannot inflate without bound.

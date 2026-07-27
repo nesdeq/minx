@@ -95,12 +95,19 @@ def test_check_job_says_when_it_truncated(tmp_path, monkeypatch):
     assert "suppressed" in zero and "(no output yet)" not in zero
 
 
-def test_read_log_caps_to_tail(tmp_path, monkeypatch):
+def test_read_log_returns_the_whole_file(tmp_path):
+    # No cap of its own: check_job applies the model's max_output_length and
+    # /jobs shows the user their own file, so a limit here would only hide
+    # output from whoever asked for it.
     from types import SimpleNamespace
 
-    monkeypatch.setattr(jobs, "LOG_TAIL_BYTES", 10)
     log = tmp_path / "big.log"
-    log.write_text("HEAD" + "x" * 100 + "TAIL")
-    out = jobs.read_log(SimpleNamespace(log_path=log))
-    assert out.startswith("[log truncated")
-    assert out.endswith("TAIL") and "HEAD" not in out
+    body = "HEAD" + "x" * 100_000 + "TAIL"
+    log.write_text(body)
+    assert jobs.read_log(SimpleNamespace(log_path=log)) == body
+
+
+def test_read_log_of_a_missing_file_is_empty(tmp_path):
+    from types import SimpleNamespace
+
+    assert jobs.read_log(SimpleNamespace(log_path=tmp_path / "gone.log")) == ""

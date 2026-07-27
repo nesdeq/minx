@@ -27,9 +27,11 @@ import re
 
 from minx import ui
 
-# Longest recognized line prefix is "###### " (7 chars); one char of slack
-# lets the bullet/quote patterns resolve without waiting for a full line.
-_PREFIX_WINDOW = 8
+_FENCE = "```"
+
+# The longest recognized line prefix, plus one char of slack so the bullet and
+# quote patterns resolve without waiting for a full line.
+_PREFIX_WINDOW = len("###### ") + 1
 
 _HEADER_RE = re.compile(r"^(#{1,6}) ")
 _BULLET_RE = re.compile(r"^( {0,4})([-*]) ")
@@ -270,14 +272,14 @@ class MarkdownStream:
         buf = self._buf
         if self._fence:
             # only the closing fence matters inside a code block
-            if buf.startswith("```"):
-                self._buf = buf[3:]
+            if buf.startswith(_FENCE):
+                self._buf = buf[len(_FENCE):]
                 self._fence = False
                 self._fence_header = True  # style the rest of the marker line
-                out.append(self._restyle() + "```")
-                self._start_line(3, "")
+                out.append(self._restyle() + _FENCE)
+                self._start_line(len(_FENCE), "")
                 return True
-            if "```".startswith(buf) and not final:
+            if _FENCE.startswith(buf) and not final:
                 return None
             self._start_line(0, "")
             return True
@@ -290,12 +292,12 @@ class MarkdownStream:
                 return None  # spaces so far; a '|' may still continue the table
             self._emit_table(out)
             return True  # table closed; reclassify this line from scratch
-        if buf.startswith("```"):
+        if buf.startswith(_FENCE):
             self._fence = True
             self._fence_header = True
-            self._buf = buf[3:]
-            out.append(self._restyle() + "```")
-            self._start_line(3, "")
+            self._buf = buf[len(_FENCE):]
+            out.append(self._restyle() + _FENCE)
+            self._start_line(len(_FENCE), "")
             return True
         match = _HEADER_RE.match(window)
         if match:
@@ -323,7 +325,7 @@ class MarkdownStream:
             return self._capture_table_row(self._table, final)
         # could a longer window still turn into one of the above?
         if not complete and (
-            "```".startswith(window)
+            _FENCE.startswith(window)
             or re.fullmatch(r"#{1,6}", window)
             or re.fullmatch(r" {0,4}[-*]?", window)
             or window == ">"  # wait to see if a space follows before committing

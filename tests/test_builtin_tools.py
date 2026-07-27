@@ -51,27 +51,40 @@ def test_calc_correctness_and_zero_division():
     assert "ZeroDivisionError" in bt._calc({"expression": "1/0"})
 
 
-def test_calc_timeout_is_reported(monkeypatch):
-    import subprocess
+def test_calc_runs_to_completion_with_no_deadline(monkeypatch):
+    # No timeout is passed: arithmetic the user asked for is not cut off at
+    # some span, and Ctrl+C reaches the child through subprocess.run.
+    seen = {}
+    real = bt.subprocess.run
 
+    def record(*args, **kwargs):
+        seen.update(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(bt.subprocess, "run", record)
+    assert bt._calc({"expression": "2**2"}) == "4"
+    assert "timeout" not in seen
+
+
+def test_calc_reports_a_spawn_failure(monkeypatch):
     def boom(*args, **kwargs):
-        raise subprocess.TimeoutExpired(cmd="x", timeout=bt.CALC_TIMEOUT_SECONDS)
+        raise OSError("Argument list too long")
 
     monkeypatch.setattr(bt.subprocess, "run", boom)
-    out = bt._calc({"expression": "2**2"})
-    assert out.startswith("error:") and "exceeded" in out
+    out = bt._calc({"expression": "1+1"})
+    assert out.startswith("error:") and "could not be run" in out
 
 
-def test_run_python_timeout_is_reported(monkeypatch):
-    import subprocess
+def test_run_python_passes_no_deadline(monkeypatch):
+    seen = {}
 
-    def boom(*args, **kwargs):
-        assert kwargs["timeout"] == bt.PYTHON_TIMEOUT_SECONDS
-        raise subprocess.TimeoutExpired(cmd="x", timeout=bt.PYTHON_TIMEOUT_SECONDS)
+    def record(*args, **kwargs):
+        seen.update(kwargs)
+        return __import__("types").SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(bt.subprocess, "run", boom)
-    out = bt.run_python("while True: pass")
-    assert out.startswith("error:") and "shell tool" in out
+    monkeypatch.setattr(bt.subprocess, "run", record)
+    bt.run_python("pass")
+    assert "timeout" not in seen
 
 
 def test_run_python_reports_streams_and_exit():

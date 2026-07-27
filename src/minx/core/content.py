@@ -29,8 +29,8 @@ def encode_attachment(path: str | Path) -> dict:
     size = p.stat().st_size
     if size > limit:
         raise ValueError(
-            f"attachment is {size / 1_000_000:.0f} MB; the API caps "
-            f"{'image' if is_image else 'file'} inputs at {limit // 1_000_000} MB"
+            f"attachment is {size:,} bytes; the API caps "
+            f"{'image' if is_image else 'file'} inputs at {limit:,}"
         )
     mime = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
     data = base64.b64encode(p.read_bytes()).decode("ascii")

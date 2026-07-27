@@ -248,22 +248,22 @@ def test_shell_background_hands_off_to_jobs(monkeypatch, tmp_path):
     assert all(e["outcome"]["exit_code"] == 0 for e in result["output"])
 
 
-def test_capture_cap_bounds_memory_not_the_tee(monkeypatch):
+def test_capture_is_bounded_by_the_models_own_limit_not_the_tee(monkeypatch):
+    # The only ceiling is max_output_length. With none set the model asked for
+    # everything, so nothing is withheld.
     monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
-    monkeypatch.setattr(executors, "SHELL_CAPTURE_LIMIT", 10)
-    result = executors._shell_call(
-        _shell_item(["printf 'aaaaaaaaaaaaaaaaaaaa\\nbbbb\\n'"]), Settings()
-    )
-    stdout = result["output"][0]["stdout"]
-    assert "capture capped" in stdout
-    assert "bbbb" not in stdout  # buffered copy stopped at the cap
+    cmd = "printf 'aaaaaaaaaaaaaaaaaaaa\\nbbbb\\n'"
+    capped = executors._shell_call(_shell_item([cmd], max_output_length=10), Settings())
+    assert capped["output"][0]["stdout"] == "aaaaaaaaaa"
+    whole = executors._shell_call(_shell_item([cmd]), Settings())
+    assert whole["output"][0]["stdout"] == "aaaaaaaaaaaaaaaaaaaa\nbbbb\n"
 
 
 def test_interrupted_command_skips_followers(monkeypatch):
     monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
     monkeypatch.setattr(
         executors, "_run_live",
-        lambda cmd, t: ("partial", "", {"type": "exit", "exit_code": 130}, True),
+        lambda cmd, t, cap=None: ("partial", "", {"type": "exit", "exit_code": 130}, True),
     )
     result = executors._shell_call(_shell_item(["one", "two"]), Settings())
     first, second = result["output"]

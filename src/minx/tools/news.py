@@ -13,11 +13,9 @@ from __future__ import annotations
 
 import html
 import ipaddress
-import queue
 import re
 import socket
 import threading
-import time
 from urllib.parse import urlparse
 
 import feedparser
@@ -29,16 +27,13 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
 )
 
-FEED_FETCH_TIMEOUT_SECONDS = 15.0  # per-feed HTTP budget
-FETCH_DEADLINE_SECONDS = 20.0  # wall-clock for the whole batch
-FETCH_WORKERS = 10  # parallel feed fetches
-
-# decompressed body cap per feed: httpx inflates a compressed response with no
-# bound of its own, so a hostile host can expand a small payload without limit
-FEED_BYTE_LIMIT = 10_000_000
-
-# redirect hops allowed per feed; feedburner and rss.* hosts need one or two
-FEED_MAX_REDIRECTS = 5
+# No per-feed or per-batch deadline, no worker pool size, no body cap. Each
+# request is bounded by httpx's own default timeout, so the batch ends when the
+# slowest request does; one thread per feed needs no pool size; and asking for
+# an uncompressed body removes the amplification that made an unbounded read
+# dangerous, so a hostile host has to actually send every byte it wants us to
+# hold. httpx's own max_redirects bounds the hop walk.
+_IDENTITY_ENCODING = {"Accept-Encoding": "identity"}
 
 # Curated feed tables.
 CATEGORY_FEEDS: dict[str, tuple[str, ...]] = {
@@ -143,8 +138,9 @@ def _feed_domain(url: str) -> str:
         domain = parsed.hostname or ""
         if "feedburner.com" in domain:
             return parsed.path.strip("/").split("/")[0]
-        if domain.startswith("www."):
-            domain = domain[4:]
+        prefix = "www."
+        if domain.startswith(prefix):
+            domain = domain[len(prefix):]
         parts = domain.split(".")
         return ".".join(parts[-2:]) if len(parts) > 2 else domain
     except ValueError:
@@ -164,39 +160,27 @@ def _public_host(url: str) -> bool:
     except OSError:
         return False
     return bool(infos) and all(
-        ipaddress.ip_address(info[4][0]).is_global for info in infos
+        ipaddress.ip_address(sockaddr[0]).is_global
+        for *_, sockaddr in infos
     )
 
 
 def _http_get(url: str) -> str:
     """One feed body. Redirects are walked by hand (feedburner and rss.* hosts
-    301) so every hop is re-checked against _public_host, and the body is read
-    under a byte cap so a compressed response cannot expand without bound."""
-    with httpx.Client(
-        follow_redirects=False, timeout=FEED_FETCH_TIMEOUT_SECONDS
-    ) as client:
-        for _ in range(FEED_MAX_REDIRECTS + 1):
+    301) so every hop is re-checked against _public_host before the request that
+    would reach it, bounded by httpx's own redirect limit."""
+    headers = {"User-Agent": USER_AGENT, **_IDENTITY_ENCODING}
+    with httpx.Client(follow_redirects=False) as client:
+        for _ in range(client.max_redirects + 1):
             if not _public_host(url):
                 raise ValueError(f"refusing a non-public feed host: {url}")
-            with client.stream(
-                "GET", url, headers={"User-Agent": USER_AGENT}
-            ) as resp:
-                if resp.is_redirect and resp.next_request is not None:
-                    url = str(resp.next_request.url)
-                    continue
-                resp.raise_for_status()
-                encoding = resp.encoding or "utf-8"
-                chunks: list[bytes] = []
-                size = 0
-                for chunk in resp.iter_bytes():
-                    size += len(chunk)
-                    if size > FEED_BYTE_LIMIT:
-                        raise ValueError(
-                            f"feed body exceeded {FEED_BYTE_LIMIT:,} bytes: {url}"
-                        )
-                    chunks.append(chunk)
-            return b"".join(chunks).decode(encoding, errors="replace")
-    raise ValueError(f"more than {FEED_MAX_REDIRECTS} redirects: {url}")
+            resp = client.get(url, headers=headers)
+            if resp.is_redirect and resp.next_request is not None:
+                url = str(resp.next_request.url)
+                continue
+            resp.raise_for_status()
+            return resp.text
+    raise ValueError(f"more than {client.max_redirects} redirects: {url}")
 
 
 def _fetch_feed(url: str) -> list[dict]:
@@ -222,43 +206,31 @@ def _fetch_all(feeds: list[str]) -> tuple[list[dict], int]:
     (stories in completion order, feeds answered). Failed or overdue feeds are
     dropped and surface only in the answered count.
 
-    The workers are daemon threads, not a ThreadPoolExecutor: the executor
-    registers an atexit hook that joins every worker it ever started, so one
-    stuck feed would hold the whole process open at exit long after the batch
-    deadline passed. A daemon thread really does die with the process."""
-    pending: queue.Queue[str] = queue.Queue()
-    for url in feeds:
-        pending.put(url)
+    One daemon thread per feed, joined without a deadline. Every request is
+    already bounded by httpx's own timeout, so the batch ends when its slowest
+    member does rather than when a guessed span elapses; and a daemon thread,
+    unlike a ThreadPoolExecutor worker, is not joined again at interpreter exit,
+    so a straggler cannot hold the process open."""
     stories: list[dict] = []
     answered = 0
     lock = threading.Lock()
 
-    def worker() -> None:
+    def worker(url: str) -> None:
         nonlocal answered
-        while True:
-            try:
-                url = pending.get_nowait()
-            except queue.Empty:
-                return
-            try:
-                fetched = _fetch_feed(url)
-            except Exception:
-                continue  # one dead feed must not kill the batch
-            with lock:
-                stories.extend(fetched)
-                answered += 1
+        try:
+            fetched = _fetch_feed(url)
+        except Exception:
+            return  # one dead feed must not kill the batch
+        with lock:
+            stories.extend(fetched)
+            answered += 1
 
-    workers = [
-        threading.Thread(target=worker, daemon=True)
-        for _ in range(min(FETCH_WORKERS, len(feeds)))
-    ]
-    for thread in workers:
+    threads = [threading.Thread(target=worker, args=(url,), daemon=True) for url in feeds]
+    for thread in threads:
         thread.start()
-    deadline = time.monotonic() + FETCH_DEADLINE_SECONDS
-    for thread in workers:
-        thread.join(max(0.0, deadline - time.monotonic()))
-    with lock:
-        return list(stories), answered
+    for thread in threads:
+        thread.join()
+    return stories, answered
 
 
 _STORY_FIELDS = (

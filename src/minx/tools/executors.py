@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import array
 import codecs
+import datetime as dt
 import fcntl
 import io
 import json
 import os
 import selectors
 import signal
+import stat
 import subprocess
 import tempfile
 import termios
@@ -37,10 +39,18 @@ LOCAL_TYPES = (
     "mcp_approval_request",
 )
 
-# per-stream capture bound so a runaway command cannot exhaust memory; the live tee is uncapped
-SHELL_CAPTURE_LIMIT = 2_000_000
-
 _INTERRUPT_NOTE = "interrupted by the user before this call could run"
+
+# 128 + SIGINT, the shell's convention for a process killed by an interrupt
+_SIGINT_EXIT = 128 + int(signal.SIGINT)
+
+# what open() asks the kernel for when creating a file, before the umask applies
+_OPEN_CREATION_MODE = (
+    stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IWGRP | stat.S_IROTH | stat.S_IWOTH
+)
+
+# every permission bit and no elevation bit
+_PERMISSION_BITS = stat.S_IRWXU | stat.S_IRWXG | stat.S_IRWXO
 
 
 def collect_work(response) -> list:
@@ -86,7 +96,7 @@ def interrupted_outputs(items: list[dict]) -> list[dict]:
                         {
                             "stdout": "",
                             "stderr": _INTERRUPT_NOTE,
-                            "outcome": {"type": "exit", "exit_code": 130},
+                            "outcome": {"type": "exit", "exit_code": _SIGINT_EXIT},
                         }
                     ],
                 }
@@ -225,7 +235,12 @@ def _shell_call(item, settings: Settings) -> dict:
         ]
     else:
         # timeout_ms is a real bound at 0, not "unset": only None means no deadline
-        deadline = time.monotonic() + timeout_ms / 1000 if timeout_ms is not None else None
+        budget = (
+            dt.timedelta(milliseconds=timeout_ms).total_seconds()
+            if timeout_ms is not None
+            else None
+        )
+        deadline = time.monotonic() + budget if budget is not None else None
         interrupted = False
         for cmd in commands:
             if interrupted:
@@ -241,8 +256,8 @@ def _shell_call(item, settings: Settings) -> dict:
             if remaining is not None and remaining <= 0:
                 entries.append({"stdout": "", "stderr": "", "outcome": {"type": "timeout"}})
                 continue
-            stdout, stderr, outcome, interrupted = _run_live(cmd, remaining)
             # the API defines max_output_length per command, not as a shared pool
+            stdout, stderr, outcome, interrupted = _run_live(cmd, remaining, max_len)
             stdout, stderr = _truncate_pair(stdout, stderr, max_len)
             entries.append({"stdout": stdout, "stderr": stderr, "outcome": outcome})
 
@@ -253,19 +268,22 @@ def _shell_call(item, settings: Settings) -> dict:
 
 
 class _Stream:
-    """One of a command's pipes: teed to the terminal live, captured to the cap.
+    """One of a command's pipes: teed to the terminal live, captured for the model.
 
     Reads are non-blocking, so nothing here can wait on an end-of-file that a
-    surviving grandchild is holding open.
+    surviving grandchild is holding open. What bounds the captured copy is the
+    model's own max_output_length; when it sets none it wants everything, and
+    inventing a ceiling here would silently withhold output it asked for.
     """
 
-    def __init__(self, pipe) -> None:
+    def __init__(self, pipe, capture_limit: int | None) -> None:
         self._pipe = pipe
         self.fd = pipe.fileno()
         os.set_blocking(self.fd, False)
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._parts: list[str] = []
         self._captured = 0
+        self._limit = capture_limit
 
     def buffered(self) -> int:
         """Bytes the kernel is holding for this pipe right now."""
@@ -295,15 +313,18 @@ class _Stream:
     def _absorb(self, text: str) -> None:
         if not text:
             return
-        ui.write_dim(text)  # the tee is uncapped; only the captured copy is bounded
-        if self._captured >= SHELL_CAPTURE_LIMIT:
+        ui.write_dim(text)  # the tee is always whole; only the captured copy is bounded
+        if self._limit is None:
+            self._parts.append(text)
             return
-        room = SHELL_CAPTURE_LIMIT - self._captured
+        if self._captured >= self._limit:
+            return
+        room = self._limit - self._captured
         self._parts.append(text[:room])
         self._captured += min(len(text), room)
-        if self._captured >= SHELL_CAPTURE_LIMIT:
+        if self._captured >= self._limit:
             self._parts.append(
-                f"\n[capture capped at {SHELL_CAPTURE_LIMIT:,} characters;"
+                f"\n[max_output_length reached at {self._limit:,} characters;"
                 " the terminal saw the rest]\n"
             )
 
@@ -318,7 +339,9 @@ class _Stream:
         return "".join(self._parts)
 
 
-def _run_live(cmd: str, timeout_s: float | None) -> tuple[str, str, dict, bool]:
+def _run_live(
+    cmd: str, timeout_s: float | None, capture_limit: int | None = None
+) -> tuple[str, str, dict, bool]:
     """Runs one command, teeing output to the terminal while capturing it.
 
     Reading is driven by the command's lifetime, never by end-of-pipe. A
@@ -339,7 +362,8 @@ def _run_live(cmd: str, timeout_s: float | None) -> tuple[str, str, dict, bool]:
         stderr=subprocess.PIPE,
         start_new_session=True,  # its own process group, so _kill reaps children too
     )
-    out, err = _Stream(proc.stdout), _Stream(proc.stderr)
+    out = _Stream(proc.stdout, capture_limit)
+    err = _Stream(proc.stderr, capture_limit)
     exited_r, exited_w = os.pipe()
 
     def _signal_exit() -> None:
@@ -378,7 +402,7 @@ def _run_live(cmd: str, timeout_s: float | None) -> tuple[str, str, dict, bool]:
         _kill(proc)
         interrupted = True
         err.note("[interrupted by user]\n")
-        outcome = {"type": "exit", "exit_code": 130}  # 128 + SIGINT, shell convention
+        outcome = {"type": "exit", "exit_code": _SIGINT_EXIT}
     finally:
         selector.close()
         out.read_available()  # exactly what the command left behind, then stop
@@ -411,13 +435,14 @@ def _write_atomic(path: Path, text: str) -> None:
     """Same-directory temp file plus rename: a crash mid-write never truncates
     the target; an update keeps its mode, a create gets open()'s default."""
     try:
-        # permission bits only: setuid/setgid/sticky must not survive a rewrite
-        # of the file's contents by model-authored text
-        mode = path.stat().st_mode & 0o777
+        # read/write/execute for the three classes and nothing else: S_IMODE
+        # would keep setuid/setgid/sticky, which must not survive a rewrite of
+        # the file's contents by model-authored text
+        mode = path.stat().st_mode & _PERMISSION_BITS
     except FileNotFoundError:
         umask = os.umask(0)
         os.umask(umask)
-        mode = 0o666 & ~umask  # open()'s default creation mode under the umask
+        mode = _OPEN_CREATION_MODE & ~umask
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:

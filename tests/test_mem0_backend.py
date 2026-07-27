@@ -2,11 +2,24 @@
 view, replaces-deletion, recent listing, and id:-prefixed forget forms.
 (The real mem0 pipeline needs network and stays live-tested.)"""
 
-from minx.memory.backends import GET_ALL_TOP_K, RECENT_DEFAULT, Mem0Memory
+from types import SimpleNamespace
+
+from minx.memory.backends import Mem0Memory
+
+
+class _FakeStore:
+    """Stands in for mem0's vector store; _all() sizes its page from the count."""
+
+    def __init__(self, mem):
+        self._mem = mem
+
+    def col_info(self):
+        return SimpleNamespace(points_count=len(self._mem.results))
 
 
 class _FakeMem:
     def __init__(self, results=()):
+        self.vector_store = _FakeStore(self)
         self.results = list(results)
         self.deleted = []
         self.added = []
@@ -15,7 +28,8 @@ class _FakeMem:
 
     def get_all(self, **kwargs):
         self.get_all_kwargs = kwargs
-        return {"results": [m for m in self.results if m["id"] not in self.deleted]}
+        live = [m for m in self.results if m["id"] not in self.deleted]
+        return {"results": live[: kwargs.get("top_k", len(live))]}
 
     def search(self, query, **kwargs):
         self.search_kwargs = kwargs
@@ -42,19 +56,29 @@ def _memory(mid, text, tier=None, created="2026-07-10T10:00:00Z"):
     return item
 
 
-def test_entries_pass_explicit_top_k_and_prefix_ids():
+def test_entries_page_is_sized_from_the_collection_and_prefixes_ids():
+    # mem0's get_all pages at top_k with no offset, so the page size is the
+    # collection's own point count: complete by construction, never a cap.
     backend = _backend([_memory("abcd1234efgh", "likes tea")])
     lines = backend.entries()
-    assert backend.mem.get_all_kwargs["top_k"] == GET_ALL_TOP_K
+    assert backend.mem.get_all_kwargs["top_k"] == 1
     assert backend.mem.get_all_kwargs["filters"] == {"user_id": "u1"}
-    assert lines[0].startswith("id:abcd1234  ")  # copy-paste ready for forget
+    assert lines[0].startswith("id:abcd1234efgh  ")  # copy-paste ready for forget
 
 
-def test_entries_hint_only_when_page_is_full():
-    assert not any("first" in line for line in _backend([_memory("a", "x")]).entries())
-    full = [_memory(f"id{i}", "x") for i in range(GET_ALL_TOP_K)]
-    lines = _backend(full).entries()
-    assert f"(showing the first {GET_ALL_TOP_K}" in lines[-1]
+def test_listing_is_complete_at_any_size():
+    # No cap means no truncation note and nothing silently left out, however
+    # many entries the store holds.
+    many = [_memory(f"id{i}", f"note {i}") for i in range(2500)]
+    lines = _backend(many).entries()
+    assert len(lines) == 2500
+    assert not any("showing the first" in line for line in lines)
+
+
+def test_empty_collection_needs_no_page_at_all():
+    backend = _backend()
+    assert backend.entries() == []
+    assert backend.mem.get_all_kwargs is None  # nothing stored, nothing to ask for
 
 
 def test_forget_id_prefix_matches_ids_only():
@@ -82,10 +106,12 @@ def test_forget_empty_and_bare_id_prefix_refused():
     assert backend.mem.deleted == []
 
 
-def test_forget_scope_note_when_listing_hit_the_cap():
-    full = [_memory(f"id{i}", "unrelated") for i in range(GET_ALL_TOP_K)]
-    note = _backend(full).forget("no such text")
-    assert f"checked only the first {GET_ALL_TOP_K}" in note
+def test_forget_searches_every_entry_with_no_scope_caveat():
+    many = [_memory(f"id{i}", "unrelated") for i in range(2500)]
+    many.append(_memory("target", "the needle lives here"))
+    backend = _backend(many)
+    assert backend.forget("needle lives") == "deleted 1 memory"
+    assert backend.mem.deleted == ["target"]
 
 
 def test_save_tags_tier_and_stores_verbatim():
@@ -150,12 +176,12 @@ def test_forget_id_prefix_is_case_insensitive():
     assert backend.mem.deleted == ["abc111"]
 
 
-def test_digest_discloses_a_capped_page(capsys):
-    # entries() and forget() both warn when the page is full; a digest built
-    # from the same capped page silently dropping core facts must warn too.
-    full = [_memory(f"id{i}", "filler", tier="auto") for i in range(GET_ALL_TOP_K)]
-    _backend(full).digest()
-    assert "capped page" in capsys.readouterr().out
+def test_digest_survives_a_large_archive():
+    # A core fact must reach the instructions no matter how much auto-tier
+    # chatter accumulated around it.
+    entries = [_memory(f"id{i}", "filler", tier="auto") for i in range(2500)]
+    entries.append(_memory("core1", "name is Alex", tier="core"))
+    assert _backend(entries).digest() == "- name is Alex"
 
 
 def test_save_replaces_reports_a_missed_needle():
@@ -220,10 +246,10 @@ def test_recent_sorts_newest_first_and_caps():
     ]
     backend = _backend(entries)
     listed = backend.recent(None)
-    assert len(listed) == RECENT_DEFAULT
+    assert len(listed) == 30  # no cap of our own: only the caller's bounds it
     assert "note 29" in listed[0]  # newest first
     assert len(backend.recent(3)) == 3
-    assert len(backend.recent(0)) == RECENT_DEFAULT  # nonpositive: default cap
+    assert len(backend.recent(0)) == 30  # nonpositive means unbounded, not a default
 
 
 def test_auto_add_tags_the_auto_tier_and_steers_extraction():

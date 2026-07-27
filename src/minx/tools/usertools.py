@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 import datetime as dt
 import json
+import os
 import pprint
 import re
 import subprocess
@@ -58,8 +59,7 @@ CREATE_TOOL_DEFINITION: dict = {
                     "fresh subprocess under minx's interpreter, so the standard "
                     "library and minx's installed dependencies are importable; "
                     "prefer the standard library so the tool stays portable. "
-                    f"Stopped after {builtin_tools.PYTHON_TIMEOUT_SECONDS:g}s; "
-                    "the return value is shown to you."
+                    "The return value is shown to you."
                 ),
             },
         },
@@ -68,7 +68,11 @@ CREATE_TOOL_DEFINITION: dict = {
     },
 }
 
-_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+# The API's own function-name rule, verified live: ^[a-zA-Z0-9_-]+$ up to 128
+# characters. minx generates the file <name>.py, so the filesystem's NAME_MAX
+# is the other real bound; whichever is smaller wins, and neither is invented.
+_NAME_CHARSET = re.compile(r"[a-z][a-z0-9_]*")
+API_FUNCTION_NAME_MAX = 128
 
 # Feeds the tool file path as argv and the call arguments as JSON on stdin.
 _RUNNER = (
@@ -85,6 +89,16 @@ _registry: dict[str, tuple[dict, Path]] = {}
 
 def _reserved_names() -> set[str]:
     return set(builtin_tools._HANDLERS) | {"create_tool", "run_python"}
+
+
+def _name_limit() -> int:
+    """Longest name that both the API and the tools directory will accept."""
+    suffix = ".py"
+    try:
+        name_max = os.pathconf(_dir or Path.cwd(), "PC_NAME_MAX")
+    except (OSError, ValueError, AttributeError):
+        return API_FUNCTION_NAME_MAX
+    return min(API_FUNCTION_NAME_MAX, int(name_max) - len(suffix))
 
 
 def configure(directory: Path) -> None:
@@ -215,8 +229,9 @@ def handle_create(arguments: str) -> str:
         return f"error: arguments were not valid JSON: {exc}"
 
     name = args.get("name", "")
-    if not _NAME_RE.fullmatch(name):
-        return "error: name must match [a-z][a-z0-9_]{0,63}"
+    limit = _name_limit()
+    if not _NAME_CHARSET.fullmatch(name) or len(name) > limit:
+        return f"error: name must match [a-z][a-z0-9_]* and be at most {limit} characters"
     if name in _reserved_names():
         return f"error: {name!r} collides with a built-in tool"
 
@@ -273,7 +288,7 @@ def handle_create(arguments: str) -> str:
 def render_tool_file(definition: dict, code: str, stamp: str) -> str:
     """Tool file body; TOOL must be a Python literal so ast can reload it."""
     stamp = " ".join(stamp.split())  # keep the stamp on its single comment line
-    literal = pprint.pformat(definition, indent=1, width=88, sort_dicts=False)
+    literal = pprint.pformat(definition, sort_dicts=False)
     return (
         f"# minx user tool ({stamp}); loaded via ast, executed in a subprocess.\n"
         f"TOOL = {literal}\n\n{code.rstrip()}\n"
@@ -291,14 +306,9 @@ def run(name: str, arguments: str) -> str:
             input=arguments or "{}",
             capture_output=True,
             text=True,
-            timeout=builtin_tools.PYTHON_TIMEOUT_SECONDS,
         )
-    except subprocess.TimeoutExpired:
-        return (
-            f"error: tool {name!r} exceeded "
-            f"{builtin_tools.PYTHON_TIMEOUT_SECONDS:g}s and was stopped; "
-            "make it faster or split the work"
-        )
+    except (OSError, ValueError) as exc:
+        return f"error: tool {name!r} could not be run: {type(exc).__name__}: {exc}"
     if proc.returncode != 0:
         return (
             f"error: tool {name!r} exited with {proc.returncode}\n"

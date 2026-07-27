@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import stat
 from dataclasses import dataclass, field
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
@@ -133,7 +135,7 @@ def _log(repl: Repl, kind: str, payload: dict) -> None:
         repl.settings.out_dir.mkdir(parents=True, exist_ok=True)
         repl.log_path = repl.settings.out_dir / f"minx-{stamp}.jsonl"
         # the log is a full unredacted transcript; keep it off other accounts
-        repl.log_path.touch(mode=0o600, exist_ok=True)
+        repl.log_path.touch(mode=stat.S_IRUSR | stat.S_IWUSR, exist_ok=True)
         ui.status(f"logging JSON to {repl.log_path}")
     if isinstance(payload, dict) and payload.get("tools"):
         payload = dict(payload)
@@ -165,7 +167,7 @@ def _user_text(items: list[dict]) -> str:
 
 def _is_context_overflow(exc: APIStatusError) -> bool:
     """True when a 400 reports the input exceeding the model's context window."""
-    if exc.status_code != 400:
+    if exc.status_code != HTTPStatus.BAD_REQUEST:
         return False
     if getattr(exc, "code", None) == "context_length_exceeded":
         return True

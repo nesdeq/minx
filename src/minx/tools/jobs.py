@@ -13,9 +13,6 @@ from pathlib import Path
 
 from minx import ui
 
-# bounds one log read; the tail is where a job's status and errors live
-LOG_TAIL_BYTES = 2_000_000
-
 
 @dataclass
 class Job:
@@ -90,14 +87,11 @@ def describe(job: Job) -> str:
 
 
 def read_log(job: Job) -> str:
-    """The job's log, capped to its tail so a runaway job cannot balloon a
-    /jobs view or a check_job tool result."""
-    if not job.log_path.exists():
-        return ""
-    size = job.log_path.stat().st_size
-    with job.log_path.open("rb") as fh:
-        if size <= LOG_TAIL_BYTES:
+    """The job's log, whole. Callers that want less say so themselves: the
+    model through check_job's max_output_length, the user by reading their own
+    file. Neither is served by this deciding a limit on their behalf."""
+    try:
+        with job.log_path.open("rb") as fh:
             return fh.read().decode("utf-8", errors="replace")
-        fh.seek(size - LOG_TAIL_BYTES)
-        tail = fh.read().decode("utf-8", errors="replace")
-    return f"[log truncated to the last {LOG_TAIL_BYTES:,} bytes]\n" + tail
+    except FileNotFoundError:  # the reaper may not have created it yet
+        return ""

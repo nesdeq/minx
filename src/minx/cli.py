@@ -254,7 +254,7 @@ def banner(repl: engine.Repl) -> None:
     custom = f" · {usertools.count()} user tool(s)" if s.usertools and usertools.count() else ""
     ui.plain(f"{name} {model} · stateless · memory=mem0+auto ({digest})")
     ui.info(
-        f"tools: {tools}{custom} · cache {s.cache_retention} (key {s.cache_key[:13]}…, /id for full) · "
+        f"tools: {tools}{custom} · cache {s.cache_retention} (key {s.cache_key}) · "
         f"out: {s.out_dir} · /help"
     )
 

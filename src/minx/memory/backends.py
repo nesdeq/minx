@@ -9,18 +9,16 @@ needle that deletes the outdated entries in the same call.
 
 from __future__ import annotations
 
+import datetime as dt
 import getpass
 import os
 import warnings
 from pathlib import Path
 
-from minx import ui
+EMBEDDING_MODEL = "text-embedding-3-small"
 
-# one explicitly-bounded get_all call (mem0 pages at top_k, no offset); hitting it is reported
-GET_ALL_TOP_K = 1000
-
-# empty-query listing cap when the model passes no max_results; mirrors mem0's search top_k default
-RECENT_DEFAULT = 20
+# the vector width text-embedding-3-small emits; the collection must match it
+EMBEDDING_MODEL_DIMS = 1536
 
 # steers mem0's extraction LLM; unsteered, it records assistant chatter and invents
 _EXTRACTION_RULES = (
@@ -72,7 +70,8 @@ class Mem0Memory:
                     "config": {
                         "path": str(directory / "qdrant"),
                         "collection_name": "minx",
-                        "embedding_model_dims": 1536,
+                        # the embedder's own output width, not a tunable
+                        "embedding_model_dims": EMBEDDING_MODEL_DIMS,
                         "on_disk": True,
                     },
                 },
@@ -83,7 +82,7 @@ class Mem0Memory:
                     "provider": "openai",
                     "config": {"model": "gpt-5-mini", "is_reasoning_model": True},
                 },
-                "embedder": {"provider": "openai", "config": {"model": "text-embedding-3-small"}},
+                "embedder": {"provider": "openai", "config": {"model": EMBEDDING_MODEL}},
                 "history_db_path": str(directory / "mem0-history.db"),
             }
         )
@@ -91,17 +90,38 @@ class Mem0Memory:
         # rather than lazily inside the first turn (no-lazy-loading policy).
         self.mem.search("warmup", filters={"user_id": self.user_id}, top_k=1)
 
+    def _stored_count(self) -> int:
+        """Points the collection actually holds."""
+        info = self.mem.vector_store.col_info()
+        return int(getattr(info, "points_count", 0) or 0)
+
     def _all(self) -> list[dict]:
-        found = self.mem.get_all(filters={"user_id": self.user_id}, top_k=GET_ALL_TOP_K)
+        """Every entry, complete. mem0's get_all pages at top_k with no offset,
+        so the page size is the collection's own point count: an exact upper
+        bound on what a single call can return, rather than a cap that silently
+        hides whatever sits past it."""
+        total = self._stored_count()
+        if not total:
+            return []
+        found = self.mem.get_all(filters={"user_id": self.user_id}, top_k=total)
         return found.get("results", [])
 
     @staticmethod
     def _tier(item: dict) -> str | None:
         return (item.get("metadata") or {}).get("tier")
 
+    @staticmethod
+    def _stamp(created_at: str | None) -> str:
+        """ISO timestamp to minute precision, parsed rather than sliced."""
+        try:
+            moment = dt.datetime.fromisoformat((created_at or "").replace("Z", "+00:00"))
+        except ValueError:
+            return "undated"
+        return moment.strftime("%Y-%m-%d %H:%M")
+
     @classmethod
     def _format(cls, item: dict) -> str:
-        stamp = (item.get("created_at") or "")[:16].replace("T", " ") or "undated"
+        stamp = cls._stamp(item.get("created_at"))
         tier = cls._tier(item)
         marker = f" · {tier}" if tier else ""
         return f"[{stamp}{marker}] {item.get('memory', '')}"
@@ -112,16 +132,9 @@ class Mem0Memory:
 
     def digest(self) -> str | None:
         """Core-tier entries as digest bullets, oldest first (stable bytes)."""
-        found = self._all()
-        if len(found) >= GET_ALL_TOP_K:
-            # the page is capped and unordered, so core entries can fall outside
-            # it; sibling views disclose the same truncation, this one must too
-            ui.warn(
-                f"memory holds at least {GET_ALL_TOP_K} entries; the core digest is "
-                "built from a capped page and may be missing facts (/memory forget "
-                "to prune)"
-            )
-        core = sorted((m for m in found if self._tier(m) == "core"), key=self._order_key)
+        core = sorted(
+            (m for m in self._all() if self._tier(m) == "core"), key=self._order_key
+        )
         return "\n".join(f"- {m.get('memory', '')}" for m in core) or None
 
     def save(self, text: str, core: bool, replaces: str | None = None) -> str:
@@ -172,18 +185,16 @@ class Mem0Memory:
         return [self._format(m) for m in found.get("results", [])]
 
     def recent(self, max_results: int | None) -> list[str]:
-        """Newest entries first; what an empty search query returns."""
+        """Newest entries first; what an empty search query returns. Only the
+        caller's own cap bounds it, so nothing is hidden by a default."""
         items = sorted(self._all(), key=self._order_key, reverse=True)
-        cap = max_results if max_results is not None and max_results > 0 else RECENT_DEFAULT
-        return [self._format(m) for m in items[:cap]]
+        if max_results is not None and max_results > 0:
+            items = items[:max_results]
+        return [self._format(m) for m in items]
 
     def entries(self) -> list[str]:
-        results = self._all()
         # the "id:" prefix makes each line's id copy-paste ready for forget
-        lines = [f"id:{(m.get('id') or '')[:8]}  {self._format(m)}" for m in results]
-        if len(results) >= GET_ALL_TOP_K:
-            lines.append(f"(showing the first {GET_ALL_TOP_K}; use /memory search to narrow)")
-        return lines
+        return [f"id:{m.get('id') or ''}  {self._format(m)}" for m in self._all()]
 
     def forget(self, target: str) -> str:
         """Deletes by explicit form: "id:<prefix>" matches ids, anything else
@@ -192,20 +203,16 @@ class Mem0Memory:
         if not target:  # an empty needle is a substring of everything
             return "refusing to forget on an empty query (it would match every memory)"
         results = self._all()
-        if target[:3].casefold() == "id:":  # a copy-pasted "ID:" is the same request
-            prefix = target[3:]
+        marker = "id:"
+        if target[: len(marker)].casefold() == marker:  # a pasted "ID:" is the same request
+            prefix = target[len(marker):]
             victims = [m for m in results if prefix and (m.get("id") or "").startswith(prefix)]
         else:
             folded = target.casefold()
             victims = [m for m in results if folded in (m.get("memory") or "").casefold()]
         for m in victims:
             self.mem.delete(m["id"])
-        scope = (
-            f" (checked only the first {GET_ALL_TOP_K} entries)"
-            if len(results) >= GET_ALL_TOP_K
-            else ""
-        )
-        return f"deleted {len(victims)} memor{'y' if len(victims) == 1 else 'ies'}{scope}"
+        return f"deleted {len(victims)} memor{'y' if len(victims) == 1 else 'ies'}"
 
     def auto_add(self, user_text: str, assistant_text: str) -> None:
         # infer=True: mem0's extraction pipeline decides what is worth keeping,

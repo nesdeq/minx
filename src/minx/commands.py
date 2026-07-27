@@ -274,39 +274,36 @@ def _image(repl, arg: str):
 
 
 def _mcp(repl, arg: str):
-    words = shlex.split(arg)
-    if words and words[0] == "add" and len(words) >= 3:
-        label, url = words[1], words[2]
-        server = McpServer(label=label, url=url)
-        rest = words[3:]
-        while rest:
-            if rest[0] == "auth" and len(rest) > 1:
-                server.authorization = rest[1]
-                rest = rest[2:]
-            elif rest[0] == "approve" and len(rest) > 1 and rest[1] in ("always", "never"):
-                server.require_approval = rest[1]
-                rest = rest[2:]
-            else:
-                ui.warn(f"ignored: {rest[0]}")
-                rest = rest[1:]
-        repl.settings.mcp_servers.append(server)
-        repl.settings.enable_tool("mcp")
-        ui.status(f"MCP server {label} added ({server.require_approval} approval)")
-    elif words and words[0] == "rm" and len(words) == 2:
-        before = len(repl.settings.mcp_servers)
-        repl.settings.mcp_servers = [
-            s for s in repl.settings.mcp_servers if s.label != words[1]
-        ]
-        if not repl.settings.mcp_servers:
-            repl.settings.enabled_tools.discard("mcp")
-        ui.status(f"removed {before - len(repl.settings.mcp_servers)} server(s)")
-    elif not words:
-        for s in repl.settings.mcp_servers:
-            ui.info(f"  {s.label}  {s.url}  approval={s.require_approval}")
-        if not repl.settings.mcp_servers:
-            ui.info("  no MCP servers configured")
-    else:
-        ui.warn("usage: /mcp add <label> <url> [auth <token>] [approve always|never] | /mcp rm <label>")
+    match shlex.split(arg):
+        case ["add", label, url, *options]:
+            server = McpServer(label=label, url=url)
+            while options:
+                match options:
+                    case ["auth", token, *rest]:
+                        server.authorization = token
+                    case ["approve", ("always" | "never") as policy, *rest]:
+                        server.require_approval = policy
+                    case [ignored, *rest]:
+                        ui.warn(f"ignored: {ignored}")
+                options = rest
+            repl.settings.mcp_servers.append(server)
+            repl.settings.enable_tool("mcp")
+            ui.status(f"MCP server {label} added ({server.require_approval} approval)")
+        case ["rm", label]:
+            before = len(repl.settings.mcp_servers)
+            repl.settings.mcp_servers = [
+                s for s in repl.settings.mcp_servers if s.label != label
+            ]
+            if not repl.settings.mcp_servers:
+                repl.settings.enabled_tools.discard("mcp")
+            ui.status(f"removed {before - len(repl.settings.mcp_servers)} server(s)")
+        case []:
+            for s in repl.settings.mcp_servers:
+                ui.info(f"  {s.label}  {s.url}  approval={s.require_approval}")
+            if not repl.settings.mcp_servers:
+                ui.info("  no MCP servers configured")
+        case _:
+            ui.warn("usage: /mcp add <label> <url> [auth <token>] [approve always|never] | /mcp rm <label>")
 
 
 def _files(repl, arg: str):
@@ -451,7 +448,7 @@ def _jobs(repl, arg: str):
         return
     listed = jobs.listing()
     for job in listed:
-        ui.info(f"  {job.id}  {jobs.describe(job)}  {job.commands[0][:60]}")
+        ui.info(f"  {job.id}  {jobs.describe(job)}  {job.commands[0]}")
     if not listed:
         ui.info("  no background jobs (answer a shell approval with 'b' to start one)")
 
