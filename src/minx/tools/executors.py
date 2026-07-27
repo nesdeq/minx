@@ -7,11 +7,17 @@ approval; declines are reported back to the model so it can adapt.
 
 from __future__ import annotations
 
+import array
+import codecs
+import fcntl
+import io
 import json
 import os
+import selectors
 import signal
 import subprocess
 import tempfile
+import termios
 import threading
 import time
 from pathlib import Path
@@ -33,11 +39,6 @@ LOCAL_TYPES = (
 
 # per-stream capture bound so a runaway command cannot exhaust memory; the live tee is uncapped
 SHELL_CAPTURE_LIMIT = 2_000_000
-
-# bounded wait for the reader threads after the command exits: a grandchild that
-# inherited the pipe (`cmd &`, or a setsid escape the process-group kill misses)
-# holds it open forever, and an unbounded join would wedge the REPL with no way out
-READER_DRAIN_SECONDS = 5.0
 
 _INTERRUPT_NOTE = "interrupted by the user before this call could run"
 
@@ -251,8 +252,82 @@ def _shell_call(item, settings: Settings) -> dict:
     return result
 
 
+class _Stream:
+    """One of a command's pipes: teed to the terminal live, captured to the cap.
+
+    Reads are non-blocking, so nothing here can wait on an end-of-file that a
+    surviving grandchild is holding open.
+    """
+
+    def __init__(self, pipe) -> None:
+        self._pipe = pipe
+        self.fd = pipe.fileno()
+        os.set_blocking(self.fd, False)
+        self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self._parts: list[str] = []
+        self._captured = 0
+
+    def buffered(self) -> int:
+        """Bytes the kernel is holding for this pipe right now."""
+        count = array.array("i", [0])
+        try:
+            fcntl.ioctl(self.fd, termios.FIONREAD, count)
+        except OSError:
+            return 0
+        return count[0]
+
+    def read_available(self, limit: int | None = None) -> int:
+        """Consumes up to limit buffered bytes (all of them when None); returns
+        how many were read. Never blocks, so it cannot hang on an open pipe."""
+        want = self.buffered() if limit is None else limit
+        read = 0
+        while read < want:
+            try:
+                chunk = os.read(self.fd, min(want - read, io.DEFAULT_BUFFER_SIZE))
+            except (BlockingIOError, OSError):
+                break
+            if not chunk:
+                break
+            read += len(chunk)
+            self._absorb(self._decoder.decode(chunk))
+        return read
+
+    def _absorb(self, text: str) -> None:
+        if not text:
+            return
+        ui.write_dim(text)  # the tee is uncapped; only the captured copy is bounded
+        if self._captured >= SHELL_CAPTURE_LIMIT:
+            return
+        room = SHELL_CAPTURE_LIMIT - self._captured
+        self._parts.append(text[:room])
+        self._captured += min(len(text), room)
+        if self._captured >= SHELL_CAPTURE_LIMIT:
+            self._parts.append(
+                f"\n[capture capped at {SHELL_CAPTURE_LIMIT:,} characters;"
+                " the terminal saw the rest]\n"
+            )
+
+    def note(self, text: str) -> None:
+        self._parts.append(text)
+
+    def close(self) -> None:
+        self._pipe.close()
+
+    def finish(self) -> str:
+        self._absorb(self._decoder.decode(b"", final=True))
+        return "".join(self._parts)
+
+
 def _run_live(cmd: str, timeout_s: float | None) -> tuple[str, str, dict, bool]:
     """Runs one command, teeing output to the terminal while capturing it.
+
+    Reading is driven by the command's lifetime, never by end-of-pipe. A
+    grandchild that inherits the pipe (`cmd &`, or a setsid escape the
+    process-group kill cannot reach) holds it open after the command exits, so
+    waiting for EOF waits for an event that will not come. Instead the loop
+    selects on both pipes plus a descriptor that becomes readable exactly when
+    wait() returns, then consumes the bytes the kernel still holds and stops:
+    whatever a survivor writes afterwards is not this command's output.
 
     Ctrl+C kills this command only (returned as interrupted=True); the turn
     survives and the model sees the partial output plus an interrupt note.
@@ -262,55 +337,57 @@ def _run_live(cmd: str, timeout_s: float | None) -> tuple[str, str, dict, bool]:
         shell=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
-        errors="replace",
         start_new_session=True,  # its own process group, so _kill reaps children too
     )
-    out_buf: list[str] = []
-    err_buf: list[str] = []
+    out, err = _Stream(proc.stdout), _Stream(proc.stderr)
+    exited_r, exited_w = os.pipe()
 
-    def _pump(pipe, buf: list[str]) -> None:
-        captured = 0
-        for line in pipe:
-            if captured < SHELL_CAPTURE_LIMIT:
-                buf.append(line)
-                captured += len(line)
-                if captured >= SHELL_CAPTURE_LIMIT:
-                    buf.append(
-                        f"\n[capture capped at {SHELL_CAPTURE_LIMIT:,} characters;"
-                        " the terminal saw the rest]\n"
-                    )
-            ui.write_dim(line)
-        pipe.close()
+    def _signal_exit() -> None:
+        try:
+            proc.wait()
+            os.write(exited_w, b"\0")
+        except OSError:
+            pass
+        finally:
+            os.close(exited_w)
 
-    readers = [
-        threading.Thread(target=_pump, args=(pipe, buf), daemon=True)
-        for pipe, buf in ((proc.stdout, out_buf), (proc.stderr, err_buf))
-    ]
-    for reader in readers:
-        reader.start()
+    threading.Thread(target=_signal_exit, daemon=True).start()
+
+    selector = selectors.DefaultSelector()
+    selector.register(out.fd, selectors.EVENT_READ, out)
+    selector.register(err.fd, selectors.EVENT_READ, err)
+    selector.register(exited_r, selectors.EVENT_READ, None)
+
     interrupted = False
+    deadline = time.monotonic() + timeout_s if timeout_s is not None else None
     try:
-        proc.wait(timeout=timeout_s)
-        outcome: dict = {"type": "exit", "exit_code": proc.returncode}
-    except subprocess.TimeoutExpired:
-        _kill(proc)
-        outcome = {"type": "timeout"}
+        while True:
+            wait = None if deadline is None else max(0.0, deadline - time.monotonic())
+            ready = selector.select(wait)
+            if not ready:  # reachable only with a deadline, and only once it passed
+                _kill(proc)
+                outcome: dict = {"type": "timeout"}
+                break
+            for key, _ in ready:
+                if key.data is not None:
+                    key.data.read_available(io.DEFAULT_BUFFER_SIZE)
+            if any(key.data is None for key, _ in ready):
+                outcome = {"type": "exit", "exit_code": proc.returncode}
+                break
     except KeyboardInterrupt:
         _kill(proc)
         interrupted = True
-        err_buf.append("[interrupted by user]\n")
+        err.note("[interrupted by user]\n")
         outcome = {"type": "exit", "exit_code": 130}  # 128 + SIGINT, shell convention
-    drain_deadline = time.monotonic() + READER_DRAIN_SECONDS
-    for reader in readers:
-        reader.join(max(0.0, drain_deadline - time.monotonic()))
-    if any(reader.is_alive() for reader in readers):
-        err_buf.append(
-            f"\n[a surviving background process still holds this command's output pipe;"
-            f" capture stopped after {READER_DRAIN_SECONDS:g}s]\n"
-        )
+    finally:
+        selector.close()
+        out.read_available()  # exactly what the command left behind, then stop
+        err.read_available()
+        os.close(exited_r)
+        out.close()
+        err.close()
     ui.ensure_line_start()
-    return "".join(out_buf), "".join(err_buf), outcome, interrupted
+    return out.finish(), err.finish(), outcome, interrupted
 
 
 def _kill(proc: subprocess.Popen) -> None:

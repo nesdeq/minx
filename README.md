@@ -118,7 +118,6 @@ A limit that fires states its value in its runtime message.
 | `calc` runtime (`builtin_tools.CALC_TIMEOUT_SECONDS`) | 10 s | subprocess killed |
 | `run_python` / user tool runtime (`builtin_tools.PYTHON_TIMEOUT_SECONDS`) | 180 s | subprocess killed; error points at the shell tool |
 | Shell output capture (`executors.SHELL_CAPTURE_LIMIT`) | 2,000,000 chars per stream | capture truncates with a marker; terminal tee uncapped |
-| Shell reader drain (`executors.READER_DRAIN_SECONDS`) | 5 s after the command exits | a surviving background process holding the pipe is abandoned, noted in stderr |
 | Job log read (`jobs.LOG_TAIL_BYTES`) | last 2,000,000 bytes | `/jobs` and `check_job` read the tail, marked |
 | News fetch (`news.py`) | 15 s per feed, 20 s per batch, 10 workers | overdue feeds dropped; header reports "N/M feeds answered" |
 | Feed body (`news.FEED_BYTE_LIMIT`) | 10,000,000 bytes decompressed | feed dropped; a compressed response cannot expand without bound |
