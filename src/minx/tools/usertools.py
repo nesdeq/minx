@@ -227,6 +227,10 @@ def handle_create(arguments: str) -> str:
         args = json.loads(arguments or "{}")
     except json.JSONDecodeError as exc:
         return f"error: arguments were not valid JSON: {exc}"
+    except RecursionError:
+        # json's decoder recurses per level of nesting, and how much headroom
+        # it has varies by interpreter; the model must get feedback either way
+        return "error: arguments are nested too deeply to parse"
 
     name = args.get("name", "")
     limit = _name_limit()
@@ -239,6 +243,8 @@ def handle_create(arguments: str) -> str:
         schema = json.loads(args.get("parameters_json", ""))
     except json.JSONDecodeError as exc:
         return f"error: parameters_json is not valid JSON: {exc}"
+    except RecursionError:
+        return "error: parameters_json is nested too deeply to parse"
     if not isinstance(schema, dict) or schema.get("type") != "object":
         return "error: parameters_json must be a JSON Schema of type object"
     try:

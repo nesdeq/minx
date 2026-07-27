@@ -199,13 +199,15 @@ def test_handle_create_rejects_malformed_and_deep_schema():
     }))
     assert out.startswith("error: invalid parameters_json")
 
-    deep = {"type": "object", "properties": {}}
-    node = deep
-    for _ in range(2000):
-        node["properties"]["n"] = {"type": "object", "properties": {}}
-        node = node["properties"]["n"]
+    # Built as text, not via json.dumps: the point is what handle_create does
+    # with deep input, not how much recursion headroom the test's own encoder
+    # has. That headroom differs by interpreter, which is exactly why the
+    # rejection has to come from a guard rather than from luck.
+    depth = 2000
+    leaf = '{"type":"object","properties":{}}'
+    schema_json = '{"type":"object","properties":{"n":' * depth + leaf + "}}" * depth
     out = usertools.handle_create(json.dumps({
-        "name": "t", "description": "d", "parameters_json": json.dumps(deep),
+        "name": "t", "description": "d", "parameters_json": schema_json,
         "python_code": "def run(args):\n    return ''",
     }))
-    assert out.startswith("error: parameters_json is nested too deeply")
+    assert out.startswith("error:") and "nested too deeply" in out
