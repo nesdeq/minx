@@ -232,7 +232,8 @@ the name (`[a-z][a-z0-9_]*` up to `API_FUNCTION_NAME_MAX`, 128 characters,
 or fewer where the filesystem's `NAME_MAX` is tighter; no builtin
 collision), `_strictify`s the
 schema (closed objects, all-required, recursing structurally so a property
-literally named "properties" is not mistaken for a keyword), parses the
+literally named "properties" is not mistaken for a keyword, and refusing what
+it cannot close rather than shipping it), parses the
 code with `ast` requiring a module-level `run` (never executing at load),
 prompts unless `--auto` stands in, persists to `~/.minx/tools/<name>.py`,
 and registers.
@@ -347,8 +348,12 @@ cursor sits at column 0 so status lines never tear a streamed paragraph; a
 re-entrant lock keeps background threads (retention, stall watchdog, job
 reaper) from interleaving mid-line. Untrusted text (model output, tool
 results, web titles) is stripped of control bytes before it reaches the
-terminal; the live shell tee stays raw deliberately, since the user
-approved that program's output. `markdown.MarkdownStream` renders streamed
+terminal: C0 apart from tab and newline, DEL, the whole C1 block (a terminal
+that decodes C1 from UTF-8 reads U+009B as CSI, which would erase the line
+under review), and the bidi reordering controls. Invisible joiners stay, since
+stripping them would break emoji sequences and they cannot move the cursor.
+The live shell tee stays raw deliberately, since the user approved that
+program's output. `markdown.MarkdownStream` renders streamed
 markdown incrementally (bold/italic/code/links-as-labels/headers/bullets/
 quotes/fences/tables, hanging-indent word wrap, OpenAI citation-token
 stripping) with one hard invariant: **output is chunk-invariant**, the same

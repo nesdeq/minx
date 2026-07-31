@@ -187,23 +187,28 @@ def _strictify(node) -> None:
             _strictify(value)
         return
     if not isinstance(node, dict):
-        return
-    has_properties = "properties" in node
-    properties = node.get("properties")
-    declared = node.get("type")
-    types = declared if isinstance(declared, list) else [declared]
-    if "object" in types and not has_properties:
-        properties = node["properties"] = {}
-    if "object" in types and has_properties and not isinstance(properties, dict):
-        # A declared object whose "properties" is present but not a map (null, a
-        # list, a scalar) cannot be closed; left unstrictified it would ship a
-        # schema the API rejects on every call. Only an ABSENT key is defaulted
-        # above, so an explicit null gets the same clear error as any non-map.
-        raise ValueError("'properties' must be a JSON object")
+        # every position this recursion reaches must hold a schema; a scalar
+        # parked in one is malformed and cannot be closed, so it is refused
+        # rather than shipped untouched
+        raise ValueError("a schema must be a JSON object")
     for keyword in ("not", "if", "then", "else"):
         if keyword in node:
             raise ValueError(f"{keyword!r} is not a supported strict-mode keyword")
-    if isinstance(properties, dict) and ("object" in types or declared is None):
+    declared = node.get("type")
+    types = declared if isinstance(declared, list) else [declared]
+    is_object = "object" in types
+    if is_object and "properties" not in node:
+        node["properties"] = {}
+    if "properties" in node:
+        # properties describes an object and nothing else, so a node carrying it
+        # under another declared type is a contradiction the fixup cannot resolve
+        if declared is not None and not is_object:
+            raise ValueError("'properties' is only valid on an object")
+        properties = node["properties"]
+        if not isinstance(properties, dict):
+            # present but not a map (null, a list, a scalar): it cannot be closed,
+            # and left alone it would ship a schema the API rejects on every call
+            raise ValueError("'properties' must be a JSON object")
         if declared is None:
             node["type"] = "object"  # strict mode requires an explicit type on every node
         node["additionalProperties"] = False
@@ -214,14 +219,20 @@ def _strictify(node) -> None:
             _strictify(prop_schema)
     if "items" in node:
         _strictify(node["items"])
-    if isinstance(node.get("prefixItems"), list):
+    if "prefixItems" in node:
+        if not isinstance(node["prefixItems"], list):
+            raise ValueError("'prefixItems' must be a list of schemas")
         _strictify(node["prefixItems"])
-    defs = node.get("$defs")
-    if isinstance(defs, dict):
+    if "$defs" in node:
+        defs = node["$defs"]
+        if not isinstance(defs, dict):
+            raise ValueError("'$defs' must be a JSON object")
         for value in defs.values():
             _strictify(value)
     for key in ("anyOf", "oneOf", "allOf"):
-        if isinstance(node.get(key), list):
+        if key in node:
+            if not isinstance(node[key], list):
+                raise ValueError(f"{key!r} must be a list of schemas")
             _strictify(node[key])
 
 

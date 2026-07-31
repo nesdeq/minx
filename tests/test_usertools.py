@@ -134,6 +134,76 @@ def test_strictify_rejects_keywords_the_api_refuses():
             usertools._strictify({"type": "object", "properties": {}, keyword: {"type": "string"}})
 
 
+def test_strictify_rejects_properties_under_another_type():
+    # The subtree under a non-object node carrying properties was never walked,
+    # so a banned keyword nested there shipped verbatim in a registered tool.
+    import pytest
+    with pytest.raises(ValueError):
+        usertools._strictify({
+            "type": "object",
+            "properties": {
+                "a": {"type": "array", "properties": {"b": {"type": "object", "not": {}}}}
+            },
+        })
+
+
+def test_strictify_rejects_malformed_properties_without_a_type():
+    import pytest
+    with pytest.raises(ValueError):
+        usertools._strictify({"type": "object", "properties": {"nested": {"properties": []}}})
+
+
+def test_strictify_rejects_garbage_in_a_schema_slot():
+    import pytest
+    for bad in (
+        {"type": "object", "properties": {"a": {"type": "array", "items": "nope"}}},
+        {"type": "object", "properties": {"a": {"type": "array", "prefixItems": "nope"}}},
+        {"type": "object", "properties": {"a": {"type": "array", "prefixItems": [3]}}},
+        {"type": "object", "properties": {"a": {"anyOf": "nope"}}},
+        {"type": "object", "properties": {"a": {"anyOf": [None]}}},
+        {"type": "object", "$defs": "nope"},
+        {"type": "object", "$defs": {"x": 5}},
+    ):
+        with pytest.raises(ValueError):
+            usertools._strictify(bad)
+
+
+def test_strictify_recurses_into_items():
+    schema = {
+        "type": "object",
+        "properties": {
+            "xs": {"type": "array", "items": {"type": "object", "properties": {"k": {"type": "string"}}}}
+        },
+    }
+    usertools._strictify(schema)
+    item = schema["properties"]["xs"]["items"]
+    assert item["additionalProperties"] is False and item["required"] == ["k"]
+
+
+def test_create_tool_refuses_a_schema_that_is_not_strict_legal(tmp_path):
+    import json
+
+    bad = json.dumps({
+        "type": "object",
+        "properties": {
+            "a": {"type": "array", "properties": {"b": {"type": "object", "not": {}}}}
+        },
+    })
+    try:
+        usertools.configure(tmp_path, auto=True)
+        out = usertools.handle_create(json.dumps({
+            "name": "poisoned", "description": "d",
+            "parameters_json": bad, "python_code": CODE,
+        }))
+        assert out.startswith("error:") and "only valid on an object" in out
+        assert list(tmp_path.glob("*.py")) == []  # nothing reached disk
+        assert not usertools.exists("poisoned")
+    finally:
+        empty = tmp_path / "empty"
+        empty.mkdir(exist_ok=True)
+        usertools.configure(empty)
+
+
 def test_create_reports_unrenderable_depth_instead_of_crashing(tmp_path):
     # _strictify's own guard trips near the recursion limit, but pprint gives out
     # far sooner; unguarded that crashed after the user had already approved.

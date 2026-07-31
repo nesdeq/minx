@@ -25,14 +25,16 @@ _write_lock = threading.RLock()
 RESET, BOLD, DIM, ITALIC = "\033[0m", "\033[1m", "\033[2m", "\033[3m"
 CYAN, YELLOW, RED, GREEN, MAGENTA = "\033[36m", "\033[33m", "\033[31m", "\033[32m", "\033[35m"
 
-# C0 controls except \t and \n, plus DEL; stripping ESC kills ANSI/OSC injection.
+# C0 controls except \t and \n, then DEL and the whole C1 block: a terminal that
+# decodes C1 from UTF-8 reads U+009B as CSI and U+009D as OSC, so leaving them in
+# lets a command erase the line the user is about to approve, exactly as ESC would.
 # Then the Unicode reordering controls: a bidi override makes displayed text
 # diverge from the bytes that will actually run, which is exactly what an
 # approval block must not allow (the Trojan Source technique, CVE-2021-42574).
 # Written as escapes on purpose: the literal characters would reorder this
 # source too, for anyone reviewing the guard itself.
 _CONTROL_RE = re.compile(
-    "[\x00-\x08\x0b-\x1f\x7f"
+    "[\x00-\x08\x0b-\x1f\x7f-\x9f"
     "\u061c"                    # ARABIC LETTER MARK
     "\u200e\u200f"              # LEFT-TO-RIGHT / RIGHT-TO-LEFT MARK
     "\u202a-\u202e"             # embeddings and overrides

