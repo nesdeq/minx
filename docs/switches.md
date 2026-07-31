@@ -32,7 +32,7 @@ Blank means the switch is settable only at launch.
 
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
-| `--service-tier` | `auto` `default` `flex` `priority` | unset | Serving tier. | `/set service_tier` |
+| `--service-tier` | `auto` `default` `flex` `scale` `priority` `fast` | unset | Serving tier. `fast` is the current name for what `priority` selects; `scale` is separate purchased quota. | `/set service_tier` |
 | `--cache-retention` | `in_memory` `24h` | `24h` | Prompt-cache retention window. | `/set cache_retention` |
 | `--tool-choice` | `auto` `required` `none` | `auto` | Whether the model must call a tool. | `/set tool_choice` |
 | `--no-parallel-tools` | flag | API default | Sends `parallel_tool_calls: false`. | `/set parallel` |
@@ -54,7 +54,8 @@ Blank means the switch is settable only at launch.
 
 Groups on by default: `functions`, `python`, `news`, `web_search`,
 `image_generation`, `shell`, `apply_patch`. Off by default:
-`code_interpreter`, `file_search`, `mcp`.
+`code_interpreter`, `file_search`, `mcp`, `programmatic_tool_calling` (a
+hosted runtime, and gpt-5.6 or later).
 
 ## Image generation
 

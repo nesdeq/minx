@@ -457,6 +457,84 @@ def test_unknown_custom_tool_reports_error():
     assert result["output"].startswith("error: unknown custom tool")
 
 
+# -- programmatic tool calling: the caller round-trip -------------------------
+
+
+_PROGRAM = SimpleNamespace(type="program", caller_id="prog_1")
+
+
+def test_caller_is_echoed_verbatim_on_every_output_that_carries_one(monkeypatch, tmp_path):
+    # A program-produced call only resumes when its caller comes back unchanged.
+    monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: True)
+
+    call = _shell_item(["echo hi"])
+    call.caller = _PROGRAM
+    assert executors._execute(call, Settings())["caller"] == _PROGRAM
+
+    fn = SimpleNamespace(type="function_call", call_id="c1", name="get_local_time",
+                         arguments='{"timezone": null}', caller=_PROGRAM)
+    assert executors._execute(fn, Settings())["caller"] == _PROGRAM
+
+    target = tmp_path / "f.txt"
+    target.write_text("a\n")
+    patch = _patch_item("update_file", target, "-a\n+A\n")
+    patch.caller = _PROGRAM
+    assert executors._execute(patch, Settings())["caller"] == _PROGRAM
+
+
+def test_a_direct_call_carries_no_caller(monkeypatch):
+    monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
+    result = executors._execute(_shell_item(["echo hi"]), Settings())
+    assert "caller" not in result
+    fn = SimpleNamespace(type="function_call", call_id="c1", name="get_local_time",
+                         arguments='{"timezone": null}')
+    assert "caller" not in executors._execute(fn, Settings())
+
+
+def test_caller_dumps_a_pydantic_model_to_json():
+    class _Caller:
+        def model_dump(self, **kwargs):
+            return {"type": "program", "caller_id": "prog_9"}
+
+    fn = SimpleNamespace(type="function_call", call_id="c2", name="get_local_time",
+                         arguments='{"timezone": null}', caller=_Caller())
+    assert executors._execute(fn, Settings())["caller"] == {
+        "type": "program", "caller_id": "prog_9"
+    }
+
+
+def test_interrupt_stubs_keep_the_caller():
+    caller = {"type": "program", "caller_id": "prog_2"}
+    items = [
+        {"type": "function_call", "call_id": "f1", "name": "x", "arguments": "{}",
+         "caller": caller},
+        {"type": "shell_call", "call_id": "s1", "action": {"commands": ["ls"]},
+         "caller": caller},
+        {"type": "apply_patch_call", "call_id": "a1", "operation": {}, "caller": caller},
+        {"type": "function_call", "call_id": "f2", "name": "y", "arguments": "{}"},
+    ]
+    by = {s["call_id"]: s for s in executors.interrupted_outputs(items)}
+    assert by["f1"]["caller"] == caller
+    assert by["s1"]["caller"] == caller
+    assert by["a1"]["caller"] == caller
+    assert "caller" not in by["f2"]  # a direct call gains nothing
+
+
+def test_program_items_are_not_local_work():
+    # the hosted runtime owns program items; the client answers only its own calls
+    items = [
+        SimpleNamespace(type="program"),
+        SimpleNamespace(type="program_output"),
+        SimpleNamespace(type="function_call"),
+    ]
+    work = executors.collect_work(SimpleNamespace(output=items))
+    assert [w.type for w in work] == ["function_call"]
+    assert executors.interrupted_outputs(
+        [{"type": "program", "call_id": "p1", "code": "", "fingerprint": "f"}]
+    ) == []
+
+
 # -- --auto across every gate ------------------------------------------------
 
 

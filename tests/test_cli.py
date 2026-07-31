@@ -62,6 +62,19 @@ def test_tool_toggles_and_rivalry_last_wins():
     assert "shell" not in s.enabled_tools
 
 
+def test_programmatic_tool_calling_is_off_until_asked_for():
+    assert "programmatic_tool_calling" not in _settings([]).enabled_tools
+    s = _settings(["--tool", "programmatic_tool_calling"])
+    assert "programmatic_tool_calling" in s.enabled_tools
+    assert "shell" in s.enabled_tools  # not a rival of anything
+
+
+def test_service_tier_accepts_fast_and_scale():
+    assert _settings(["--service-tier", "fast"]).service_tier == "fast"
+    assert _settings(["--service-tier", "scale"]).service_tier == "scale"
+    assert _settings(["--service-tier", "priority"]).service_tier == "priority"
+
+
 def test_tool_spec_rejects_malformed():
     for argv in (["--tool", "bogus"], ["--tool", "shell=maybe"], ["--tool", "=off"]):
         with pytest.raises(ValueError):

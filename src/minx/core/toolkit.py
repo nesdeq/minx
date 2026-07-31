@@ -11,20 +11,30 @@ from minx.settings import Settings
 from minx.tools import builtin_tools, news, usertools
 
 
+def _program_callable(tool: dict, on: bool) -> dict:
+    """A copy of a tool definition the hosted program may drive, alongside the
+    model's own direct calls. Definitions are module constants, so the caller
+    list is added to a copy and never written into the constant itself. Only the
+    tool types the API accepts it on get it; the rest stay direct-only."""
+    return {**tool, "allowed_callers": ["direct", "programmatic"]} if on else tool
+
+
 def build_tools(settings: Settings) -> list[dict]:
     tools: list[dict] = []
     on = settings.enabled_tools
+    ptc = "programmatic_tool_calling" in on
 
     if "functions" in on:
-        tools.extend(builtin_tools.FUNCTION_DEFINITIONS)
-    tools.extend(memory.TOOL_DEFINITIONS)  # memory is not a tool group; it is always on
+        tools.extend(_program_callable(t, ptc) for t in builtin_tools.FUNCTION_DEFINITIONS)
+    # memory is not a tool group; it is always on
+    tools.extend(_program_callable(t, ptc) for t in memory.TOOL_DEFINITIONS)
     if settings.usertools:
-        tools.append(usertools.CREATE_TOOL_DEFINITION)
-        tools.extend(usertools.definitions())
+        tools.append(_program_callable(usertools.CREATE_TOOL_DEFINITION, ptc))
+        tools.extend(_program_callable(t, ptc) for t in usertools.definitions())
     if "python" in on:
-        tools.append(builtin_tools.PYTHON_TOOL_DEFINITION)
+        tools.append(_program_callable(builtin_tools.PYTHON_TOOL_DEFINITION, ptc))
     if "news" in on:
-        tools.append(news.TOOL)
+        tools.append(_program_callable(news.TOOL, ptc))
 
     if "web_search" in on:
         ws: dict = {"type": "web_search"}
@@ -54,16 +64,20 @@ def build_tools(settings: Settings) -> list[dict]:
         tools.append(img)
 
     if "shell" in on:
-        tools.append({"type": "shell", "environment": {"type": "local"}})
+        tools.append(
+            _program_callable({"type": "shell", "environment": {"type": "local"}}, ptc)
+        )
 
     if "apply_patch" in on:
-        tools.append({"type": "apply_patch"})
+        tools.append(_program_callable({"type": "apply_patch"}, ptc))
 
     if "code_interpreter" in on:
         container: dict = {"type": "auto"}
         if settings.ci_memory_limit:
             container["memory_limit"] = settings.ci_memory_limit
-        tools.append({"type": "code_interpreter", "container": container})
+        tools.append(
+            _program_callable({"type": "code_interpreter", "container": container}, ptc)
+        )
 
     if "file_search" in on and settings.vector_store_ids:
         tools.append(
@@ -80,7 +94,11 @@ def build_tools(settings: Settings) -> list[dict]:
             }
             if server.authorization:
                 mcp["authorization"] = server.authorization
-            tools.append(mcp)
+            tools.append(_program_callable(mcp, ptc))
+
+    if ptc:
+        # the hosted runtime itself, last so the groups above keep their order
+        tools.append({"type": "programmatic_tool_calling"})
 
     return tools
 

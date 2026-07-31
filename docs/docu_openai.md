@@ -1,8 +1,8 @@
-# The OpenAI API, in full (verified 2026-07-06; models, pricing and caching 2026-07-31)
+# The OpenAI API, in full (verified 2026-07-31)
 
 Complete capability reference for the OpenAI platform. Sources:
 developers.openai.com docs and API reference (platform.openai.com 301s
-there), the `openai` 2.44.0 Python SDK source (OpenAPI-generated, read from
+there), the `openai` 2.51.0 Python SDK source (OpenAPI-generated, read from
 the wheel), the `openai-agents` 0.17.7 repo at HEAD, and live probing of the
 production API. Facts observed live are tagged **(live)**. What minx wires:
 [docu_codebase.md](docu_codebase.md) section 11.
@@ -70,7 +70,14 @@ Parameter compatibility rules:
 
 - gpt-5.1 and later: `temperature`, `top_p`, `logprobs` are honored **only
   when reasoning effort is none**; `minimal` effort is gpt-5-era only.
-- gpt-5.6 extends the effort scale with `max`.
+- gpt-5.6 extends the effort scale with `max`, and defaults
+  `reasoning.context` to `all_turns` (earlier models default to
+  `current_turn`), so prior turns' reasoning renders into each new sample
+  wherever the request carries history. The response echoes the effective
+  value.
+- `detail` on an `input_image` part takes `low`, `high`, `auto` or `original`
+  (gpt-5.4 and later). On gpt-5.5 and gpt-5.6, `auto` and an omitted `detail`
+  both behave as `original`; on gpt-5.4 they behave as `high`.
 - o-series: omit `temperature`, `top_p`, penalties, `logit_bias`,
   `max_tokens` entirely (use `max_output_tokens`); no parallel tool calls.
 - Models before gpt-5.1 default to `medium` effort and reject `none`.
@@ -101,12 +108,13 @@ Parameter compatibility rules:
 | `parallel_tool_calls` | Default true; unsupported at gpt-5 `minimal` effort and on o-series; never with custom tools |
 | `tool_choice` | `auto` / `none` / `required` / forced `{type: function\|custom\|mcp\|image_generation\|..., name?}` / `{type: allowed_tools, mode: auto\|required, tools: [...]}` |
 | `tools` | Section 7 |
-| `prompt` | Stored prompt template `{id, version, variables}` |
+| `prompt` | Stored prompt template `{id, version, variables}`. Reusable prompt objects are **deprecated** (announced 2026-06-03, alongside the Evals platform and Agent Builder) |
 | `prompt_cache_key` | Cache routing hint, replaces `user` (section 5) |
 | `prompt_cache_retention` | `in_memory` or `24h`; deprecated on gpt-5.6+ (section 5) |
 | `prompt_cache_options` | gpt-5.6+: `{mode: implicit\|explicit, ttl: 30m}` (section 5) |
 | `safety_identifier` | Hashed end-user id, max 64 chars (abuse attribution) |
-| `service_tier` | `auto` / `default` / `flex` / `scale` / `priority` |
+| `service_tier` | `auto` / `default` / `flex` / `scale` / `priority` / `fast`. Priority processing was renamed Fast mode on 2026-07-30; `priority` still selects it and is what gpt-5.6 and earlier report back either way. Scale Tier is separate purchased quota, billed apart from Fast mode |
+| `multi_agent` | Beta: `{enabled, max_concurrent_subagents (default 3)}`, a root agent spawning subagents in parallel. Needs `responses_multi_agent=v1` in the SDK `betas` argument or the `OpenAI-Beta` header; absent from the 2.51.0 typed surface. Adds `multi_agent_call`, `multi_agent_call_output` and `agent_message` items, driven by hosted actions (`spawn_agent`, `send_message`, `followup_task`, `wait_agent`, `interrupt_agent`, `list_agents`) the client must NOT answer. gpt-5.6 only; works with `store: false` |
 | `metadata` | 16 pairs, key <= 64 chars, value <= 512 chars |
 | `temperature`, `top_p`, `top_logprobs` | Model-conditional (section 2) |
 | `context_management` | `[{type: compaction, compact_threshold >= 1000}]`, server-side auto-compaction |
@@ -140,8 +148,10 @@ Output item types: `message` (content: `output_text` with `annotations` +
 `web_search_call`, `file_search_call`, `image_generation_call`,
 `code_interpreter_call`, `shell_call`, `local_shell_call`,
 `apply_patch_call`, `computer_call`, `mcp_call`, `mcp_list_tools`,
-`mcp_approval_request`, `compaction`, tool_search call items. Every output
-item can be echoed back verbatim as an input item.
+`mcp_approval_request`, `compaction`, `program`, `program_output`,
+`additional_tools`, tool_search call items, and the beta multi-agent trio
+(`multi_agent_call`, `multi_agent_call_output`, `agent_message`). Every
+output item can be echoed back verbatim as an input item.
 
 The three official state patterns:
 
@@ -336,8 +346,9 @@ image, url}], container_id}` with outputs populated via
 `container_file_citation {container_id, file_id, filename}` and downloadable
 via `GET /v1/containers/{id}/files/{fid}/content`
 (`client.containers.files.content.retrieve`). Containers idle out after 20
-minutes; sessions bill 0.03 (1g) to 1.92 (64g) per 20-minute session,
-5-minute minimum; 100 RPM per org.
+minutes; eligible sessions bill per minute with a 5-minute minimum (changed
+2026-06-02 from a flat 20-minute rate, same per-minute price); 100 RPM per
+org.
 
 ### 7.8 File search
 `{type: file_search, vector_store_ids, max_num_results 1..50, filters
@@ -380,7 +391,24 @@ plus `defer_loading: true` on function/custom/MCP definitions and
 `{type: namespace}` grouping: the model searches and loads tool definitions
 on demand instead of paying for all of them upfront. gpt-5.4 and later only.
 
-### 7.12 Skills
+### 7.12 Programmatic tool calling
+`{type: programmatic_tool_calling}`: the model writes JavaScript that OpenAI
+runs in a hosted runtime, calling the request's own tools in loops, branches
+and parallel, keeping intermediate results server-side instead of round-tripping
+each call through the client. Eligible tools opt in with `allowed_callers`
+(`["direct"]` or omitted = model-called only, `["programmatic"]` = program-only,
+both = either); the SDK carries the field on function, custom, apply_patch,
+shell, mcp, code_interpreter and namespace tools, and functions may declare an
+`output_schema` so generated code can rely on the shape of a JSON string output.
+Output items: `program {call_id, code, fingerprint}` where the fingerprint is
+opaque and must be round-tripped, `program_output {call_id, result, status}`,
+and ordinary `function_call` / `shell_call` / `apply_patch_call` items whose
+`caller` is `{type: program, caller_id}` naming the program. The client runs
+only its own calls and must echo `caller` back on the matching output, unchanged,
+or the program cannot resume; it never executes the JavaScript itself. Works
+under `store: false` by replaying prior output items. gpt-5.6 and later.
+
+### 7.13 Skills
 Not a standalone tool: `skills` arrays on shell environments, entries
 `SkillReference {skill_id, version}` or inline bundles; managed via
 `client.skills` (CRUD + versions + content). Hosted-shell feature.
@@ -427,8 +455,10 @@ second call onward.
   (dall-e-2). Differs from the tool: direct call, `ImagesResponse`, no
   model-decided invocation.
 - **Audio**: `audio.speech` (tts-1, tts-1-hd, gpt-4o-mini-tts snapshots),
-  `audio.transcriptions` (whisper-1, gpt-4o-transcribe family incl.
-  diarization), `audio.translations`.
+  `audio.transcriptions` (whisper-1, the gpt-4o-transcribe family incl.
+  diarization, and gpt-transcribe / gpt-live-transcribe from 2026-07-28 with
+  free-form context, keyword hints and multi-language input),
+  `audio.translations`.
 - **Embeddings, Files, Uploads (multipart), Batches, Moderations, Models**:
   classic services; files feed vision/vector stores; moderations run
   omni-moderation-latest.
@@ -436,10 +466,12 @@ second call onward.
   graders (supervised/DPO/reinforcement).
 - **Realtime**: `client.realtime.connect()` WebSocket with auto-reconnect,
   `client_secrets` for browser auth, SIP call control
-  (accept/reject/refer/hangup), model gpt-realtime-2.
+  (accept/reject/refer/hangup), models gpt-realtime-2.1 and -mini
+  (2026-07-06).
 - **Videos (Sora)**: create/remix/edit/extend/create_character/download,
   sora-2 and sora-2-pro.
-- **Evals**: eval definitions, runs, per-item outputs, grader types.
+- **Evals**: eval definitions, runs, per-item outputs, grader types. The Evals
+  platform and Agent Builder are deprecated (announced 2026-06-03).
 - **Webhooks**: `client.webhooks.unwrap/verify_signature` (HMAC-SHA256 over
   `id.timestamp.body`, `whsec_` secrets, 300s tolerance; raises
   `InvalidWebhookSignatureError`, a ValueError).
@@ -454,7 +486,7 @@ second call onward.
 
 ---
 
-## 11. Python SDK mechanics (openai 2.44.0)
+## 11. Python SDK mechanics (openai 2.51.0)
 
 - Client: `OpenAI(api_key | api_key_callable, organization, project,
   base_url, timeout=600s (connect 5s), max_retries=2, default_headers,

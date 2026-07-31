@@ -133,7 +133,8 @@ EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 VERBOSITIES = ("low", "medium", "high")
 SUMMARIES = ("auto", "concise", "detailed")
 REASONING_CONTEXTS = ("auto", "current_turn", "all_turns")
-SERVICE_TIERS = ("auto", "default", "flex", "priority")
+# priority is the former name of fast and still serves it; scale is separate quota
+SERVICE_TIERS = ("auto", "default", "flex", "scale", "priority", "fast")
 CACHE_RETENTIONS = ("in_memory", "24h")
 TOOL_CHOICES = ("auto", "required", "none")
 SEARCH_CONTEXT_SIZES = ("low", "medium", "high")
@@ -158,10 +159,12 @@ TOOL_KEYS = (
     "code_interpreter",
     "file_search",
     "mcp",
+    "programmatic_tool_calling",
 )
 # Local side effects are approval-gated at execution time, so they are safe to
 # expose by default. code_interpreter bills hosted containers, file_search
-# needs a vector store, and mcp needs a server, so those three start off.
+# needs a vector store, mcp needs a server, and programmatic_tool_calling bills
+# a hosted runtime and needs gpt-5.6, so those four start off.
 DEFAULT_ENABLED = (
     "functions",
     "python",

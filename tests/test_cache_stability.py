@@ -64,7 +64,8 @@ def test_tools_follow_tool_keys_order():
         + ["memory"] * 2         # gated on settings.memory, sits after functions
         + ["usertools"]          # create_tool (no user tools registered)
         + ["python", "news", "web_search", "image_generation",
-           "shell", "apply_patch", "file_search", "mcp"]
+           "shell", "apply_patch", "file_search", "mcp",
+           "programmatic_tool_calling"]  # the hosted runtime is emitted last
     )
 
 
@@ -75,6 +76,30 @@ def test_rivals_never_coexist_in_tools():
     groups = [_group(t) for t in toolkit.build_tools(s)]
     assert "code_interpreter" in groups and "shell" not in groups
     assert s.enable_tool("shell") == "code_interpreter"  # and back
+
+
+def test_allowed_callers_ride_only_the_tools_the_api_accepts_them_on():
+    s = _full_settings()  # programmatic_tool_calling is on
+    by_group = {_group(t): t for t in toolkit.build_tools(s)}
+    for group in ("functions", "memory", "usertools", "python", "news",
+                  "shell", "apply_patch", "mcp"):
+        assert by_group[group]["allowed_callers"] == ["direct", "programmatic"], group
+    for group in ("web_search", "image_generation", "file_search",
+                  "programmatic_tool_calling"):
+        assert "allowed_callers" not in by_group[group], group
+
+
+def test_allowed_callers_absent_without_the_runtime_and_constants_untouched():
+    s = _full_settings()
+    s.enabled_tools.discard("programmatic_tool_calling")
+    tools = toolkit.build_tools(s)
+    assert all("allowed_callers" not in t for t in tools)
+    assert all(t["type"] != "programmatic_tool_calling" for t in tools)
+    # the definitions are module constants; the caller list rides copies only
+    from minx.tools import builtin_tools
+
+    assert all("allowed_callers" not in d for d in builtin_tools.FUNCTION_DEFINITIONS)
+    assert "allowed_callers" not in builtin_tools.PYTHON_TOOL_DEFINITION
 
 
 def test_include_always_carries_encrypted_reasoning():

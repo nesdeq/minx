@@ -54,6 +54,30 @@ def collect_work(response) -> list:
     return [item for item in response.output if item.type in LOCAL_TYPES]
 
 
+def _with_caller(output: dict, item) -> dict:
+    """Echoes a call's execution context onto its output, unchanged.
+
+    A call the hosted programmatic runtime made carries `caller` naming the
+    program that produced it; the program only resumes when that comes back
+    verbatim. Absent on ordinary direct calls, where nothing is added.
+    """
+    caller = getattr(item, "caller", None)
+    if caller is None:
+        return output
+    if hasattr(caller, "model_dump"):
+        caller = caller.model_dump(mode="json", exclude_none=True, warnings=False)
+    output["caller"] = caller
+    return output
+
+
+def _stub_caller(stub: dict, item: dict) -> dict:
+    """Same echo for an interrupt stub, whose source item is already a dict."""
+    caller = item.get("caller")
+    if caller is not None:
+        stub["caller"] = caller
+    return stub
+
+
 def interrupted_outputs(items: list[dict]) -> list[dict]:
     """Synthesized outputs answering every tool call left dangling by an
     aborted turn; a thread carrying an unanswered call is rejected by the
@@ -82,24 +106,30 @@ def interrupted_outputs(items: list[dict]) -> list[dict]:
             continue  # nothing to answer: an output must name the call it pairs with
         if itype in ("function_call", "custom_tool_call") and (itype, call_id) not in answered:
             stubs.append(
-                {"type": f"{itype}_output", "call_id": call_id, "output": _INTERRUPT_NOTE}
+                _stub_caller(
+                    {"type": f"{itype}_output", "call_id": call_id, "output": _INTERRUPT_NOTE},
+                    item,
+                )
             )
         elif itype == "shell_call" and (itype, call_id) not in answered:
             stubs.append(
-                {
-                    "type": "shell_call_output",
-                    "call_id": call_id,
-                    "output": [
-                        {
-                            "stdout": "",
-                            "stderr": _INTERRUPT_NOTE,
-                            "outcome": {"type": "exit", "exit_code": _SIGINT_EXIT},
-                        }
-                    ],
-                }
+                _stub_caller(
+                    {
+                        "type": "shell_call_output",
+                        "call_id": call_id,
+                        "output": [
+                            {
+                                "stdout": "",
+                                "stderr": _INTERRUPT_NOTE,
+                                "outcome": {"type": "exit", "exit_code": _SIGINT_EXIT},
+                            }
+                        ],
+                    },
+                    item,
+                )
             )
         elif itype == "apply_patch_call" and (itype, call_id) not in answered:
-            stubs.append(_patch_output(call_id, "failed", _INTERRUPT_NOTE))
+            stubs.append(_stub_caller(_patch_output(call_id, "failed", _INTERRUPT_NOTE), item))
         elif itype == "mcp_approval_request" and item.get("id") is not None and item.get("id") not in approved:
             stubs.append(
                 {
@@ -126,13 +156,13 @@ def execute_all(work: list, settings: Settings) -> list[dict]:
 
 def _execute(item, settings: Settings) -> dict:
     if item.type == "function_call":
-        return _function_call(item)
+        return _with_caller(_function_call(item), item)
     if item.type == "custom_tool_call":
         return _custom_tool_call(item, settings)
     if item.type == "shell_call":
-        return _shell_call(item, settings)
+        return _with_caller(_shell_call(item, settings), item)
     if item.type == "apply_patch_call":
-        return _apply_patch_call(item, settings)
+        return _with_caller(_apply_patch_call(item, settings), item)
     if item.type == "mcp_approval_request":
         return _mcp_approval(item, settings)
     raise ValueError(f"no executor for item type {item.type!r}")

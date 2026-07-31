@@ -64,6 +64,7 @@ docs/         codebase guide, API reference, memory design
 | Local shell (approval-gated, live output, `b` backgrounds the call, timeout_ms, max_output_length) | on | `/tool shell`, `--auto`, `/jobs`, `check_job` |
 | apply_patch (V4A engine, approval-gated) | on | `/tool apply_patch` |
 | Code interpreter (auto container, artifact download) | off | `--tool code_interpreter`, `--ci-memory` |
+| Programmatic tool calling: a hosted JS runtime drives minx's own tools in loops and parallel (gpt-5.6+) | off | `--tool programmatic_tool_calling` |
 | File search (vector stores) | off | `/files add <path>`, `/files store <id>` |
 | Remote MCP + approval flow | off | `--mcp 'label=url[;auth=T][;approve=never]'`, `/mcp` |
 | Reasoning effort / verbosity / summaries | effort `high`, verbosity `low`, summaries hidden | `--effort`, `--verbosity`, `--summary` |
@@ -99,7 +100,7 @@ list|search|add|core|forget|reload` and `/remember`.
 - `shell` + `code_interpreter`: rejected by the API in one request; minx auto-swaps.
 - `temperature` / `top_p`: honored only at reasoning effort `none` (gpt-5.1+).
 - file_search store creation needs the `vector_store.write` key scope.
-- Web search: $10 / 1k calls. Containers: billed per 20 min session.
+- Web search: $10 / 1k calls. Containers: billed per minute, 5-minute minimum.
 - Tool toggles change the prompt prefix: cache restarts next call. A core
   memory save does the same, by design (the digest must be current).
 - Excluded: `computer_use` (needs display driver), `tool_search` (gpt-5.4+).

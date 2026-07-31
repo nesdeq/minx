@@ -53,6 +53,7 @@ _ITEM_ADDED_LABELS = {
     "apply_patch_call": "patch requested",
     "custom_tool_call": "python requested",
     "mcp_list_tools": "listing MCP tools",
+    "program": "writing a program to drive the tools",
 }
 
 

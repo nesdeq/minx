@@ -192,6 +192,8 @@ def _tools(repl, arg: str):
             extra = " (needs /files add or /files store)"
         if key == "mcp" and not repl.settings.mcp_servers:
             extra = " (needs /mcp add)"
+        if key == "programmatic_tool_calling":
+            extra = " (hosted runtime; gpt-5.6 and later)"
         ui.info(f"  {mark}  {key}{extra}")
     if repl.settings.usertools:
         ui.info(f"  on   create_tool (model-created tools; {usertools.count()} registered)")

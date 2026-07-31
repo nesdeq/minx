@@ -155,10 +155,14 @@ Read these before changing tool wiring; do not work from memory.
 4. **Custom (freeform) tool** (`run_python`): type `custom`, input is raw
    text, dispatched by item type and approval-gated in executors.
 5. **API-native / hosted tool** (`web_search`, `image_generation`, `shell`,
-   `apply_patch`, `code_interpreter`, `file_search`, `mcp`): no local
-   handler; either the API runs it or it arrives as its own item type that
-   executors answers. `toolkit.build_tools` shapes their definitions from
-   Settings.
+   `apply_patch`, `code_interpreter`, `file_search`, `mcp`,
+   `programmatic_tool_calling`): no local handler; either the API runs it or
+   it arrives as its own item type that executors answers.
+   `toolkit.build_tools` shapes their definitions from Settings.
+   `programmatic_tool_calling` is the odd one: it runs nothing itself, and
+   instead marks the other groups `allowed_callers: ["direct",
+   "programmatic"]` so the hosted runtime may drive them. Its own `program`
+   items are never local work.
 
 ### Registration and dispatch (machinery that only references)
 
@@ -201,6 +205,12 @@ failure-vs-empty display distinction.
   tool creation included.
 - **Ephemeral output**: bulk the model reads once and summarizes sets
   `EPHEMERAL = True` so history is not flooded.
+- **The caller round-trip**: a call the hosted programmatic runtime produced
+  carries `caller = {type: program, caller_id}`, and its output must echo that
+  back unchanged or the program never resumes. `executors._with_caller` does it
+  for every executed call and `_stub_caller` for every interrupt stub, keyed on
+  the field being present, so a direct call is untouched. Anything that builds a
+  `*_output` item by hand has to preserve it.
 
 ### Adding a function tool (checklist)
 
@@ -442,10 +452,13 @@ Which OpenAI capabilities minx wires; the API itself is documented in
 | Code interpreter + artifact download | wired, off by default | toolkit.py, stores.py |
 | File search + vector stores | wired, off by default | stores.py, `/files` |
 | Remote MCP + approvals | wired, off by default | toolkit.py, executors.py, `/mcp` |
+| Programmatic tool calling (hosted JS runtime driving our tools) | wired, off by default | toolkit.py, executors.py, `/tool programmatic_tool_calling` |
+| Fast mode / scale service tiers | wired | `--service-tier`, `/set service_tier` |
+| Multi-agent orchestration (beta) | not wired | docu_openai.md section 3 |
 | input_tokens.count | wired | `/tokens` |
 | responses.compact | wired | `/compact`, auto-compact |
 | Chain / conversation state | not wired | docu_openai.md section 4 |
 | Structured outputs (parse) | not wired | docu_openai.md section 8 |
 | Background mode, WebSocket, prompt templates | not wired | docu_openai.md section 3 |
-| Computer use, tool_search, skills | not wired | docu_openai.md sections 7.10-7.12 |
+| Computer use, tool_search, skills | not wired | docu_openai.md sections 7.10, 7.11, 7.13 |
 | Images/Audio/Realtime/Sora/Evals/Admin APIs | not wired | docu_openai.md section 10 |

@@ -9,7 +9,8 @@ description = "Gold-standard OpenAI Responses API chat harness for the terminal"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "openai>=2.44.0",
+    # 2.51.0 parses the program / program_output items programmatic tool calling emits
+    "openai>=2.51.0",
     # imported directly: engine catches httpx.HTTPError on stream transport failures
     "httpx",
     # RSS/Atom parsing for the fetch_news tool (curated feeds via bang commands)
