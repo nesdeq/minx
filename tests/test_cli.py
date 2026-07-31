@@ -26,7 +26,7 @@ def test_defaults_match_settings_dataclass():
 
 def test_core_flags_map():
     s = _settings([
-        "-m", "gpt-5.4", "--effort", "high", "--verbosity", "medium",
+        "--model", "gpt-5.4", "--effort", "high", "--verbosity", "medium",
         "--summary", "detailed", "--reasoning-context", "all_turns",
         "--stall-notice", "2.5", "--auto-compact", "0",
         "--temperature", "0.7", "--top-p", "0.9", "--max-output-tokens", "512",
@@ -42,10 +42,8 @@ def test_core_flags_map():
     assert s.tool_choice == "required" and s.parallel_tool_calls is False
 
 
-def test_system_file_reads_instructions(tmp_path):
-    f = tmp_path / "sys.txt"
-    f.write_text("be terse")
-    assert _settings(["--system-file", str(f)]).instructions == "be terse"
+def test_system_takes_the_instructions_verbatim():
+    assert _settings(["--system", "be terse"]).instructions == "be terse"
 
 
 def test_tool_toggles_and_rivalry_last_wins():
@@ -55,8 +53,19 @@ def test_tool_toggles_and_rivalry_last_wins():
     assert "code_interpreter" in s.enabled_tools and "shell" not in s.enabled_tools
     s = _settings(["--tool", "code_interpreter", "--tool", "shell"])
     assert "shell" in s.enabled_tools and "code_interpreter" not in s.enabled_tools
-    s = _settings(["--no-tool", "shell", "--no-tool", "web_search"])
+    s = _settings(["--tool", "shell=off", "--tool", "web_search=off"])
     assert "shell" not in s.enabled_tools and "web_search" not in s.enabled_tools
+    # one flag, so the line reads left to right and the last spec decides
+    s = _settings(["--tool", "shell=off", "--tool", "shell=on"])
+    assert "shell" in s.enabled_tools
+    s = _settings(["--tool", "shell", "--tool", "shell=off"])
+    assert "shell" not in s.enabled_tools
+
+
+def test_tool_spec_rejects_malformed():
+    for argv in (["--tool", "bogus"], ["--tool", "shell=maybe"], ["--tool", "=off"]):
+        with pytest.raises(ValueError):
+            _settings(argv)
 
 
 def test_enable_tool_reports_displacement():
@@ -121,9 +130,9 @@ def test_image_flags_map():
     assert img.background == "opaque" and img.input_fidelity == "high"
 
 
-def test_domain_lists_and_search_context():
+def test_domain_lists_and_web_context():
     s = _settings(["--allow-domain", "a.com", "--block-domain", "b.com",
-                   "--search-context", "low"])
+                   "--web-context", "low"])
     assert s.web_allowed_domains == ["a.com"] and s.web_blocked_domains == ["b.com"]
     assert s.web_context_size == "low"
 

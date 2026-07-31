@@ -58,10 +58,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "generation, local shell, apply_patch, code interpreter, file search, "
         "remote MCP, and stateless (store=false) threading with mem0 memory.",
     )
-    p.add_argument("-m", "--model", help=f"model id (default {DEFAULT_MODEL})")
-    p.add_argument("-p", "--prompt", help="one-shot prompt: run a single turn and exit")
-    p.add_argument("--system", help="replace the default system instructions")
-    p.add_argument("--system-file", help="read system instructions from a file")
+    p.add_argument("--model", help=f"model id (default {DEFAULT_MODEL})")
+    p.add_argument("--prompt", help="one-shot prompt: run a single turn and exit")
+    p.add_argument("--system",
+                   help='replace the default system instructions; for a file, pass "$(cat path)"')
     p.add_argument("--effort", choices=EFFORTS, help="reasoning effort")
     p.add_argument("--verbosity", choices=VERBOSITIES, help="text verbosity")
     p.add_argument("--summary", choices=SUMMARIES, help="reasoning summary style")
@@ -79,8 +79,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--cache-retention", choices=CACHE_RETENTIONS)
     p.add_argument("--tool-choice", choices=TOOL_CHOICES)
     p.add_argument("--no-parallel-tools", action="store_true")
-    p.add_argument("--tool", action="append", choices=TOOL_KEYS, help="enable a tool group")
-    p.add_argument("--no-tool", action="append", choices=TOOL_KEYS, help="disable a tool group")
+    p.add_argument("--tool", action="append", metavar="GROUP[=on|off]",
+                   help="turn a tool group on (bare) or off (repeatable, last one wins): "
+                        + ", ".join(TOOL_KEYS))
     p.add_argument(
         "--mcp",
         action="append",
@@ -94,7 +95,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--image-format", choices=IMAGE_FORMATS)
     p.add_argument("--image-background", choices=IMAGE_BACKGROUNDS)
     p.add_argument("--image-fidelity", choices=IMAGE_FIDELITIES)
-    p.add_argument("--search-context", choices=SEARCH_CONTEXT_SIZES)
+    p.add_argument("--web-context", choices=SEARCH_CONTEXT_SIZES)
     p.add_argument("--allow-domain", action="append", help="web search domain allowlist")
     p.add_argument("--block-domain", action="append", help="web search domain blocklist")
     p.add_argument("--ci-memory", choices=("1g", "4g", "16g", "64g"))
@@ -105,17 +106,27 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--memory-user", help="mem0 user id (default OS user)")
     p.add_argument("--no-usertools", action="store_true",
                    help="disable model-created tools (create_tool)")
-    p.add_argument("--reasoning", action=argparse.BooleanOptionalAction, default=None,
+    p.add_argument("--reasoning", action="store_true",
                    help="show reasoning summaries (default off)")
     p.add_argument("--stats", action="store_true",
                    help="print the per-turn token/cost line (default off; /stats toggles)")
     p.add_argument("--log-json", action="store_true", help="log requests/responses as JSONL")
-    p.add_argument("-y", "--yes", action="store_true", help="auto-approve local side effects")
+    p.add_argument("--yes", action="store_true", help="auto-approve local side effects")
     p.add_argument("--auto", action="store_true",
                    help="answer every approval gate without asking: shell calls go to the "
                         "background, every other gate is approved")
     p.add_argument("--no-color", action="store_true", help="disable ANSI colors")
     return p.parse_args(argv)
+
+
+def _parse_tool(spec: str) -> tuple[str, bool]:
+    """One --tool spec: "shell" turns the group on, "shell=off" turns it off."""
+    key, _, state = spec.partition("=")
+    if key not in TOOL_KEYS:
+        raise ValueError(f"--tool expects one of {', '.join(TOOL_KEYS)}, got {key!r}")
+    if state and state not in ("on", "off"):
+        raise ValueError(f"--tool {key} expects on or off, got {state!r}")
+    return key, state != "off"
 
 
 def _parse_mcp(spec: str) -> McpServer:
@@ -144,8 +155,6 @@ def build_settings(args: argparse.Namespace) -> Settings:
         s.model = args.model
     if args.system:
         s.instructions = args.system
-    if args.system_file:
-        s.instructions = Path(args.system_file).expanduser().read_text(encoding="utf-8")
     if args.effort:
         s.effort = args.effort
         note = narrow_value_note("effort", s.effort)
@@ -179,10 +188,12 @@ def build_settings(args: argparse.Namespace) -> Settings:
         s.tool_choice = args.tool_choice
     if args.no_parallel_tools:
         s.parallel_tool_calls = False
-    for key in args.tool or []:
-        s.enable_tool(key)  # displaces an API-rival group; last request wins
-    for key in args.no_tool or []:
-        s.enabled_tools.discard(key)
+    for spec in args.tool or []:
+        key, on = _parse_tool(spec)
+        if on:
+            s.enable_tool(key)  # displaces an API-rival group; the last spec wins
+        else:
+            s.enabled_tools.discard(key)
     for spec in args.mcp or []:
         s.mcp_servers.append(_parse_mcp(spec))
         s.enable_tool("mcp")
@@ -201,8 +212,8 @@ def build_settings(args: argparse.Namespace) -> Settings:
         s.image.background = args.image_background
     if args.image_fidelity:
         s.image.input_fidelity = args.image_fidelity
-    if args.search_context:
-        s.web_context_size = args.search_context
+    if args.web_context:
+        s.web_context_size = args.web_context
     s.web_allowed_domains = args.allow_domain or []
     s.web_blocked_domains = args.block_domain or []
     if args.ci_memory:
@@ -215,8 +226,8 @@ def build_settings(args: argparse.Namespace) -> Settings:
         s.memory_user = args.memory_user
     if args.no_usertools:
         s.usertools = False
-    if args.reasoning is not None:
-        s.show_reasoning = args.reasoning
+    if args.reasoning:
+        s.show_reasoning = True
     if args.stats:
         s.stats = True
     if args.log_json:
@@ -264,7 +275,7 @@ def main(argv: list[str] | None = None) -> None:
     try:
         settings = build_settings(args)
     except (ValueError, OSError, RuntimeError) as exc:
-        # RuntimeError: Path.expanduser on an unknown ~user, via --system-file
+        # RuntimeError: Path.expanduser on an unknown ~user, via --memory-dir
         ui.error(str(exc))
         sys.exit(2)
     try:

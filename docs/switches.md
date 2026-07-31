@@ -1,0 +1,96 @@
+# minx CLI switches
+
+39 switches plus `-h/--help`. Every setting has exactly one spelling: no short
+aliases, no negated twins, and prefix abbreviation is off, so each switch is
+typed in full and means only itself.
+
+**Live** names the slash command that changes the same setting mid-session.
+Blank means the switch is settable only at launch.
+
+## Session and one-shot
+
+| Switch | Value | Default | Effect | Live |
+|---|---|---|---|---|
+| `--model` | model id | `gpt-5.6-luna` | Model for the session. An id absent from the price and window tables still runs, with cost estimation and auto-compact off, both announced at startup. | `/model` |
+| `--prompt` | text | (REPL) | Runs one turn, flushes memory, exits. No banner, no REPL. | |
+| `--system` | text | built-in instructions | Replaces the system instructions. For a file, pass `"$(cat path)"`. | `/system` |
+
+## Reasoning and sampling
+
+| Switch | Value | Default | Effect | Live |
+|---|---|---|---|---|
+| `--effort` | `none` `minimal` `low` `medium` `high` `xhigh` `max` | `high` | Reasoning effort. Values with narrower model support warn: `minimal` is gpt-5 only, `xhigh` lands after gpt-5.1-codex-max, `max` is gpt-5.6 only. | `/effort` |
+| `--verbosity` | `low` `medium` `high` | `low` | Text verbosity. | `/verbosity` |
+| `--summary` | `auto` `concise` `detailed` | `auto` | Reasoning-summary style. Requested only when effort is not `none` and summaries are shown. | `/summary` |
+| `--reasoning` | flag | off | Shows reasoning summaries in the terminal. | `/reasoning` |
+| `--reasoning-context` | `auto` `current_turn` `all_turns` | unset | Which reasoning items replay on later turns. `all_turns` is rejected by gpt-5.1, and warns. | `/set reasoning_context` |
+| `--temperature` | 0.0 to 2.0 | unset | Honored only at effort `none`. Rejects nan, inf and out-of-range with exit 2. | `/set temperature` |
+| `--top-p` | 0.0 to 1.0 | unset | Same rules as temperature. | `/set top_p` |
+| `--max-output-tokens` | integer | unset | Caps output tokens per response. | `/set max_output_tokens` |
+
+## Request shape
+
+| Switch | Value | Default | Effect | Live |
+|---|---|---|---|---|
+| `--service-tier` | `auto` `default` `flex` `priority` | unset | Serving tier. | `/set service_tier` |
+| `--cache-retention` | `in_memory` `24h` | `24h` | Prompt-cache retention window. | `/set cache_retention` |
+| `--tool-choice` | `auto` `required` `none` | `auto` | Whether the model must call a tool. | `/set tool_choice` |
+| `--no-parallel-tools` | flag | API default | Sends `parallel_tool_calls: false`. | `/set parallel` |
+| `--stall-notice` | seconds | `5.0` | Prints one notice per mid-stream silence gap. `0` disables. | `/set stall_notice` |
+| `--auto-compact` | fraction 0 to 1 | `0.8` | Compacts history past that fraction of the context window. `0` disables compaction and overflow recovery. | `/set auto_compact` |
+
+## Tools
+
+| Switch | Value | Default | Effect | Live |
+|---|---|---|---|---|
+| `--tool` | `GROUP` or `GROUP=on\|off`, repeatable | see below | Turns a tool group on (bare) or off. The line reads left to right and the last spec for a group decides. `shell` and `code_interpreter` are API rivals, so turning one on displaces the other. | `/tool <name> [on\|off]` |
+| `--mcp` | `LABEL=URL[;auth=TOKEN][;approve=always\|never]`, repeatable | none | Adds a remote MCP server and turns on the `mcp` group. A `;` inside the URL stays part of the URL. | `/mcp add` |
+| `--vector-store` | store id, repeatable | none | Attaches a vector store and turns on `file_search`. | `/files store` |
+| `--web-context` | `low` `medium` `high` | unset | Web-search context size. | `/set web_context` |
+| `--allow-domain` | domain, repeatable | empty | Web-search allowlist. Replaces the list rather than adding to it. | |
+| `--block-domain` | domain, repeatable | empty | Web-search blocklist, same replacement rule. | |
+| `--ci-memory` | `1g` `4g` `16g` `64g` | unset | Code-interpreter container memory. | |
+| `--no-usertools` | flag | on | Disables `create_tool`, so the model cannot author local tools. | |
+
+Groups on by default: `functions`, `python`, `news`, `web_search`,
+`image_generation`, `shell`, `apply_patch`. Off by default:
+`code_interpreter`, `file_search`, `mcp`.
+
+## Image generation
+
+| Switch | Value | Default | Effect | Live |
+|---|---|---|---|---|
+| `--image-model` | model id | server default | Overrides the image model. | `/image model` |
+| `--image-size` | `auto` `1024x1024` `1024x1536` `1536x1024` | `auto` | Output size. | `/image size` |
+| `--image-quality` | `auto` `low` `medium` `high` | `auto` | Render quality. | `/image quality` |
+| `--image-format` | `png` `webp` `jpeg` | `png` | Output format. | `/image format` |
+| `--image-background` | `auto` `transparent` `opaque` | `auto` | Background handling. | `/image background` |
+| `--image-fidelity` | `low` `high` | unset | Input fidelity for edits. Omitted unless asked for, since gpt-image-2 rejects it. | `/image fidelity` |
+
+## Paths and output
+
+| Switch | Value | Default | Effect | Live |
+|---|---|---|---|---|
+| `--out-dir` | path | `<memory-dir>/output/<yyyymmdd>` | Writes images, downloads, job logs and wire logs here instead of the day's folder. Taken verbatim. | |
+| `--memory-dir` | path | `~/.minx` | Qdrant store, mem0 history, user tools, readline history, and the output root. Single-writer: a second minx on the same directory fails at startup. | |
+| `--memory-user` | id | OS user | mem0 `user_id`. | |
+| `--stats` | flag | off | Per-turn token and cost line. | `/stats` |
+| `--log-json` | flag | off | Logs requests and responses as JSONL under the output folder. | `/json` |
+| `--no-color` | flag | color on a tty | Drops ANSI color and width-aware wrapping. | |
+
+## Approval
+
+| Switch | Value | Default | Effect | Live |
+|---|---|---|---|---|
+| `--yes` | flag | off | Auto-approves the y/N gates: `run_python`, `apply_patch`, MCP calls. Shell answers `yes` and runs in the foreground. `create_tool` still prompts. | |
+| `--auto` | flag | off | Answers every gate: shell goes to the background as a detached job, everything else is approved, `create_tool` included. Outranks `--yes` at the shell gate. | |
+
+## Launch-only versus live
+
+28 of the 39 switches also have a slash command, since a one-shot `--prompt`
+run has no REPL to type into. The 11 that exist only here, because they shape
+startup or the process itself:
+
+`--prompt`, `--allow-domain`, `--block-domain`, `--ci-memory`, `--out-dir`,
+`--memory-dir`, `--memory-user`, `--no-usertools`, `--yes`, `--auto`,
+`--no-color`.

@@ -1,6 +1,7 @@
 # minx
 
 OpenAI Responses API chat harness, CLI only. Default model: `gpt-5.6-luna`.
+Every switch, by category: [docs/switches.md](docs/switches.md).
 Codebase and design guide: [docs/docu_codebase.md](docs/docu_codebase.md).
 OpenAI API reference: [docs/docu_openai.md](docs/docu_openai.md). mem0
 library analysis: [docs/docu_mem0.md](docs/docu_mem0.md).
@@ -19,9 +20,9 @@ Or `./install.sh`: uv-based, and it puts a `minx` launcher in `~/.local/bin`.
 ## Run
 
 ```sh
-.venv/bin/minx                 # REPL
-.venv/bin/minx -p "question"   # one-shot
-.venv/bin/minx --help          # all flags
+.venv/bin/minx                       # REPL
+.venv/bin/minx --prompt "question"   # one-shot
+.venv/bin/minx --help                # all flags
 ```
 
 ## Layout
@@ -57,7 +58,7 @@ docs/         codebase guide, API reference, memory design
 | Function tools (strict): get_local_time, read_file, list_dir, calc | on | `/tool functions` |
 | Model-created tools: `create_tool`, persisted in `~/.minx/tools/` | on (creation prompts unless `--auto`) | `--no-usertools`, `/tool rm <name>` |
 | Custom tool: `run_python` (approval-gated) | on | `/tool python` |
-| Web search + citations + sources | on | `--search-context`, `--allow-domain`, `--block-domain` |
+| Web search + citations + sources | on | `--web-context`, `--allow-domain`, `--block-domain` |
 | RSS news bangs: `!news` `!games` `!finance` -> `fetch_news` (curated feeds) | on | `/tool news` |
 | Image gen (edits, input images) -> the day's output folder | on | `--image-*`, `/image`, `/attach` |
 | Local shell (approval-gated, live output, `b` backgrounds the call, timeout_ms, max_output_length) | on | `/tool shell`, `--auto`, `/jobs`, `check_job` |
@@ -70,7 +71,7 @@ docs/         codebase guide, API reference, memory design
 | Memory: core digest (in instructions) + tiered mem0 archive + tools | always on | `/memory`, `/remember`, `--memory-dir`, `--memory-user` |
 | Memory auto-extraction (mem0, post-turn, background, tier `auto`) | always on | (no switch) |
 | JSONL wire log | off | `--log-json`, `/json on` |
-| Auto-approve side effects | off | `-y` |
+| Auto-approve side effects | off | `--yes` |
 | Answer every gate unasked: shell calls to the background, everything else approved | off | `--auto` |
 
 ## Memory in one paragraph

@@ -419,7 +419,7 @@ Also run `.venv/bin/python -m ruff check src tests` and
   budget across all commands of the call, echoed back in the output item.
 - readline is libedit on stock macOS: Ctrl+R needs the em-inc-search-prev
   binding, and prompt escapes must be wrapped in \001/\002.
-- A one-shot `-p` run still flushes memory retention before exit; Ctrl+C
+- A one-shot `--prompt` run still flushes memory retention before exit; Ctrl+C
   mid-flush abandons the write there and then.
 
 ## 11. API coverage
