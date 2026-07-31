@@ -1,6 +1,6 @@
 # minx
 
-OpenAI Responses API chat harness, CLI only. Default model: `gpt-5.1`.
+OpenAI Responses API chat harness, CLI only. Default model: `gpt-5.6-luna`.
 Codebase and design guide: [docs/docu_codebase.md](docs/docu_codebase.md).
 OpenAI API reference: [docs/docu_openai.md](docs/docu_openai.md). mem0
 library analysis: [docs/docu_mem0.md](docs/docu_mem0.md).
@@ -65,7 +65,7 @@ docs/         codebase guide, API reference, memory design
 | Code interpreter (auto container, artifact download) | off | `--tool code_interpreter`, `--ci-memory` |
 | File search (vector stores) | off | `/files add <path>`, `/files store <id>` |
 | Remote MCP + approval flow | off | `--mcp 'label=url[;auth=T][;approve=never]'`, `/mcp` |
-| Reasoning effort / verbosity / summaries | effort `medium`, verbosity `low`, summaries hidden | `--effort`, `--verbosity`, `--summary` |
+| Reasoning effort / verbosity / summaries | effort `high`, verbosity `low`, summaries hidden | `--effort`, `--verbosity`, `--summary` |
 | Cost + token accounting | per-turn line off; session totals on | `--stats`, `/stats`, `/usage`, `/tokens`, `/compact` |
 | Memory: core digest (in instructions) + tiered mem0 archive + tools | always on | `/memory`, `/remember`, `--memory-dir`, `--memory-user` |
 | Memory auto-extraction (mem0, post-turn, background, tier `auto`) | always on | (no switch) |
@@ -122,10 +122,11 @@ output is bounded only by the `max_output_length` the model asked for; with
 none set it gets everything, and the terminal tee is always whole.
 
 **Published API figures**, carrying their source in a comment: model prices and
-context windows (`settings.py`, verified 2026-07-06), the `>272K` long-context
-pricing tier, `$10/1k` web searches, 50 MB per document and 512 MB of image
-payload (`content.py`), the 128-character function-name bound (`usertools.py`),
-and text-embedding-3-small's 1536 dimensions.
+context windows (`settings.py`, verified 2026-07-31), the `>272K` long-context
+pricing tier, the `1.25x` cache-write rate on gpt-5.6, `$10/1k` web searches,
+50 MB per document and 512 MB of image payload (`content.py`), the
+128-character function-name bound (`usertools.py`), and
+text-embedding-3-small's 1536 dimensions.
 
 **Derived, not chosen.** A memory listing pages at the collection's own point
 count, so it is complete rather than capped. `calc`, `run_python` and user tools

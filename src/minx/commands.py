@@ -63,7 +63,7 @@ HELP = """\
 /exit, /quit                leave (Ctrl+D works too)
 /new                        reset the conversation thread
 /model [id]                 show or switch the model
-/effort [none|minimal|low|medium|high|xhigh|off]  reasoning effort (off = model default)
+/effort [none|minimal|low|medium|high|xhigh|max|off]  reasoning effort (off = model default)
 /verbosity [low|medium|high|off]     text verbosity
 /summary [auto|concise|detailed]     reasoning summary style
 /reasoning [on|off]         show or hide reasoning summaries

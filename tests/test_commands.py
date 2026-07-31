@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from minx import commands, memory
 from minx.core.conversation import SessionUsage, StatelessState
-from minx.settings import MODEL_DATA_VERIFIED, Settings
+from minx.settings import DEFAULT_MODEL, MODEL_DATA_VERIFIED, Settings
 
 
 def _repl(state=None):
@@ -133,7 +133,7 @@ def test_reasoning_and_stats_toggles():
 def test_model_bare_prints_verification_date(capsys):
     commands.handle(_repl(), "/model")
     out = capsys.readouterr().out
-    assert "gpt-5.1" in out and MODEL_DATA_VERIFIED in out
+    assert DEFAULT_MODEL in out and MODEL_DATA_VERIFIED in out
 
 
 def test_model_switch_notes_missing_data(capsys):
@@ -202,7 +202,7 @@ def test_set_rejects_bad_values(capsys):
 
 
 def test_set_warns_when_sampling_is_ignored(capsys):
-    repl = _repl()  # default effort medium: temperature will not be sent
+    repl = _repl()  # default effort high: temperature will not be sent
     commands.handle(repl, "/set temperature 0.5")
     assert "honored only at reasoning effort none" in capsys.readouterr().out
 

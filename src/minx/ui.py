@@ -286,12 +286,18 @@ def turn_cost(usage, model: str, web_calls: int = 0) -> float | None:
     prices = price_for(model, usage.input_tokens)  # picks the long-context tier when it applies
     if prices is None:
         return None
-    per_in, per_cached, per_out = prices
-    cached = getattr(usage.input_tokens_details, "cached_tokens", 0) or 0
-    # cached tokens are a subset of input_tokens; a count above the total would
-    # price the turn negative and silently deflate the session estimate
+    per_in, per_cached, per_write, per_out = prices
+    details = usage.input_tokens_details
+    cached = getattr(details, "cached_tokens", 0) or 0
+    written = getattr(details, "cache_write_tokens", 0) or 0
+    # read and written tokens are disjoint subsets of input_tokens; counts above
+    # the total would price the turn negative and silently deflate the session
     cached = min(max(cached, 0), usage.input_tokens)
-    uncached = usage.input_tokens - cached
+    written = min(max(written, 0), usage.input_tokens - cached)
+    uncached = usage.input_tokens - cached - written
     cost = uncached / 1e6 * per_in + usage.output_tokens / 1e6 * per_out
     cost += cached / 1e6 * (per_cached if per_cached is not None else per_in)
+    # without a published write rate the write is free and the tokens are
+    # ordinary uncached input
+    cost += written / 1e6 * (per_write if per_write is not None else per_in)
     return cost + web_calls * WEB_SEARCH_PRICE_PER_CALL

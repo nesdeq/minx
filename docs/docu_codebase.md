@@ -10,7 +10,7 @@ canon is section 4; the memory design is section 5. References:
 ## 1. What minx is, and the decisions that shape it
 
 minx is a terminal chat harness driving the OpenAI Responses API
-(`gpt-5.1` default) with streaming, tools, and persistent memory. It is
+(`gpt-5.6-luna` default) with streaming, tools, and persistent memory. It is
 deliberately a direct `client.responses` consumer, not an Agents SDK app:
 one model call plus app-owned logic is the whole loop, and the SDK's good
 patterns (approval gates, error strings back to the model,
@@ -20,8 +20,9 @@ Five decisions define the architecture; every module serves at least one:
 
 1. **Prompt-cache stability is a correctness property.** Cached input costs
    10% of face value; a byte-unstable prefix is a silent ~10x cost
-   regression that throws no error. Everything durable (instructions, tool
-   definitions, include array) is assembled deterministically, in a fixed
+   regression that throws no error, and on gpt-5.6 and later the rewrite
+   itself bills at 1.25x uncached input. Everything durable (instructions,
+   tool definitions, include array) is assembled deterministically, in a fixed
    order, byte-identical across turns. Only two events may change the
    prefix mid-session, both deliberate: a tool toggle and a core-memory
    change.

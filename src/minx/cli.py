@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """minx: a gold-standard OpenAI Responses API chat harness for the terminal.
 
-Defaults to gpt-5.1. Reads OPENAI_API_KEY from the environment.
+Defaults to gpt-5.6-luna. Reads OPENAI_API_KEY from the environment.
 """
 
 from __future__ import annotations

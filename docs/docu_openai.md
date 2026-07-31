@@ -1,4 +1,4 @@
-# The OpenAI API, in full (verified 2026-07-06)
+# The OpenAI API, in full (verified 2026-07-06; models, pricing and caching 2026-07-31)
 
 Complete capability reference for the OpenAI platform. Sources:
 developers.openai.com docs and API reference (platform.openai.com 301s
@@ -36,7 +36,10 @@ Prices in USD per 1M tokens: input / cached input / output.
 
 | Model | Context | Max out | Price | reasoning_effort | Cutoff |
 |---|---|---|---|---|---|
-| gpt-5.5 (flagship) | 1,050,000 | 128,000 | 5.00 / 0.50 / 30.00 | medium default; none..xhigh | 2025-12-01 |
+| gpt-5.6-sol (flagship) | 1,050,000 | 128,000 | 5.00 / 0.50 / 30.00 | none..max | 2026-02-16 |
+| gpt-5.6-terra | 1,050,000 | 128,000 | 2.00 / 0.20 / 12.00 | none..max | 2026-02-16 |
+| gpt-5.6-luna | 1,050,000 | 128,000 | 0.20 / 0.02 / 1.20 | none..max | 2026-02-16 |
+| gpt-5.5 | 1,050,000 | 128,000 | 5.00 / 0.50 / 30.00 | medium default; none..xhigh | 2025-12-01 |
 | gpt-5.5-pro | 1,050,000 | 128,000 | 30.00 / n/a / 180.00 | high default; medium..xhigh | 2025-12-01 |
 | gpt-5.4 | 1,050,000 | 128,000 | 2.50 / 0.25 / 15.00 | none default; +xhigh; tool_search | 2025-08-31 |
 | gpt-5.4-mini | 400,000 | 128,000 | 0.75 / 0.075 / 4.50 | | |
@@ -48,6 +51,11 @@ Prices in USD per 1M tokens: input / cached input / output.
 | gpt-5.1-codex / -codex-max | 400,000 | 128,000 | 1.25 / 0.125 / 10.00 | xhigh exists after codex-max | |
 | gpt-5.1-codex-mini | 400,000 | 128,000 | 0.25 / 0.025 / 2.00 | | |
 | gpt-5-pro | | | | high only; Responses-only | |
+
+The gpt-5.6 family carries a fourth rate: cache writes at 1.25x uncached
+input (sol 6.25, terra 2.50, luna 0.25 per 1M). Prompts over 272K input
+tokens bill 2x input and 1.5x output for the whole request on gpt-5.6,
+gpt-5.5, gpt-5.4 and their pro variants.
 
 Also current: gpt-5.2-pro, gpt-5.2-chat-latest, gpt-5.3-chat-latest,
 gpt-5.2-codex (2026-01-14), gpt-5.3-codex (2026-02-24), the gpt-5/gpt-4.1/
@@ -62,6 +70,7 @@ Parameter compatibility rules:
 
 - gpt-5.1 and later: `temperature`, `top_p`, `logprobs` are honored **only
   when reasoning effort is none**; `minimal` effort is gpt-5-era only.
+- gpt-5.6 extends the effort scale with `max`.
 - o-series: omit `temperature`, `top_p`, penalties, `logit_bias`,
   `max_tokens` entirely (use `max_output_tokens`); no parallel tool calls.
 - Models before gpt-5.1 default to `medium` effort and reject `none`.
@@ -94,7 +103,8 @@ Parameter compatibility rules:
 | `tools` | Section 7 |
 | `prompt` | Stored prompt template `{id, version, variables}` |
 | `prompt_cache_key` | Cache routing hint, replaces `user` (section 5) |
-| `prompt_cache_retention` | `in_memory` or `24h` (section 5) |
+| `prompt_cache_retention` | `in_memory` or `24h`; deprecated on gpt-5.6+ (section 5) |
+| `prompt_cache_options` | gpt-5.6+: `{mode: implicit\|explicit, ttl: 30m}` (section 5) |
 | `safety_identifier` | Hashed end-user id, max 64 chars (abuse attribution) |
 | `service_tier` | `auto` / `default` / `flex` / `scale` / `priority` |
 | `metadata` | 16 pairs, key <= 64 chars, value <= 512 chars |
@@ -121,7 +131,8 @@ Response: `id`, `status` (`completed` / `failed` / `in_progress` /
 `incomplete_details {reason: max_output_tokens | content_filter}`, `output`
 (item array), `output_text` (SDK convenience concatenation), echo of request
 params, and `usage {input_tokens, input_tokens_details.cached_tokens,
-output_tokens, output_tokens_details.reasoning_tokens, total_tokens}`.
+input_tokens_details.cache_write_tokens, output_tokens,
+output_tokens_details.reasoning_tokens, total_tokens}`.
 
 Output item types: `message` (content: `output_text` with `annotations` +
 `logprobs`, or `refusal`), `reasoning` (summary, optional raw content,
@@ -162,12 +173,25 @@ The three official state patterns:
   about 15 requests/minute or it overflows to other machines.
 - `prompt_cache_retention`: `in_memory` (5..10 min idle, max 1h) or `24h`
   (GPU-local offload, free, released 2025-11-13). Defaults since 2026-05-29:
-  non-ZDR orgs get `24h`, ZDR orgs `in_memory`. gpt-5.5 models accept only
-  `24h`.
+  non-ZDR orgs get `24h`, ZDR orgs `in_memory`. gpt-5.5 and later accept
+  only `24h`, and the field is deprecated from gpt-5.6 on.
+- `prompt_cache_options` (gpt-5.6+): `mode` is `implicit` (one automatic
+  breakpoint at the latest message, plus any explicit ones) or `explicit`
+  (no implicit breakpoint; with no explicit breakpoint the request neither
+  caches nor pays for writes); `ttl` is a minimum lifetime and takes only
+  `30m`. Four writes per request maximum; matching considers the latest 80
+  breakpoints.
 - Cached input bills at 10% of the regular rate (gpt-5.1: 0.125 vs 1.25).
   Reported in `usage.input_tokens_details.cached_tokens`, available on the
   streaming `response.completed` event. Applies to server-expanded chain
   history too.
+- Cache writes are free before gpt-5.6 and bill at 1.25x the uncached input
+  rate from gpt-5.6 on, counted in
+  `usage.input_tokens_details.cache_write_tokens` (Chat Completions:
+  `prompt_tokens_details.cache_write_tokens`).
+- gpt-5.6 matches exact prefixes at breakpoints only, with no fallback to
+  the longest matching unmarked prefix, so a prompt whose tail moves can
+  report `cached_tokens` 0 while most of its bytes are unchanged.
 - Best practices: durable content first, append-only history, stable tool
   arrays (restrict per-turn with `allowed_tools` instead of mutating
   `tools`), one key per session/user.

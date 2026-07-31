@@ -11,7 +11,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-DEFAULT_MODEL = "gpt-5.1"
+DEFAULT_MODEL = "gpt-5.6-luna"
 
 # SELF-DISCOVER's 39 reasoning modules (arXiv 2402.03620, Table 2), verbatim;
 # joined into DEFAULT_INSTRUCTIONS as the task-decomposition vocabulary.
@@ -124,9 +124,10 @@ DEFAULT_INSTRUCTIONS = (
 )
 
 # gpt-5.1 accepts none/low/medium/high and defaults to none; minimal exists only
-# on the gpt-5 generation; xhigh on models after gpt-5.1-codex-max. temperature
-# and top_p are honored on gpt-5.1+ only while reasoning effort is none.
-EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
+# on the gpt-5 generation; xhigh on models after gpt-5.1-codex-max; max on the
+# gpt-5.6 family. temperature and top_p are honored on gpt-5.1+ only while
+# reasoning effort is none.
+EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 VERBOSITIES = ("low", "medium", "high")
 SUMMARIES = ("auto", "concise", "detailed")
 REASONING_CONTEXTS = ("auto", "current_turn", "all_turns")
@@ -170,34 +171,43 @@ DEFAULT_ENABLED = (
 )
 
 # when PRICES/CONTEXT_WINDOWS were last read from developers.openai.com; bump on refresh
-MODEL_DATA_VERIFIED = "2026-07-06"
+MODEL_DATA_VERIFIED = "2026-07-31"
 
-# USD per 1M tokens (input, cached input, output); None = no cached rate published.
-PRICES: dict[str, tuple[float, float | None, float]] = {
-    "gpt-5.1": (1.25, 0.125, 10.00),
-    "gpt-5.1-chat-latest": (1.25, 0.125, 10.00),
-    "gpt-5.1-codex": (1.25, 0.125, 10.00),
-    "gpt-5.1-codex-max": (1.25, 0.125, 10.00),
-    "gpt-5.1-codex-mini": (0.25, 0.025, 2.00),
-    "gpt-5.2": (1.75, 0.175, 14.00),
-    "gpt-5.4": (2.50, 0.25, 15.00),
-    "gpt-5.4-mini": (0.75, 0.075, 4.50),
-    "gpt-5.4-nano": (0.20, 0.02, 1.25),
-    "gpt-5.4-pro": (30.00, None, 180.00),
-    "gpt-5.5": (5.00, 0.50, 30.00),
-    "gpt-5.5-pro": (30.00, None, 180.00),
+# USD per 1M tokens (input, cached input, cache write, output); None = no rate
+# published. Writing the cache is free before the gpt-5.6 family, which bills it
+# at 1.25x uncached input instead of the plain input rate.
+PRICES: dict[str, tuple[float, float | None, float | None, float]] = {
+    "gpt-5.1": (1.25, 0.125, None, 10.00),
+    "gpt-5.1-chat-latest": (1.25, 0.125, None, 10.00),
+    "gpt-5.1-codex": (1.25, 0.125, None, 10.00),
+    "gpt-5.1-codex-max": (1.25, 0.125, None, 10.00),
+    "gpt-5.1-codex-mini": (0.25, 0.025, None, 2.00),
+    "gpt-5.2": (1.75, 0.175, None, 14.00),
+    "gpt-5.4": (2.50, 0.25, None, 15.00),
+    "gpt-5.4-mini": (0.75, 0.075, None, 4.50),
+    "gpt-5.4-nano": (0.20, 0.02, None, 1.25),
+    "gpt-5.4-pro": (30.00, None, None, 180.00),
+    "gpt-5.5": (5.00, 0.50, None, 30.00),
+    "gpt-5.5-pro": (30.00, None, None, 180.00),
+    "gpt-5.6-luna": (0.20, 0.02, 0.25, 1.20),
+    "gpt-5.6-sol": (5.00, 0.50, 6.25, 30.00),
+    "gpt-5.6-terra": (2.00, 0.20, 2.50, 12.00),
 }
 
 # Past this many input tokens the wide-window models bill a second rate tier for
 # the whole request; models absent from LONG_CONTEXT_PRICES bill one flat rate.
 LONG_CONTEXT_THRESHOLD = 272_000
 
-# USD per 1M tokens (input, cached input, output) above LONG_CONTEXT_THRESHOLD.
-LONG_CONTEXT_PRICES: dict[str, tuple[float, float | None, float]] = {
-    "gpt-5.4": (5.00, 0.50, 22.50),
-    "gpt-5.4-pro": (60.00, None, 270.00),
-    "gpt-5.5": (10.00, 1.00, 45.00),
-    "gpt-5.5-pro": (60.00, None, 270.00),
+# USD per 1M tokens (input, cached input, cache write, output) above
+# LONG_CONTEXT_THRESHOLD.
+LONG_CONTEXT_PRICES: dict[str, tuple[float, float | None, float | None, float]] = {
+    "gpt-5.4": (5.00, 0.50, None, 22.50),
+    "gpt-5.4-pro": (60.00, None, None, 270.00),
+    "gpt-5.5": (10.00, 1.00, None, 45.00),
+    "gpt-5.5-pro": (60.00, None, None, 270.00),
+    "gpt-5.6-luna": (0.40, 0.04, 0.50, 1.80),
+    "gpt-5.6-sol": (10.00, 1.00, 12.50, 45.00),
+    "gpt-5.6-terra": (4.00, 0.40, 5.00, 18.00),
 }
 
 # $10.00 per 1k web search tool calls, all models.
@@ -209,6 +219,7 @@ NARROW_VALUES: dict[str, dict[str, str]] = {
     "effort": {
         "minimal": "exists only on the gpt-5 generation",
         "xhigh": "exists only on models after gpt-5.1-codex-max",
+        "max": "exists only on the gpt-5.6 family",
     },
     "reasoning_context": {"all_turns": "is rejected by gpt-5.1"},
 }
@@ -235,6 +246,9 @@ CONTEXT_WINDOWS: dict[str, int] = {
     "gpt-5.4-pro": 1_050_000,
     "gpt-5.5": 1_050_000,
     "gpt-5.5-pro": 1_050_000,
+    "gpt-5.6-luna": 1_050_000,
+    "gpt-5.6-sol": 1_050_000,
+    "gpt-5.6-terra": 1_050_000,
 }
 
 # Tool groups the API refuses to accept in one request
@@ -244,7 +258,9 @@ _TOOL_RIVALS = {"code_interpreter": "shell", "shell": "code_interpreter"}
 _SNAPSHOT_SUFFIX = re.compile(r"-\d{4}-\d{2}-\d{2}$")
 
 
-def price_for(model: str, input_tokens: int = 0) -> tuple[float, float | None, float] | None:
+def price_for(
+    model: str, input_tokens: int = 0
+) -> tuple[float, float | None, float | None, float] | None:
     """Per-token pricing lookup that tolerates dated snapshot ids, and returns
     the long-context tier once a request crosses LONG_CONTEXT_THRESHOLD."""
     base = model if model in PRICES else _SNAPSHOT_SUFFIX.sub("", model)
@@ -286,7 +302,7 @@ class Settings:
 
     model: str = DEFAULT_MODEL
     instructions: str = DEFAULT_INSTRUCTIONS
-    effort: str | None = "medium"  # None omits reasoning{} (model default)
+    effort: str | None = "high"  # None omits reasoning{} (model default)
     summary: str = "auto"  # requested only when effort is not "none" and reasoning display is on
     reasoning_context: str | None = None
     verbosity: str | None = "low"  # None = model default

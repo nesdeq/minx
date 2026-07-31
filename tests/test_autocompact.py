@@ -113,7 +113,8 @@ def test_compact_history_swaps_and_resets_counter():
 
 
 def test_maybe_auto_compact_triggers_at_threshold():
-    repl = _repl()
+    # the model is pinned so the arithmetic holds whatever DEFAULT_MODEL is
+    repl = _repl(model="gpt-5.1")
     repl.state.history = [{"role": "user", "content": "old"}]
     repl.last_context_tokens = 330_000  # >= 0.8 * 400k
     engine.maybe_auto_compact(repl)
@@ -122,7 +123,7 @@ def test_maybe_auto_compact_triggers_at_threshold():
 
 
 def test_maybe_auto_compact_noop_below_threshold():
-    repl = _repl()
+    repl = _repl(model="gpt-5.1")
     repl.state.history = [{"role": "user", "content": "old"}]
     repl.last_context_tokens = 310_000  # < 0.8 * 400k
     engine.maybe_auto_compact(repl)
@@ -130,7 +131,7 @@ def test_maybe_auto_compact_noop_below_threshold():
 
 
 def test_maybe_auto_compact_disabled_by_zero_threshold():
-    repl = _repl(auto_compact_threshold=0.0)
+    repl = _repl(model="gpt-5.1", auto_compact_threshold=0.0)
     repl.state.history = [{"role": "user", "content": "old"}]
     repl.last_context_tokens = 399_000
     engine.maybe_auto_compact(repl)
@@ -156,9 +157,9 @@ def test_maybe_auto_compact_forced_ignores_threshold():
 
 
 def test_maybe_auto_compact_failure_keeps_history(capsys):
-    repl = _repl()
+    repl = _repl(model="gpt-5.1")
     repl.state.history = [{"role": "user", "content": "old"}]
-    repl.last_context_tokens = 330_000
+    repl.last_context_tokens = 330_000  # >= 0.8 * 400k
     repl.client.responses.compact_error = APIConnectionError(
         request=httpx.Request("POST", "https://api.openai.com/v1/responses")
     )
