@@ -20,7 +20,7 @@ def test_read_file_zero_and_negative_start_clamp_to_top(tmp_path):
     assert _read(tmp_path, 2, -1) == "L2\nL3\nL4\nL5\n"  # negative end clamps to EOF
 
 
-def test_read_file_missing_returns_error(tmp_path):
+def test_read_file_missing_returns_error():
     out = bt.call_function(
         "read_file", '{"path": "/no/such/file", "start_line": null, "end_line": null}'
     )

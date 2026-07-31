@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import shlex
 from pathlib import Path
 
@@ -27,22 +26,12 @@ from minx.settings import (
     TOOL_KEYS,
     VERBOSITIES,
     McpServer,
+    bounded_float,
     narrow_value_note,
     price_for,
     window_for,
 )
 from minx.tools import jobs, usertools
-
-
-def _bounded_float(value: str, low: float, high: float | None, label: str) -> float:
-    """Finite and in range. A nan threshold is worse than a wrong one: every
-    comparison against it is False, so the guards it feeds all fall through."""
-    number = float(value)
-    if not math.isfinite(number) or number < low or (high is not None and number > high):
-        ceiling = f" and {high:g}" if high is not None else ""
-        raise ValueError(f"{label} must be a number of at least {low:g}{ceiling}")
-    return number
-
 
 # Only the parameters POST /responses/input_tokens accepts.
 _COUNT_KEYS = (
@@ -334,11 +323,11 @@ def _set(repl, arg: str):
     s = repl.settings
     try:
         if key == "temperature":
-            s.temperature = None if value == "off" else _bounded_float(value, 0.0, 2.0, key)
+            s.temperature = None if value == "off" else bounded_float(float(value), 0.0, 2.0, key)
             if s.temperature is not None and not s.sampling_allowed():
                 ui.warn("temperature is honored only at reasoning effort none; pre-5.1 reasoning models reject it outright")
         elif key == "top_p":
-            s.top_p = None if value == "off" else _bounded_float(value, 0.0, 1.0, key)
+            s.top_p = None if value == "off" else bounded_float(float(value), 0.0, 1.0, key)
             if s.top_p is not None and not s.sampling_allowed():
                 ui.warn("top_p is honored only at reasoning effort none; pre-5.1 reasoning models reject it outright")
         elif key == "max_output_tokens":
@@ -378,12 +367,12 @@ def _set(repl, arg: str):
             s.parallel_tool_calls = None if value == "off" else value == "true"
         elif key == "stall_notice":
             s.stall_notice_seconds = (
-                0.0 if value == "off" else _bounded_float(value, 0.0, None, key)
+                0.0 if value == "off" else bounded_float(float(value), 0.0, None, key)
             )
         elif key == "auto_compact":
             # a fraction of the context window, so 1.0 is the ceiling by definition
             s.auto_compact_threshold = (
-                0.0 if value == "off" else _bounded_float(value, 0.0, 1.0, key)
+                0.0 if value == "off" else bounded_float(float(value), 0.0, 1.0, key)
             )
         else:
             ui.warn(f"unknown key {key!r}")
@@ -455,12 +444,10 @@ def _tokens(repl, arg: str):
     )
     subset = {k: v for k, v in request.items() if k in _COUNT_KEYS}
     if not subset.get("input"):
-        # The endpoint requires input, previous_response_id, or prompt; with
-        # nothing to chain on, one space stands in for an empty message.
-        if subset.get("previous_response_id"):
-            subset.pop("input", None)
-        else:
-            subset["input"] = " "
+        # The endpoint requires input, previous_response_id, or prompt; threading
+        # is stateless-only, so there is nothing to chain on and one space stands
+        # in for an empty message.
+        subset["input"] = " "
     result = repl.client.responses.input_tokens.count(**subset)
     ui.info(f"input tokens for the current prefix: {result.input_tokens:,}")
 

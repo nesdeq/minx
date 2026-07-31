@@ -3,7 +3,6 @@ __pycache__/
 *.pyc
 *.egg-info/
 .pytest_cache/
-minx-out/
 _examples/
 uv.lock
 .DS_Store

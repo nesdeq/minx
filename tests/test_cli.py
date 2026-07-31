@@ -1,8 +1,10 @@
 """Flag-to-Settings translation: the single point where untrusted argv shapes
 every API call of the session, plus the startup warning for unknown models."""
 
+import datetime as dt
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -131,6 +133,64 @@ def test_behavior_flags():
                    "--reasoning", "--memory-user", "u9"])
     assert s.usertools is False and s.yes and s.stats and s.log_json
     assert s.show_reasoning is True and s.memory_user == "u9"
+
+
+def test_auto_flag_answers_every_gate():
+    s = _settings(["--auto"])
+    assert s.auto is True and s.yes is True  # background at the shell, yes everywhere else
+    bare = _settings([])
+    assert bare.auto is False and bare.yes is False
+    assert _settings(["--yes"]).auto is False  # -y alone still asks nothing of the shell gate
+
+
+def test_flags_are_never_abbreviated():
+    # --auto is --auto and nothing else; no prefix may stand in for a longer flag
+    args = cli.parse_args(["--auto", "--auto-compact", "0.5"])
+    assert args.auto is True and args.auto_compact == 0.5
+    for argv in (["--auto", "0.5"], ["--auto-comp", "0.5"], ["--eff", "high"]):
+        with pytest.raises(SystemExit):
+            cli.parse_args(argv)
+
+
+def test_output_lands_in_the_days_folder_under_the_memory_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    day = dt.datetime.now().astimezone().strftime("%Y%m%d")
+    assert _settings([]).out_dir == tmp_path / ".minx" / "output" / day
+    moved = _settings(["--memory-dir", str(tmp_path / "elsewhere")])
+    assert moved.out_dir == tmp_path / "elsewhere" / "output" / day
+    # only an explicit --out-dir escapes the scheme, and it is taken verbatim
+    assert _settings(["--out-dir", "somewhere"]).out_dir == Path("somewhere")
+
+
+def test_link_output_creates_the_symlink(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    s = _settings([])
+    cli._link_output(s)
+    link = tmp_path / "Offline" / "MINX"
+    root = tmp_path / ".minx" / "output"
+    assert link.is_symlink() and link.resolve() == root.resolve()
+    assert root.is_dir()
+    cli._link_output(s)  # idempotent: a second start changes nothing
+    assert link.is_symlink() and link.resolve() == root.resolve()
+
+
+def test_link_output_never_clobbers_what_is_already_there(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    link = tmp_path / "Offline" / "MINX"
+    link.parent.mkdir(parents=True)
+    (link / "keep").mkdir(parents=True)  # a real directory, not a link
+    cli._link_output(_settings([]))
+    assert (link / "keep").is_dir() and not link.is_symlink()
+    assert "not a symlink" in capsys.readouterr().out
+
+    other = tmp_path / "other"
+    other.mkdir()
+    (link / "keep").rmdir()
+    link.rmdir()
+    link.symlink_to(other, target_is_directory=True)
+    cli._link_output(_settings([]))
+    assert link.resolve() == other.resolve()  # someone else's link stays theirs
+    assert "points at" in capsys.readouterr().out
 
 
 def test_warn_model_data_unknown_model(capsys):

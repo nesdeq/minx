@@ -190,6 +190,35 @@ def test_run_reports_a_spawn_failure(tmp_path, monkeypatch):
         usertools.configure(empty)
 
 
+def test_create_tool_gate_yields_only_to_auto(tmp_path, monkeypatch):
+    import json
+
+    import pytest
+
+    from minx import ui
+
+    payload = json.dumps({
+        "name": "word_count", "description": "Count words.",
+        "parameters_json": json.dumps(
+            {"type": "object", "properties": {"text": {"type": ["string", "null"]}}}
+        ),
+        "python_code": CODE,
+    })
+    try:
+        usertools.configure(tmp_path, auto=True)
+        monkeypatch.setattr(ui, "_ask", lambda *a: pytest.fail("the gate must not prompt"))
+        assert "registered" in usertools.handle_create(payload)
+        assert (tmp_path / "word_count.py").exists()
+
+        usertools.configure(tmp_path)  # without --auto the gate is back, and a decline holds
+        monkeypatch.setattr(ui, "confirm", lambda *a, **k: False)
+        assert usertools.handle_create(payload) == "user declined to register this tool"
+    finally:
+        empty = tmp_path / "empty"
+        empty.mkdir(exist_ok=True)
+        usertools.configure(empty)
+
+
 def test_handle_create_rejects_malformed_and_deep_schema():
     import json
     bad = json.dumps({"type": "object", "properties": 5})

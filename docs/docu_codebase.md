@@ -72,8 +72,11 @@ src/minx/
 ```
 
 `~/.minx/` holds everything durable: the Qdrant store and SQLite history
-(memory), `tools/` (user tools), `history` (readline). `minx-out/` receives
-images, downloads, job logs, JSONL wire logs.
+(memory), `tools/` (user tools), `history` (readline), and `output/`, whose
+`<yyyymmdd>` folder for the session's start day receives images, downloads,
+job logs, and JSONL wire logs. Startup symlinks `~/Offline/MINX` to that
+output root. `--memory-dir` moves the lot; `--out-dir` overrides the day
+folder alone.
 
 ## 3. The life of a turn
 
@@ -191,8 +194,11 @@ failure-vs-empty display distinction.
 - **Errors are values**: handlers return `"error: ..."` strings;
   `call_function` wraps unexpected exceptions into the same shape.
 - **Side effects are approval-gated** through `ui.confirm` /
-  `confirm_shell` in executors. `create_tool` prompts even under `--yes`:
-  reviewing model-authored code is the security boundary.
+  `confirm_shell` in executors. `--yes` answers the y/N gates; `create_tool`
+  is not among them, since reviewing model-authored code is the security
+  boundary. `--auto` answers every gate there is: `background` at the shell
+  (the narrower choice, so it outranks `--yes` there), yes everywhere else,
+  tool creation included.
 - **Ephemeral output**: bulk the model reads once and summarizes sets
   `EPHEMERAL = True` so history is not flooded.
 
@@ -212,14 +218,18 @@ failure-vs-empty display distinction.
 ### The tool builder (`create_tool`)
 
 The model can author new shape-1 tools at runtime. `usertools` validates
-the name (`[a-z][a-z0-9_]{0,63}`, no builtin collision), `_strictify`s the
+the name (`[a-z][a-z0-9_]*` up to `API_FUNCTION_NAME_MAX`, 128 characters,
+or fewer where the filesystem's `NAME_MAX` is tighter; no builtin
+collision), `_strictify`s the
 schema (closed objects, all-required, recursing structurally so a property
 literally named "properties" is not mistaken for a keyword), parses the
 code with `ast` requiring a module-level `run` (never executing at load),
-always prompts, persists to `~/.minx/tools/<name>.py`, and registers.
+prompts unless `--auto` stands in, persists to `~/.minx/tools/<name>.py`,
+and registers.
 Calling a user tool runs the file in a fresh subprocess with the arguments
-as JSON on stdin; timeouts and non-zero exits come back as error strings
-that tell the model to fix and resubmit.
+as JSON on stdin; spawn failures and non-zero exits come back as error
+strings that tell the model to fix and resubmit. There is no execution
+deadline: the tool runs to completion, and Ctrl+C ends it.
 
 ## 5. Memory
 
@@ -253,8 +263,10 @@ prompt-cache miss per core change; identical recomputes keep identical
 bytes and the cache.
 
 **Supersession.** `save_memory(content, core, replaces)`: a non-null
-`replaces` deletes every entry containing that needle, across all tiers,
-before adding, under the same lock, and reports the count. mem0 is ADD-only
+`replaces` adds the fact, then deletes every entry containing that needle,
+across all tiers, under the same lock, and reports the count. Add-then-delete
+is the atomicity guarantee: mem0 has no transaction, so a failure between the
+two steps leaves the old fact standing rather than a hole. mem0 is ADD-only
 and consolidates nothing, so this is the only mechanism keeping a corrected
 fact from coexisting with its contradiction. Blank needles delete nothing.
 Human-side deletion is `/memory forget <id:prefix|text>` (ids never match
@@ -263,8 +275,8 @@ text and vice versa).
 **Honest failures.** `tool_search` retries once (the query embedding rides
 a network call), then returns an `error:` string; executors render it as
 "memory search failed", visually distinct from "0 hit(s)". An empty query
-lists the newest `RECENT_DEFAULT` (20, mem0's own top_k default) entries,
-newest first: enumeration the model otherwise has no way to get.
+lists every entry, newest first, bounded only by the caller's own
+`max_results`: enumeration the model otherwise has no way to get.
 
 **Retention, two speeds.** Explicit saves store verbatim (`infer=False`);
 after each completed turn with user text and a reply, a fire-and-forget
@@ -275,12 +287,14 @@ and hash-dedups, so known facts are not re-extracted. It never blocks the
 REPL and never touches the request path.
 
 **Locking and lifecycle.** A module lock serializes all backend access
-(embedded Qdrant is not thread-safe against the retention thread);
-interactive calls wait up to `LOCK_WAIT_SECONDS` (45 s) then return a
-visible busy error. Exit flushes pending writes for up to
-`FLUSH_JOIN_SECONDS` (90 s), then closes SQLite and both Qdrant clients
-explicitly. `get_all` paging is bounded at `GET_ALL_TOP_K` (1,000);
-overruns are disclosed in the output.
+(embedded Qdrant is not thread-safe against the retention thread). Both the
+acquire and the exit-time flush wait without a deadline: a guessed span
+cannot tell a slow write from a wedged one, so what bounds them is the HTTP
+call underneath and, failing that, Ctrl+C, which raises through a blocking
+acquire and a join alike (the retention threads are daemons and die with the
+process). Exit then closes SQLite and both Qdrant clients explicitly.
+`get_all` pages at the collection's own live point count, so a listing is
+complete rather than capped.
 
 **Steering.** The instruction block in `engine.build_request` directs the
 model: search before asking for a personal fact AND whenever a message
@@ -405,8 +419,8 @@ Also run `.venv/bin/python -m ruff check src tests` and
   budget across all commands of the call, echoed back in the output item.
 - readline is libedit on stock macOS: Ctrl+R needs the em-inc-search-prev
   binding, and prompt escapes must be wrapped in \001/\002.
-- A one-shot `-p` run still flushes memory retention before exit; killing
-  it mid-flush abandons the write after `FLUSH_JOIN_SECONDS`.
+- A one-shot `-p` run still flushes memory retention before exit; Ctrl+C
+  mid-flush abandons the write there and then.
 
 ## 11. API coverage
 

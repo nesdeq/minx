@@ -210,8 +210,12 @@ def confirm(prompt: str, auto_yes: bool = False) -> bool:
     return reply is not None and reply.strip().lower() in ("y", "yes")
 
 
-def confirm_shell(prompt: str, auto_yes: bool = False) -> str:
-    """Three-way gate for shell calls: "yes", "background", or "no"."""
+def confirm_shell(prompt: str, auto_yes: bool = False, auto_background: bool = False) -> str:
+    """Three-way gate for shell calls: "yes", "background", or "no". A standing
+    "background" answer wins over a standing "yes": it is the narrower choice."""
+    if auto_background:
+        info(f"{prompt} [auto-backgrounded]")
+        return "background"
     if auto_yes:
         info(f"{prompt} [auto-approved]")
         return "yes"

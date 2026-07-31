@@ -4,8 +4,9 @@ A user tool is one Python file in the tools directory: a TOOL definition dict
 (the schema sent to the API) plus run(args: dict) -> str. minx generates the
 file from an approved create_tool call. Loading parses the file with ast and
 never executes it; execution happens only at call time, in a fresh subprocess
-for crash isolation. Creation always prompts, even under --yes: reviewing the
-source is the security boundary against prompt-injected tool creation.
+for crash isolation. Creation prompts even under --yes, since reviewing the
+source is the security boundary against prompt-injected tool creation; only
+--auto, a standing answer to every gate, waives it.
 """
 
 from __future__ import annotations
@@ -84,11 +85,15 @@ _RUNNER = (
 )
 
 _dir: Path | None = None
+_auto: bool = False
 _registry: dict[str, tuple[dict, Path]] = {}
 
 
 def _reserved_names() -> set[str]:
-    return set(builtin_tools._HANDLERS) | {"create_tool", "run_python"}
+    return set(builtin_tools._HANDLERS) | {
+        CREATE_TOOL_DEFINITION["name"],
+        builtin_tools.PYTHON_TOOL_DEFINITION["name"],
+    }
 
 
 def _name_limit() -> int:
@@ -101,10 +106,11 @@ def _name_limit() -> int:
     return min(API_FUNCTION_NAME_MAX, int(name_max) - len(suffix))
 
 
-def configure(directory: Path) -> None:
+def configure(directory: Path, auto: bool = False) -> None:
     """Loads every persisted tool; corrupt files are skipped with a warning."""
-    global _dir
+    global _dir, _auto
     _dir = directory
+    _auto = auto
     _dir.mkdir(parents=True, exist_ok=True)
     _registry.clear()
     for path in sorted(_dir.glob("*.py")):
@@ -279,9 +285,9 @@ def handle_create(arguments: str) -> str:
     except RecursionError:
         return "error: parameters_json is nested too deeply to render"
     ui.show_block(preview + "\n\n" + code, f"create_tool: {action} {name}")
-    # Deliberately never auto-approved: reviewing model-authored code is the
-    # security boundary, --yes does not extend to it.
-    if not ui.confirm(f"register tool {name!r}? it will run locally when called"):
+    # --yes stops short of here: reviewing model-authored code is the security
+    # boundary. --auto is the one answer that covers it.
+    if not ui.confirm(f"register tool {name!r}? it will run locally when called", _auto):
         return "user declined to register this tool"
 
     path = _dir / f"{name}.py"

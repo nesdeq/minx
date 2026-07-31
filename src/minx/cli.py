@@ -7,7 +7,6 @@ Defaults to gpt-5.6-luna. Reads OPENAI_API_KEY from the environment.
 from __future__ import annotations
 
 import argparse
-import math
 import sys
 from pathlib import Path
 
@@ -39,7 +38,11 @@ from minx.settings import (
     VERBOSITIES,
     McpServer,
     Settings,
+    bounded_float,
+    dated_out_dir,
     narrow_value_note,
+    output_link,
+    output_root,
     price_for,
     window_for,
 )
@@ -49,6 +52,7 @@ from minx.tools import jobs, usertools
 def parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="minx",
+        allow_abbrev=False,  # a flag means itself; no prefix stands in for another
         description="Chat harness exercising the full OpenAI Responses API surface: "
         "streaming, prompt caching, function/custom tools, web search, image "
         "generation, local shell, apply_patch, code interpreter, file search, "
@@ -94,7 +98,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--allow-domain", action="append", help="web search domain allowlist")
     p.add_argument("--block-domain", action="append", help="web search domain blocklist")
     p.add_argument("--ci-memory", choices=("1g", "4g", "16g", "64g"))
-    p.add_argument("--out-dir", help="directory for images, downloads, logs")
+    p.add_argument("--out-dir",
+                   help="write images, downloads and logs here instead of the day's "
+                        "folder under the output root")
     p.add_argument("--memory-dir", help="memory location (default ~/.minx)")
     p.add_argument("--memory-user", help="mem0 user id (default OS user)")
     p.add_argument("--no-usertools", action="store_true",
@@ -105,6 +111,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                    help="print the per-turn token/cost line (default off; /stats toggles)")
     p.add_argument("--log-json", action="store_true", help="log requests/responses as JSONL")
     p.add_argument("-y", "--yes", action="store_true", help="auto-approve local side effects")
+    p.add_argument("--auto", action="store_true",
+                   help="answer every approval gate without asking: shell calls go to the "
+                        "background, every other gate is approved")
     p.add_argument("--no-color", action="store_true", help="disable ANSI colors")
     return p.parse_args(argv)
 
@@ -127,15 +136,6 @@ def _parse_mcp(spec: str) -> McpServer:
         else:
             raise ValueError(f"unknown --mcp option {token!r}")
     return server
-
-
-def _finite(number: float, low: float, high: float | None, flag: str) -> float:
-    """argparse's float accepts nan and inf; a nan threshold defeats every
-    comparison guard downstream instead of disabling the feature."""
-    if not math.isfinite(number) or number < low or (high is not None and number > high):
-        ceiling = f" and {high:g}" if high is not None else ""
-        raise ValueError(f"{flag} must be a number of at least {low:g}{ceiling}")
-    return number
 
 
 def build_settings(args: argparse.Namespace) -> Settings:
@@ -161,14 +161,14 @@ def build_settings(args: argparse.Namespace) -> Settings:
         if note:
             ui.warn(note)
     if args.stall_notice is not None:
-        s.stall_notice_seconds = _finite(args.stall_notice, 0.0, None, "--stall-notice")
+        s.stall_notice_seconds = bounded_float(args.stall_notice, 0.0, None, "--stall-notice")
     if args.auto_compact is not None:
         # a fraction of the context window, so 1.0 is the ceiling by definition
-        s.auto_compact_threshold = _finite(args.auto_compact, 0.0, 1.0, "--auto-compact")
+        s.auto_compact_threshold = bounded_float(args.auto_compact, 0.0, 1.0, "--auto-compact")
     if args.temperature is not None:
-        s.temperature = _finite(args.temperature, 0.0, 2.0, "--temperature")
+        s.temperature = bounded_float(args.temperature, 0.0, 2.0, "--temperature")
     if args.top_p is not None:
-        s.top_p = _finite(args.top_p, 0.0, 1.0, "--top-p")
+        s.top_p = bounded_float(args.top_p, 0.0, 1.0, "--top-p")
     if args.max_output_tokens is not None:
         s.max_output_tokens = args.max_output_tokens
     if args.service_tier:
@@ -207,10 +207,10 @@ def build_settings(args: argparse.Namespace) -> Settings:
     s.web_blocked_domains = args.block_domain or []
     if args.ci_memory:
         s.ci_memory_limit = args.ci_memory
-    if args.out_dir:
-        s.out_dir = Path(args.out_dir)
     if args.memory_dir:
         s.memory_dir = Path(args.memory_dir).expanduser()
+    # an explicit --out-dir is taken as given; otherwise the day's folder under the root
+    s.out_dir = Path(args.out_dir) if args.out_dir else dated_out_dir(s.memory_dir)
     if args.memory_user:
         s.memory_user = args.memory_user
     if args.no_usertools:
@@ -223,6 +223,9 @@ def build_settings(args: argparse.Namespace) -> Settings:
         s.log_json = True
     if args.yes:
         s.yes = True
+    if args.auto:
+        s.auto = True
+        s.yes = True  # every y/N gate too, tool creation included
     return s
 
 
@@ -278,6 +281,7 @@ def main(argv: list[str] | None = None) -> None:
         ui.error(f"cannot reach the API: {exc}")
         sys.exit(1)
     _warn_model_data(settings)
+    _link_output(settings)
 
     try:
         memory.configure(settings)
@@ -290,7 +294,7 @@ def main(argv: list[str] | None = None) -> None:
     memory.set_digest_listener(lambda text: setattr(settings, "memory_digest", text))
     settings.memory_digest = memory.digest()
     if settings.usertools:
-        usertools.configure(settings.memory_dir / "tools")
+        usertools.configure(settings.memory_dir / "tools", settings.auto)
 
     repl = engine.Repl(client, settings, conversation.StatelessState(), conversation.SessionUsage())
 
@@ -319,6 +323,27 @@ def main(argv: list[str] | None = None) -> None:
         _report_jobs(settings)
     if repl.usage.calls:
         ui.info("session: " + repl.usage.summary())
+
+
+def _link_output(settings: Settings) -> None:
+    """Points ~/Offline/MINX at the output root, so every day's folder is
+    reachable from one stable path. Whatever already holds that path is left
+    exactly as it is; a missing link is the only thing this creates."""
+    root, link = output_root(settings.memory_dir), output_link()
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        if link.is_symlink():
+            if link.resolve() != root.resolve():
+                ui.warn(f"{link} points at {link.resolve()}, not {root}; left alone")
+            return
+        if link.exists():
+            ui.warn(f"{link} exists and is not a symlink; left alone")
+            return
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(root, target_is_directory=True)
+        ui.status(f"{link} -> {root}")
+    except OSError as exc:
+        ui.warn(f"output link not created: {exc}")
 
 
 def _report_jobs(settings) -> None:

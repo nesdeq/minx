@@ -3,8 +3,8 @@
 Curated feed tables, parallel
 fetch under one wall-clock deadline, HTML-cleaned summaries, and labelled
 story blocks under a sources header. The user's !news / !games / !finance
-bang commands route here by instruction (engine.build_request tells the
-model to call fetch_news), so the harness never parses bangs itself. Feeds
+bang commands route here by instruction (the TOOL description below tells
+the model to call fetch_news), so the harness never parses bangs itself. Feeds
 are a fixed allowlist and the tool takes only category names, so no
 model-controlled URL is ever fetched.
 """

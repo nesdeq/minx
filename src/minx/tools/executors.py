@@ -200,7 +200,9 @@ def _shell_call(item, settings: Settings) -> dict:
     max_len = getattr(action, "max_output_length", None)
 
     ui.show_block("\n".join(commands), "shell")
-    decision = ui.confirm_shell(f"run {len(commands)} shell command(s)?", settings.yes)
+    decision = ui.confirm_shell(
+        f"run {len(commands)} shell command(s)?", settings.yes, settings.auto
+    )
 
     entries: list[dict] = []
     if decision == "no":

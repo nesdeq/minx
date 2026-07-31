@@ -248,6 +248,25 @@ def test_shell_background_hands_off_to_jobs(monkeypatch, tmp_path):
     assert all(e["outcome"]["exit_code"] == 0 for e in result["output"])
 
 
+def test_shell_auto_background_skips_the_gate(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(ui, "_ask", lambda *a: pytest.fail("the gate must not prompt"))
+    started = {}
+
+    def fake_start(commands, out_dir):
+        started["args"] = (commands, out_dir)
+        return SimpleNamespace(id=7, log_path=tmp_path / "job-7.log")
+
+    monkeypatch.setattr(jobs, "start", fake_start)
+    settings = Settings()
+    settings.out_dir = tmp_path
+    settings.auto = True
+    settings.yes = True  # --auto carries both; the narrower answer wins at this gate
+    result = executors._shell_call(_shell_item(["echo hi"]), settings)
+    assert started["args"] == (["echo hi"], tmp_path)
+    assert "job 7" in result["output"][0]["stdout"]
+    assert "[auto-backgrounded]" in capsys.readouterr().out
+
+
 def test_capture_is_bounded_by_the_models_own_limit_not_the_tee(monkeypatch):
     # The only ceiling is max_output_length. With none set the model asked for
     # everything, so nothing is withheld.
@@ -367,7 +386,7 @@ def test_write_atomic_drops_setuid_bits(tmp_path):
     assert (target.stat().st_mode & 0o7777) == 0o755  # setuid gone, permissions kept
 
 
-def test_interrupted_outputs_skips_a_call_with_no_id(capsys):
+def test_interrupted_outputs_skips_a_call_with_no_id():
     # The membership test used .get but the stub built with [], so a call item
     # missing its id raised KeyError instead of being skipped.
     items = [
@@ -436,3 +455,24 @@ def test_unknown_custom_tool_reports_error():
                            name="mystery", input="")
     result = executors._custom_tool_call(item, Settings())
     assert result["output"].startswith("error: unknown custom tool")
+
+
+# -- --auto across every gate ------------------------------------------------
+
+
+def test_auto_answers_the_patch_mcp_and_python_gates(monkeypatch, tmp_path):
+    # --auto carries yes with it, so no gate in this module reaches a prompt
+    monkeypatch.setattr(ui, "_ask", lambda *a: pytest.fail("the gate must not prompt"))
+    settings = Settings()
+    settings.auto, settings.yes = True, True
+
+    target = tmp_path / "f.txt"
+    target.write_text("a\n")
+    patched = executors._apply_patch_call(_patch_item("update_file", target, "-a\n+A\n"), settings)
+    assert patched["status"] == "completed" and target.read_text() == "A\n"
+
+    assert executors._mcp_approval(_mcp_item(), settings)["approve"] is True
+
+    item = SimpleNamespace(type="custom_tool_call", call_id="k3",
+                           name="run_python", input="print('ran')")
+    assert "ran" in executors._custom_tool_call(item, settings)["output"]

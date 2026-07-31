@@ -55,12 +55,12 @@ docs/         codebase guide, API reference, memory design
 | Stateless threading (`store=false`, encrypted reasoning passback) | always | (no switch) |
 | Auto-compact: history compacts at 80% of the context window + overflow recovery | on | `--auto-compact`, `/set auto_compact` |
 | Function tools (strict): get_local_time, read_file, list_dir, calc | on | `/tool functions` |
-| Model-created tools: `create_tool`, persisted in `~/.minx/tools/` | on (creation always prompts) | `--no-usertools`, `/tool rm <name>` |
+| Model-created tools: `create_tool`, persisted in `~/.minx/tools/` | on (creation prompts unless `--auto`) | `--no-usertools`, `/tool rm <name>` |
 | Custom tool: `run_python` (approval-gated) | on | `/tool python` |
 | Web search + citations + sources | on | `--search-context`, `--allow-domain`, `--block-domain` |
 | RSS news bangs: `!news` `!games` `!finance` -> `fetch_news` (curated feeds) | on | `/tool news` |
-| Image gen (edits, input images) -> `minx-out/` | on | `--image-*`, `/image`, `/attach` |
-| Local shell (approval-gated, live output, `b` backgrounds the call, timeout_ms, max_output_length) | on | `/tool shell`, `/jobs`, `check_job` |
+| Image gen (edits, input images) -> the day's output folder | on | `--image-*`, `/image`, `/attach` |
+| Local shell (approval-gated, live output, `b` backgrounds the call, timeout_ms, max_output_length) | on | `/tool shell`, `--auto`, `/jobs`, `check_job` |
 | apply_patch (V4A engine, approval-gated) | on | `/tool apply_patch` |
 | Code interpreter (auto container, artifact download) | off | `--tool code_interpreter`, `--ci-memory` |
 | File search (vector stores) | off | `/files add <path>`, `/files store <id>` |
@@ -71,6 +71,7 @@ docs/         codebase guide, API reference, memory design
 | Memory auto-extraction (mem0, post-turn, background, tier `auto`) | always on | (no switch) |
 | JSONL wire log | off | `--log-json`, `/json on` |
 | Auto-approve side effects | off | `-y` |
+| Answer every gate unasked: shell calls to the background, everything else approved | off | `--auto` |
 
 ## Memory in one paragraph
 
@@ -78,10 +79,10 @@ One mem0 store; every entry carries a tier. `core` entries form the digest
 that rides the instructions of every request, so the model always knows the
 durable facts without searching; `saved` entries are explicit archive saves;
 `auto` entries are post-turn extractions, marked as machine-inferred in every
-search result. The model's `save_memory(content, core, replaces)` deletes the
-entries matching `replaces` before adding, so a corrected fact removes its
-contradiction instead of coexisting with it, and a core save pushes the fresh
-digest into the very next request. `search_memory` failures surface as
+search result. The model's `save_memory(content, core, replaces)` adds the fact, then deletes
+the entries matching `replaces`, so a corrected fact removes its contradiction
+instead of coexisting with it, and a core save pushes the fresh digest into the
+very next request. `search_memory` failures surface as
 failures (one retry, then a visible error), never as "0 hits"; an empty query
 lists the newest entries. Humans operate the store via `/memory
 list|search|add|core|forget|reload` and `/remember`.
@@ -104,6 +105,11 @@ list|search|add|core|forget|reload` and `/remember`.
 - Memory lives in `~/.minx/` (embedded Qdrant + SQLite history). The store is
   single-writer: a second concurrent minx on the same memory dir fails at
   startup.
+- Everything minx writes (images, downloads, job logs, JSONL wire logs) lands in
+  `~/.minx/output/<yyyymmdd>/`, the folder for the day the session started.
+  Startup points `~/Offline/MINX` at `~/.minx/output`, creating the symlink when
+  nothing holds that path. `--out-dir` overrides the scheme; `/save <path>`
+  writes where you say.
 
 ## Limits
 

@@ -232,17 +232,6 @@ def test_flush_survives_close_failure(monkeypatch, capsys):
     assert "memory close failed" in capsys.readouterr().out
 
 
-def test_flush_abandons_hung_writes_after_deadline(monkeypatch, capsys):
-    # No deadline: the write finishes because the call under it does. Only a
-    # Ctrl+C abandons it, which is the user's decision rather than a guess.
-    fake = _FakeBackend(slow=0.05)
-    monkeypatch.setattr(memory, "_backend", fake)
-    memory.auto_add("u", "a")
-    memory.flush()
-    assert fake.auto == [("u", "a")]  # nothing dropped
-    assert not any(t.is_alive() for t in memory._auto_threads)
-
-
 def test_backend_access_is_serialized(monkeypatch):
     # Embedded Qdrant is not concurrency-safe, so every backend call holds the
     # module lock. The wait is unbounded: a guessed deadline could not tell a

@@ -171,6 +171,26 @@ def test_print_citations_strip_web_controlled_fields(capsys):
     assert "\x1b[2J" not in out and "\x1b[31m" not in out
 
 
+def test_confirm_shell_auto_background_answers_without_asking(monkeypatch, capsys):
+    monkeypatch.setattr(ui, "_ask", lambda *a: pytest.fail("the gate must not prompt"))
+    assert ui.confirm_shell("run 1 shell command(s)?", auto_background=True) == "background"
+    assert "[auto-backgrounded]" in capsys.readouterr().out
+
+
+def test_confirm_shell_auto_background_outranks_auto_yes(monkeypatch):
+    monkeypatch.setattr(ui, "_ask", lambda *a: pytest.fail("the gate must not prompt"))
+    assert ui.confirm_shell("run?", auto_yes=True, auto_background=True) == "background"
+    assert ui.confirm_shell("run?", auto_yes=True) == "yes"
+
+
+def test_confirm_shell_reads_the_three_answers(monkeypatch):
+    replies = iter(["y", "b", "bg", "background", "n", "", None])
+    monkeypatch.setattr(ui, "_ask", lambda *a: next(replies))
+    assert [ui.confirm_shell("run?") for _ in range(7)] == [
+        "yes", "background", "background", "background", "no", "no", "no"
+    ]
+
+
 def test_write_dim_keeps_raw_bytes(capsys):
     # The live shell tee stays raw on purpose: the user approved that
     # program's output, colors included.

@@ -6,6 +6,8 @@ model pages, pricing page).
 
 from __future__ import annotations
 
+import datetime as dt
+import math
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -274,6 +276,36 @@ def window_for(model: str) -> int | None:
     return CONTEXT_WINDOWS.get(model) or CONTEXT_WINDOWS.get(_SNAPSHOT_SUFFIX.sub("", model))
 
 
+def bounded_float(number: float, low: float, high: float | None, label: str) -> float:
+    """Finite and in range, for every numeric field both a CLI flag and /set can
+    write. A nan bound is worse than a wrong one: every comparison against it is
+    False, so the guards it feeds all fall through instead of disabling anything."""
+    if not math.isfinite(number) or number < low or (high is not None and number > high):
+        ceiling = f" and {high:g}" if high is not None else ""
+        raise ValueError(f"{label} must be a number of at least {low:g}{ceiling}")
+    return number
+
+
+def default_memory_dir() -> Path:
+    return Path.home() / ".minx"
+
+
+def output_root(memory_dir: Path) -> Path:
+    """Everything minx writes lives under here, one folder per day."""
+    return memory_dir / "output"
+
+
+def dated_out_dir(memory_dir: Path) -> Path:
+    """Today's output folder: images, downloads, job logs, wire logs. The day is
+    the local one, the same clock the job logs and wire logs are stamped by."""
+    return output_root(memory_dir) / dt.datetime.now().astimezone().strftime("%Y%m%d")
+
+
+def output_link() -> Path:
+    """Stable path outside the memory dir, symlinked to the output root."""
+    return Path.home() / "Offline" / "MINX"
+
+
 @dataclass
 class ImageSettings:
     """Configuration forwarded to the image_generation tool."""
@@ -322,14 +354,15 @@ class Settings:
     web_blocked_domains: list[str] = field(default_factory=list)
     web_context_size: str | None = None
     ci_memory_limit: str | None = None  # code_interpreter container memory
-    out_dir: Path = field(default_factory=lambda: Path("minx-out"))
+    out_dir: Path = field(default_factory=lambda: dated_out_dir(default_memory_dir()))
     show_reasoning: bool = False  # gates both display and the summary request
     stats: bool = False  # per-turn token/cost line; session totals stay at /usage and exit
     log_json: bool = False
     yes: bool = False  # auto-approve confirmation gates
+    auto: bool = False  # answer every gate unasked: background at the shell, yes everywhere else
     stall_notice_seconds: float = 5.0  # 0 disables the notice
     auto_compact_threshold: float = 0.8  # fraction of the context window; 0 disables auto-compaction and overflow recovery
-    memory_dir: Path = field(default_factory=lambda: Path.home() / ".minx")
+    memory_dir: Path = field(default_factory=default_memory_dir)
     memory_user: str | None = None  # mem0 user_id; defaults to the OS user
     memory_digest: str | None = None  # loaded at startup; kept fresh by the digest listener
     usertools: bool = True  # model may create new local tools (creation always prompts)
