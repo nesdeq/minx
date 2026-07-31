@@ -3,22 +3,35 @@
 Basic constructs, chosen for terminal readability while preserving
 token-level streaming: **bold**, *italic*, `code`, [label](url) rendered as
 the label alone (the url is dropped, since web sources are listed separately),
-# headers, - bullets, > quotes, ``` fences (dim, contents verbatim), and
-| tables (rows buffer until the block ends, then render as aligned columns:
-bold header, dim rule and borders; cells split on raw '|').
+# headers (the top two levels colored, so a reply's sections stay distinct
+from its subsections), - bullets, 1. ordered items (the number kept), > quotes,
+``` fences (markers and info string dropped, every body line under a dim │
+gutter, contents verbatim), and | tables (rows buffer until the block ends,
+then render as aligned columns: bold header, dim rule and borders; cells split
+on raw '|'). A marker is markup, not content: it scopes the line and is never
+echoed, the same way `code` drops its backticks.
 Inline styles reset at every newline so a missed closing marker can never bleed
 across lines. Input is stripped of control bytes (terminal-injection guard,
 ui.strip_controls) in every mode; with colors disabled the stream otherwise
 passes through untouched.
 
+A line's leading spaces are its indent, stripped before the prefix above is
+matched and re-emitted in front of the rendered marker, so a construct nested
+at any depth still renders.
+
 Given a wrap width, long lines are word-wrapped and continuation lines hang
-under a bullet's or quote's content (or under a plain line's own indent); code
-fences and tables are never wrapped. The wrapped output depends only on the
-text, not on how it is split into feed() chunks.
+under a bullet's, item number's or quote's content (or under a plain line's own
+indent); code fences and tables are never wrapped. The wrapped output depends
+only on the text, not on how it is split into feed() chunks.
 
 feed() may hold back a small ambiguous tail (an unfinished line prefix, a
-trailing marker or link split across deltas, a table's rows until the block
-ends, or the final word when wrapping); flush() releases it and resets.
+trailing marker or link split across deltas, a fence's marker line, a table's
+rows until the block ends, or the final word when wrapping); flush() releases
+it and resets.
+
+Underscore emphasis is deliberately not read: _snake_case_ identifiers are far
+commoner in this traffic than _emphasis_, so treating them as markup would
+corrupt more text than it styles.
 """
 
 from __future__ import annotations
@@ -28,17 +41,30 @@ import re
 from minx import ui
 
 _FENCE = "```"
+_GUTTER = "│ "  # the left rule a fenced block and a quote both hang from
+_BULLET = "• "
 
-# The longest recognized line prefix, plus one char of slack so the bullet and
-# quote patterns resolve without waiting for a full line.
-_PREFIX_WINDOW = len("###### ") + 1
+# The longest recognized prefix once the indent is off (a nine-digit ordered
+# marker, CommonMark's bound), plus one char of slack so a marker resolves
+# without waiting for a full line.
+_PREFIX_WINDOW = len("123456789. ") + 1
 
 _HEADER_RE = re.compile(r"^(#{1,6}) ")
-_BULLET_RE = re.compile(r"^( {0,4})([-*]) ")
+_BULLET_RE = re.compile(r"^[-*+] ")
+_ORDERED_RE = re.compile(r"^(\d{1,9}[.)]) ")
 _QUOTE_RE = re.compile(r"^> ?")
-_TABLE_RE = re.compile(r"^ {0,3}\|")
 _SEP_CELL_RE = re.compile(r":?-+:?")  # one separator-row cell, e.g. ---, :--:, --:
 _ANSI_RE = re.compile(r"\033\[[0-9;]*m")
+
+# A line start short enough to still grow into one of the prefixes above.
+_PARTIAL_PREFIX_RE = re.compile(r"#{1,6}|[-*+]|>|\d{1,9}[.)]?")
+# Inside a fence, only spaces-backticks-spaces can still become the closing
+# marker; anything else is body text and streams out without waiting.
+_PARTIAL_CLOSE_RE = re.compile(r" *`* *")
+
+# Style per header level 1-6. The top two carry color so the ## sections and
+# ### subsections a structured reply is built from do not render alike.
+_HEADER_STYLES = (ui.BOLD + ui.CYAN, ui.BOLD + ui.CYAN, ui.BOLD, ui.BOLD, ui.BOLD, ui.BOLD)
 
 # OpenAI citation tokens (\ue200 opens, \ue201 closes) render invisibly; drop the span
 _CITE_OPEN, _CITE_CLOSE = "", ""
@@ -81,12 +107,15 @@ class MarkdownStream:
         self.width = width if (width and width > 0) else None
         self._buf = ""
         self._line_start = True
+        # fences: the opener's backtick count (a longer run may hold shorter
+        # ones) and its indent, which the block is re-anchored at
         self._fence = False
-        self._fence_header = False
+        self._fence_len = 0
+        self._fence_indent = 0
         self._bold = False
         self._italic = False
         self._code = False
-        self._header = False
+        self._header = 0  # heading level, 0 outside one
         self._quote = False
         self._prev = "\n"  # last visible character emitted
         # link capture: [label](url) collapses to label, the url is dropped
@@ -98,11 +127,9 @@ class MarkdownStream:
         # citation capture: a split \ue200…\ue201 token held until it closes
         self._cite_hold = ""
         # wrapping: current visible column, the continuation indent for this
-        # line, whether we are still consuming a plain line's leading indent,
-        # and the not-yet-placed trailing word (raw text, its visible width)
+        # line, and the not-yet-placed trailing word (raw text, visible width)
         self._col = 0
         self._hang = ""
-        self._at_indent = False
         self._word = ""
         self._wordw = 0
 
@@ -162,23 +189,23 @@ class MarkdownStream:
         return "".join(out)
 
     def _any_style(self) -> bool:
-        return (
+        # a fence is not here: its gutter resets after itself and the code it
+        # frames carries no styling, so there is nothing to close at line end
+        return bool(
             self._bold
             or self._italic
             or self._code
             or self._header
             or self._quote
-            or self._fence
-            or self._fence_header
         )
 
     def _style(self) -> str:
         """ANSI for the current flag set; emitted after a reset on changes."""
-        if self._fence or self._fence_header:
-            return ui.DIM
+        if self._fence:
+            return ""  # the gutter marks the block, so the code itself stays plain
         codes = ""
         if self._header:
-            codes += ui.BOLD + ui.CYAN
+            codes += _HEADER_STYLES[self._header - 1]
         if self._quote:
             codes += ui.DIM + ui.ITALIC
         if self._code:
@@ -234,7 +261,7 @@ class MarkdownStream:
             return
         if (
             self.width is not None
-            and not (self._fence or self._fence_header)
+            and not self._fence
             and self._col > len(self._hang)
             and self._col + self._wordw > self.width
         ):
@@ -259,78 +286,118 @@ class MarkdownStream:
                 break
         return "".join(out)
 
-    def _start_line(self, col: int, hang: str, at_indent: bool = False) -> None:
+    def _start_line(self, col: int, hang: str) -> None:
         self._col = col
         self._hang = hang
-        self._at_indent = at_indent
         self._line_start = False
 
     def _classify_line_start(self, out: list[str], final: bool):
         """Handles constructs that only exist at column 0; returns None to wait."""
-        buf = self._buf
         if self._fence:
-            # only the closing fence matters inside a code block
-            if buf.startswith(_FENCE):
-                self._buf = buf[len(_FENCE):]
-                self._fence = False
-                self._fence_header = True  # style the rest of the marker line
-                out.append(self._restyle() + _FENCE)
-                self._start_line(len(_FENCE), "")
-                return True
-            if _FENCE.startswith(buf) and not final:
-                return None
-            self._start_line(0, "")
-            return True
-        window = buf[:_PREFIX_WINDOW]
-        complete = len(buf) >= _PREFIX_WINDOW or "\n" in buf or final
+            return self._in_fence(out, final)
+        buf = self._buf
+        indent = len(buf) - len(buf.lstrip(" "))
+        if indent == len(buf) and not final:
+            return None  # only spaces so far; this line's marker may still follow
+        rest = buf[indent:]
+        window = rest[:_PREFIX_WINDOW]
+        complete = len(rest) >= _PREFIX_WINDOW or "\n" in rest or final
+
         if self._table is not None:
-            if _TABLE_RE.match(window):
+            if rest.startswith("|"):
                 return self._capture_table_row(self._table, final)
-            if not complete and not window.strip():
-                return None  # spaces so far; a '|' may still continue the table
             self._emit_table(out)
             return True  # table closed; reclassify this line from scratch
-        if buf.startswith(_FENCE):
-            self._fence = True
-            self._fence_header = True
-            self._buf = buf[len(_FENCE):]
-            out.append(self._restyle() + _FENCE)
-            self._start_line(len(_FENCE), "")
-            return True
+
+        if rest.startswith(_FENCE[0]):
+            run = len(rest) - len(rest.lstrip(_FENCE[0]))
+            if run == len(rest) and not final:
+                return None  # the run may still be growing into a longer fence
+            if run >= len(_FENCE):
+                return self._open_fence(indent, run, final)
+            # one or two backticks open an inline code span, not a block
+
         match = _HEADER_RE.match(window)
         if match:
-            self._header = True
-            self._buf = buf[match.end():]
-            out.append(self._restyle())
-            self._start_line(0, "")
+            self._header = len(match.group(1))
+            self._buf = rest[match.end():]
+            out.append(" " * indent + self._restyle())
+            self._start_line(indent, "")
             return True
         match = _BULLET_RE.match(window)
         if match:
-            self._buf = buf[match.end():]
-            out.append(f"{match.group(1)}• ")
-            indent = len(match.group(1)) + 2  # align continuations under the text
-            self._start_line(indent, " " * indent)
+            self._buf = rest[match.end():]
+            out.append(" " * indent + _BULLET)
+            hang = indent + len(_BULLET)  # align continuations under the text
+            self._start_line(hang, " " * hang)
+            return True
+        match = _ORDERED_RE.match(window)
+        if match:
+            marker = match.group(1) + " "  # the number is content; only the space is ours
+            self._buf = rest[match.end():]
+            out.append(" " * indent + marker)
+            hang = indent + len(marker)
+            self._start_line(hang, " " * hang)
             return True
         match = _QUOTE_RE.match(window)
-        if match and (len(buf) > 1 or final):
+        if match and (len(rest) > 1 or final):
             self._quote = True
-            self._buf = buf[match.end():]
-            out.append(self._restyle() + "│ ")
-            self._start_line(2, "  ")
+            self._buf = rest[match.end():]
+            out.append(" " * indent + self._restyle() + _GUTTER)
+            hang = indent + len(_GUTTER)
+            self._start_line(hang, " " * hang)
             return True
-        if _TABLE_RE.match(window):
+        if rest.startswith("|"):
             self._table = []
             return self._capture_table_row(self._table, final)
         # could a longer window still turn into one of the above?
-        if not complete and (
-            _FENCE.startswith(window)
-            or re.fullmatch(r"#{1,6}", window)
-            or re.fullmatch(r" {0,4}[-*]?", window)
-            or window == ">"  # wait to see if a space follows before committing
-        ):
+        if not complete and _PARTIAL_PREFIX_RE.fullmatch(window):
             return None
-        self._start_line(0, "", at_indent=True)  # a plain line hangs under its own indent
+        self._buf = rest
+        out.append(" " * indent)
+        self._start_line(indent, " " * indent)  # a plain line hangs under its own indent
         return True
+
+    # -- fenced code: markers consumed, body under a gutter, never wrapped --
+
+    def _open_fence(self, indent: int, run: int, final: bool):
+        """Swallows the whole ```lang marker line; it is markup, so it renders
+        as nothing. Returns None until that line's newline arrives, since the
+        info string belongs to the marker and must not reach the terminal."""
+        nl = self._buf.find("\n")
+        if nl < 0 and not final:
+            return None
+        self._buf = "" if nl < 0 else self._buf[nl + 1:]
+        self._fence, self._fence_len, self._fence_indent = True, run, indent
+        return True
+
+    def _in_fence(self, out: list[str], final: bool):
+        """One line inside a fence: the closing marker, or a body line under
+        the gutter. Waits only while the line so far could still close the
+        block, so ordinary code streams out as it arrives."""
+        buf = self._buf
+        nl = buf.find("\n")
+        if nl < 0 and not final and _PARTIAL_CLOSE_RE.fullmatch(buf):
+            return None
+        line = buf if nl < 0 else buf[:nl]
+        if self._closes_fence(line):
+            self._buf = "" if nl < 0 else buf[nl + 1:]
+            self._fence = False
+            return True
+        # the opener's own indent scoped the block, so it is not part of the code
+        strip = min(self._fence_indent, len(line) - len(line.lstrip(" ")))
+        self._buf = buf[strip:]
+        glyph = _GUTTER if line[strip:] else _GUTTER.rstrip()  # no trailing space on a blank line
+        out.append(" " * self._fence_indent + ui.RESET + ui.DIM + glyph + self._restyle())
+        self._start_line(self._fence_indent + len(_GUTTER), "")
+        return True
+
+    def _closes_fence(self, line: str) -> bool:
+        """A closing marker is at least as long as the opener with nothing but
+        space after it; a shorter run, or one carrying an info string, is code."""
+        stripped = line.lstrip(" ")
+        run = len(stripped) - len(stripped.lstrip(_FENCE[0]))
+        return run >= self._fence_len and not stripped[run:].strip()
 
     # -- tables: rows buffer until the block ends, then render aligned --
 
@@ -388,9 +455,11 @@ class MarkdownStream:
     def _replay_plain(self, out: list[str], lines: list[str]) -> None:
         """|-lines that never formed a table render as the plain text they are."""
         for line in lines:
-            self._start_line(0, "", at_indent=True)
+            indent = len(line) - len(line.lstrip(" "))
+            out.append(" " * indent)
+            self._start_line(indent, " " * indent)
             pending = self._buf
-            self._buf = line + "\n"
+            self._buf = line[indent:] + "\n"
             self._consume_inline(out, final=False)
             self._buf = pending
 
@@ -451,32 +520,21 @@ class MarkdownStream:
 
             if ch == "\n":
                 self._flush_word(out)
-                if self._any_style() and not self._fence:
+                if self._any_style():
                     out.append(ui.RESET)
                 self._bold = self._italic = self._code = False
-                self._header = self._quote = self._fence_header = False
+                self._header, self._quote = 0, False
                 out.append("\n")
-                if self._fence:
-                    out.append(self._style())
                 self._prev = "\n"
-                self._col, self._hang, self._at_indent = 0, "", False
+                self._col, self._hang = 0, ""
                 self._line_start = True
                 self._buf = buf[i + 1:]
                 return True
-            if self._fence or self._fence_header:
+            if self._fence:
                 out.append(ch)  # verbatim, never wrapped
                 self._prev = ch
                 i += 1
                 continue
-            if self._at_indent and self.width is not None:
-                if ch == " ":  # a plain line's leading indent seeds its hang
-                    out.append(" ")
-                    self._hang += " "
-                    self._col += 1
-                    self._prev = " "
-                    i += 1
-                    continue
-                self._at_indent = False
             if ch == "[" and not self._code:
                 self._link, self._link_label = _LINK_LABEL, ""
                 i += 1

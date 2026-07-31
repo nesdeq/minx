@@ -354,10 +354,13 @@ under review), and the bidi reordering controls. Invisible joiners stay, since
 stripping them would break emoji sequences and they cannot move the cursor.
 The live shell tee stays raw deliberately, since the user approved that
 program's output. `markdown.MarkdownStream` renders streamed
-markdown incrementally (bold/italic/code/links-as-labels/headers/bullets/
-quotes/fences/tables, hanging-indent word wrap, OpenAI citation-token
-stripping) with one hard invariant: **output is chunk-invariant**, the same
-text renders identically however the deltas split it. Approval prompts
+markdown incrementally (bold/italic/code/links-as-labels/headers by level/
+bullets/ordered items/quotes/fences/tables, hanging-indent word wrap, OpenAI
+citation-token stripping) with one hard invariant: **output is
+chunk-invariant**, the same text renders identically however the deltas split
+it. A marker is markup and never reaches the terminal: a fence's backticks and
+info string are consumed like an inline span's, and the block renders under a
+dim `│` gutter at the opener's indent, verbatim and unwrapped. Approval prompts
 (`confirm`, `confirm_shell`) display the exact bytes under review.
 
 ## 7. Settings, pricing, limits

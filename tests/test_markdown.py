@@ -57,10 +57,65 @@ def test_quote_prefix():
     assert visible(render("> wisdom\n")) == "│ wisdom\n"
 
 
-def test_fence_contents_verbatim():
+def test_fence_contents_verbatim_under_a_gutter():
+    # The markers and the info string are markup, not content: they scope the
+    # block and never reach the terminal, exactly as `code` drops its backticks.
     out = render("```py\n- not a bullet\n**raw**\n```\ndone")
-    assert visible(out) == "```py\n- not a bullet\n**raw**\n```\ndone"
+    assert visible(out) == "│ - not a bullet\n│ **raw**\ndone"
     assert ui.DIM in out
+
+
+def test_fence_blank_line_keeps_a_bare_gutter():
+    # A gutter with a trailing space on an empty line would leave the block
+    # ragged; the glyph stands alone instead.
+    assert visible(render("```\na\n\nb\n```\n")) == "│ a\n│\n│ b\n"
+
+
+def test_indented_fence_renders_as_code():
+    # A fence nested under a list item used to miss the column-0 test and its
+    # body was rendered as markdown: '- x' became a bullet inside the code.
+    out = render("1. step\n   ```sh\n   - x\n   ```\n")
+    assert visible(out) == "1. step\n   │ - x\n"
+
+
+def test_longer_fence_holds_a_shorter_one():
+    # A four-backtick fence is how a model quotes markdown containing a fence;
+    # closing on the inner one would spill the rest of the block as prose.
+    out = render("````md\n```py\nx\n```\n````\ndone")
+    assert visible(out) == "│ ```py\n│ x\n│ ```\ndone"
+
+
+def test_fence_marker_line_never_reaches_the_terminal():
+    md = MarkdownStream(color=True)
+    assert visible(md.feed("```pyth")) == ""  # the info string is held, not printed
+    assert visible(md.feed("on\ncode\n```\n")) == "│ code\n"
+    md.flush()
+
+
+def test_ordered_items_keep_their_number():
+    assert visible(render("1. one\n2) two\n10. ten\n")) == "1. one\n2) two\n10. ten\n"
+
+
+def test_ordered_item_hangs_under_its_text():
+    lines = visible(_wrap("10. one two three four five six seven eight\n", 24)).split("\n")
+    assert lines[0].startswith("10. ")
+    assert len(lines) > 2  # it actually wrapped
+    assert all(line.startswith("    ") for line in lines[1:] if line)  # hang past '10. '
+
+
+def test_deeply_nested_bullet_still_renders():
+    # Indent is read as a count, not matched by a bounded pattern, so a third
+    # level does not fall through and render its raw '-'.
+    assert visible(render("        - deep\n")) == "        • deep\n"
+    assert visible(render("+ plus\n")) == "• plus\n"
+
+
+def test_header_levels_are_visually_distinct():
+    section = render("## Section\n")
+    subsection = render("### Subsection\n")
+    assert ui.CYAN in section and ui.CYAN not in subsection
+    assert ui.BOLD in section and ui.BOLD in subsection
+    assert visible(section) == "Section\n" and visible(subsection) == "Subsection\n"
 
 
 def test_multiplication_star_survives():
@@ -287,3 +342,61 @@ def test_citation_stripped_in_no_color_passthrough():
     md = MarkdownStream(color=False)
     assert md.feed("x" + _cite("src") + "y") == "xy"
     md.flush()
+
+
+# Every construct in one document: each line start classifies against a small
+# lookahead, so a delta boundary landing inside a marker is where the renderer
+# breaks, and the marker set is exactly where a split can hurt.
+_EVERY_CONSTRUCT = (
+    "# Title\n"
+    "## Section\n"
+    "### Subsection\n"
+    "Plain **bold**, *italic*, `code`, a [label](https://x.com/a?b=1) link.\n"
+    "\n"
+    "- bullet\n"
+    "  - nested\n"
+    "      - deep\n"
+    "+ plus\n"
+    "1. first\n"
+    "2) second\n"
+    "\n"
+    "> a quote that runs on a while\n"
+    "\n"
+    "```py\n"
+    "x = [1, 2]\n"
+    "\n"
+    "print(x)\n"
+    "```\n"
+    "\n"
+    "1. step\n"
+    "   ```sh\n"
+    "   ls -la\n"
+    "   ```\n"
+    "\n"
+    "````md\n"
+    "```\n"
+    "````\n"
+    "\n"
+    "| a | bb |\n"
+    "|---|---|\n"
+    "| cc | d |\n"
+    "  indented tail with enough words to wrap somewhere\n"
+)
+
+
+def test_every_construct_is_chunk_invariant():
+    for width in (None, 28):
+        reference = _wrap(_EVERY_CONSTRUCT, width)
+        for cut in range(len(_EVERY_CONSTRUCT) + 1):
+            assert _wrap(_EVERY_CONSTRUCT, width, cut) == reference, (width, cut)
+
+
+def test_every_construct_survives_a_split_at_every_pair_of_marker_edges():
+    # Two boundaries at once: a marker held across one delta must not be
+    # resolved by state a second split already consumed.
+    edges = [i for i, ch in enumerate(_EVERY_CONSTRUCT) if ch in "\n`|*-#>. "]
+    reference = _wrap(_EVERY_CONSTRUCT, 28)
+    for first in edges:
+        for second in edges:
+            if second > first:
+                assert _wrap(_EVERY_CONSTRUCT, 28, first, second) == reference, (first, second)
