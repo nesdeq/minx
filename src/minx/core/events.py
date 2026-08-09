@@ -40,7 +40,7 @@ def _annotation_dict(annotation) -> dict:
     if isinstance(annotation, dict):
         return annotation
     if hasattr(annotation, "model_dump"):
-        return annotation.model_dump(mode="json", exclude_none=True)
+        return annotation.model_dump(mode="json", exclude_none=True, warnings=False)
     return {}
 
 

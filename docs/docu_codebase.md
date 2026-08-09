@@ -434,7 +434,8 @@ Also run `.venv/bin/python -m ruff check src tests` and
 - shell and code_interpreter are mutually exclusive per request (API 400,
   undocumented); `enable_tool` displaces the rival.
 - `max_output_length` on shell calls is a combined stdout+stderr character
-  budget across all commands of the call, echoed back in the output item.
+  budget per command, not one pool the call's commands share, echoed back in
+  the output item.
 - readline is libedit on stock macOS: Ctrl+R needs the em-inc-search-prev
   binding, and prompt escapes must be wrapped in \001/\002.
 - A one-shot `--prompt` run still flushes memory retention before exit; Ctrl+C
