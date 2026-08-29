@@ -7,6 +7,7 @@ never append to a half-finished streamed line.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import sys
@@ -88,12 +89,22 @@ def _wrapped_lines(text: str, width: int | None, initial: str, subsequent: str) 
 
 
 def _hard_wrapped(token: str, width: int | None, indent: str) -> list[str]:
-    """Chunk an unbreakable token (a URL) to the width under a hanging indent;
-    left to the terminal, its continuation lines would drop to column 0."""
+    """Chunk an unbreakable token (a URL) to the width; the caller re-indents
+    each row, so continuation lines hang instead of dropping to column 0."""
     if width is None or width <= len(indent) + 1:
-        return [indent + token]
+        return [token]
     room = width - len(indent)
-    return [indent + token[i:i + room] for i in range(0, len(token), room)] or [indent]
+    return [token[i:i + room] for i in range(0, len(token), room)] or [""]
+
+
+def hyperlink(url: str, label: str) -> str:
+    """OSC 8 link: the target rides the escape, not the visible text, so every
+    row of a chunked url opens the whole address and the shared id joins those
+    rows into one link. The url is control-stripped before it gets here."""
+    if not _color:
+        return label
+    link_id = hashlib.blake2s(url.encode("utf-8"), digest_size=8).hexdigest()
+    return f"\033]8;id={link_id};{url}\033\\{label}\033]8;;\033\\"
 
 
 def paint(text: str, *codes: str) -> str:
@@ -261,8 +272,8 @@ def print_citations(citations: list[dict]) -> None:
             indent = " " * len(label)
             for line in _wrapped_lines(title, width, label, indent):
                 _line(paint(line, DIM))
-            for chunk in _hard_wrapped(url, width, indent):  # url on its own line(s)
-                _line(paint(chunk, DIM, CYAN))
+            for chunk in _hard_wrapped(url, width, indent):
+                _line(indent + hyperlink(url, paint(chunk, DIM, CYAN)))
     if cited_files:
         _line(paint("  files cited: " + ", ".join(cited_files.values()), DIM))
 

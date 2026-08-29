@@ -187,6 +187,33 @@ def test_wrap_hangs_under_nested_bullet():
     assert all(line.startswith("    ") for line in lines[1:] if line)  # hang at 4 (2 indent + '• ')
 
 
+def test_wrapped_header_keeps_its_indent():
+    # the hang was empty, so an indented heading's continuation fell to column 0
+    lines = visible(_wrap("  ### An indented heading long enough to wrap\n", 40)).split("\n")
+    assert len(lines) > 2
+    assert all(line.startswith("  ") for line in lines[:2])
+
+
+def test_wrapped_quote_keeps_its_gutter():
+    # the gutter marks the block, so a continuation without it reads as the end
+    lines = visible(_wrap("> a quote that runs on a while and wraps here\n", 40)).split("\n")
+    assert len(lines) > 2
+    assert all(line.startswith("│ ") for line in lines[:2])
+
+
+def test_wrapped_indented_quote_keeps_indent_and_gutter():
+    lines = visible(_wrap("  > an indented quote that also wraps somewhere\n", 40)).split("\n")
+    assert len(lines) > 2
+    assert all(line.startswith("  │ ") for line in lines[:2])
+
+
+def test_an_unbreakable_token_overruns_rather_than_splitting():
+    # splitting a bare url is what makes it unclickable; the terminal soft-wraps it
+    url = "https://example.com/a/very/long/path/that/never/breaks"
+    lines = visible(_wrap(f"see {url} here\n", 40)).split("\n")
+    assert url in lines
+
+
 def test_wrap_is_chunk_invariant():
     s = "- alpha beta gamma delta epsilon zeta eta theta iota kappa lambda\n"
     ref = _wrap(s, 20)

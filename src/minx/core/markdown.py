@@ -20,9 +20,12 @@ matched and re-emitted in front of the rendered marker, so a construct nested
 at any depth still renders.
 
 Given a wrap width, long lines are word-wrapped and continuation lines hang
-under a bullet's, item number's or quote's content (or under a plain line's own
-indent); code fences and tables are never wrapped. The wrapped output depends
-only on the text, not on how it is split into feed() chunks.
+under a bullet's or item number's content, under a heading's or plain line's own
+indent, and under a quote's gutter, which runs the height of the block; code
+fences and tables are never wrapped. A token with no break in it (a bare URL)
+overruns the width rather than being split, so it stays one thing the terminal
+can linkify. The wrapped output depends only on the text, not on how it is split
+into feed() chunks.
 
 feed() may hold back a small ambiguous tail (an unfinished line prefix, a
 trailing marker or link split across deltas, a fence's marker line, a table's
@@ -322,7 +325,7 @@ class MarkdownStream:
             self._header = len(match.group(1))
             self._buf = rest[match.end():]
             out.append(" " * indent + self._restyle())
-            self._start_line(indent, "")
+            self._start_line(indent, " " * indent)
             return True
         match = _BULLET_RE.match(window)
         if match:
@@ -345,7 +348,8 @@ class MarkdownStream:
             self._buf = rest[match.end():]
             out.append(" " * indent + self._restyle() + _GUTTER)
             hang = indent + len(_GUTTER)
-            self._start_line(hang, " " * hang)
+            # the gutter runs the height of the block, so it continues on a wrap
+            self._start_line(hang, " " * indent + _GUTTER)
             return True
         if rest.startswith("|"):
             self._table = []

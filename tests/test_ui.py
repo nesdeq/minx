@@ -22,33 +22,59 @@ def test_wrapped_lines_no_width_is_single_line():
     assert ui._wrapped_lines("some title", None, "  [1] ", "      ") == ["  [1] some title"]
 
 
-def test_hard_wrapped_chunks_long_url_under_indent():
+def test_hard_wrapped_chunks_a_url_to_the_room_under_the_indent():
     url = "https://example.com/" + "a" * 100
-    lines = ui._hard_wrapped(url, 40, " " * 8)
-    assert len(lines) > 1
-    assert all(line.startswith(" " * 8) for line in lines)
-    assert all(len(line) <= 40 for line in lines)
-    assert "".join(line[8:] for line in lines) == url  # nothing lost
+    chunks = ui._hard_wrapped(url, 40, " " * 8)
+    assert len(chunks) > 1
+    assert all(len(chunk) <= 32 for chunk in chunks)
+    assert "".join(chunks) == url  # nothing lost
 
 
-def test_hard_wrapped_short_url_single_line():
-    assert ui._hard_wrapped("https://x.io", 40, "  ") == ["  https://x.io"]
-
-
-def test_hard_wrapped_no_width_single_line():
+def test_hard_wrapped_short_url_or_no_width_stays_whole():
+    assert ui._hard_wrapped("https://x.io", 40, "  ") == ["https://x.io"]
     url = "https://example.com/" + "a" * 100
-    assert ui._hard_wrapped(url, None, "  ") == ["  " + url]
+    assert ui._hard_wrapped(url, None, "  ") == [url]
 
 
-def test_print_citations_hangs_wrapped_url(monkeypatch, capsys):
+def test_print_citations_hangs_every_url_row_under_the_first(monkeypatch, capsys):
     monkeypatch.setattr(ui, "wrap_width", lambda: 30)
     url = "https://example.com/" + "x" * 40
     ui.print_citations([{"type": "url_citation", "url": url, "title": "Title"}])
-    lines = capsys.readouterr().out.splitlines()
-    url_lines = [line for line in lines if "http" in line or "xxx" in line]
-    assert len(url_lines) > 1
-    assert all(line.startswith(" " * 8) for line in url_lines)
-    assert "".join(line.strip() for line in url_lines) == url
+    rows = [line for line in capsys.readouterr().out.splitlines() if "x" in line]
+    assert len(rows) > 1
+    assert all(row.startswith(" " * 8) for row in rows)  # flush under the first char
+    assert all(len(row) <= 30 for row in rows)
+    assert "".join(row.strip() for row in rows) == url
+
+
+def test_every_url_row_carries_the_whole_target(monkeypatch, capsys):
+    # A chunked row would otherwise click through to its visible fragment alone.
+    monkeypatch.setattr(ui, "_color", True)
+    monkeypatch.setattr(ui, "wrap_width", lambda: 30)
+    url = "https://example.com/" + "x" * 40
+    ui.print_citations([{"type": "url_citation", "url": url, "title": "T"}])
+    rows = [line for line in capsys.readouterr().out.splitlines() if "\033]8;" in line]
+    assert len(rows) > 1
+    assert all(f";{url}\033\\" in row for row in rows)
+    assert len({row.split(";")[1] for row in rows}) == 1  # one shared link id
+
+
+def test_a_hostile_url_cannot_close_the_osc8_payload(monkeypatch, capsys):
+    monkeypatch.setattr(ui, "_color", True)
+    ui.print_citations([
+        {"type": "url_citation", "url": "https://x.io/\x1b\\\x1b[2Jowned", "title": "T"},
+    ])
+    out = capsys.readouterr().out
+    assert "\x1b\\\x1b[2J" not in out
+    assert out.count("\033]8;") == 2  # one span, opened and closed
+
+
+def test_hyperlink_is_inert_without_color():
+    ui.set_color(False)
+    try:
+        assert ui.hyperlink("https://x.io", "label") == "label"
+    finally:
+        ui.set_color(True)
 
 
 def test_print_citations_puts_url_on_its_own_line(capsys):
