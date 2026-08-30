@@ -476,6 +476,7 @@ Which OpenAI capabilities minx wires; the API itself is documented in
 |---|---|---|
 | Responses create + streaming | wired | engine.py, events.py |
 | Prompt caching (key, retention, stats) | wired | settings.py, engine.py, ui.py |
+| Explicit cache breakpoints (`prompt_cache_options`) | not wired; the gpt-5.6 defaults, one implicit breakpoint and a 30m floor, are what an append-only history wants | docu_openai.md section 5 |
 | Stateless threading (store=false, encrypted reasoning passback) | wired, sole mode | conversation.py |
 | Reasoning effort/summary/context, verbosity | wired | `--effort`, `/effort`, `/set` |
 | Function calling (strict) | wired | builtin_tools.py, memory/, executors.py |

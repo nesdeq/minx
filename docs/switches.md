@@ -33,7 +33,7 @@ Blank means the switch is settable only at launch.
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
 | `--service-tier` | `auto` `default` `flex` `scale` `priority` `fast` | unset | Serving tier. `fast` is the current name for what `priority` selects; `scale` is separate purchased quota. | `/set service_tier` |
-| `--cache-retention` | `in_memory` `24h` | `24h` | Prompt-cache retention window. | `/set cache_retention` |
+| `--cache-retention` | `in_memory` `24h` | `24h` | Prompt-cache retention window. `in_memory` is rejected by gpt-5.5 and later, and warns. | `/set cache_retention` |
 | `--tool-choice` | `auto` `required` `none` | `auto` | Whether the model must call a tool. | `/set tool_choice` |
 | `--no-parallel-tools` | flag | API default | Sends `parallel_tool_calls: false`. | `/set parallel` |
 | `--stall-notice` | seconds | `5.0` | Prints one notice per mid-stream silence gap. `0` disables. | `/set stall_notice` |

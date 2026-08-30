@@ -184,6 +184,9 @@ def build_settings(args: argparse.Namespace) -> Settings:
         s.service_tier = args.service_tier
     if args.cache_retention:
         s.cache_retention = args.cache_retention
+        note = narrow_value_note("cache_retention", s.cache_retention)
+        if note:
+            ui.warn(note)
     if args.tool_choice:
         s.tool_choice = args.tool_choice
     if args.no_parallel_tools:

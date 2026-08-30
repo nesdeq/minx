@@ -42,6 +42,15 @@ def test_core_flags_map():
     assert s.tool_choice == "required" and s.parallel_tool_calls is False
 
 
+def test_narrowed_cache_retention_warns(capsys):
+    # in_memory is in the vocabulary but the default model rejects it, so the
+    # request fails at send time rather than falling back to a supported value
+    _settings(["--cache-retention", "in_memory"])
+    assert "rejected by gpt-5.5 and later" in capsys.readouterr().out
+    _settings(["--cache-retention", "24h"])
+    assert "rejected" not in capsys.readouterr().out
+
+
 def test_system_takes_the_instructions_verbatim():
     assert _settings(["--system", "be terse"]).instructions == "be terse"
 

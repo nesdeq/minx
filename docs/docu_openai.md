@@ -190,15 +190,21 @@ The three official state patterns:
   prefix hit each other's cache. Keep one prefix+key combination under
   about 15 requests/minute or it overflows to other machines.
 - `prompt_cache_retention`: `in_memory` (5..10 min idle, max 1h) or `24h`
-  (GPU-local offload, free, released 2025-11-13). Defaults since 2026-05-29:
-  non-ZDR orgs get `24h`, ZDR orgs `in_memory`. gpt-5.5 and later accept
-  only `24h`, and the field is deprecated from gpt-5.6 on.
+  (GPU-local offload, free, released 2025-11-13). Marked deprecated in favor
+  of `prompt_cache_options.ttl`, but the two are independent and do not
+  interact: retention caps how long a prefix may live, ttl floors it, so a
+  gpt-5.6 request still wants both. gpt-5.5, gpt-5.5-pro and later accept only
+  `24h`. On older models taking both, the default follows the org's data
+  retention policy: non-ZDR orgs get `24h`, ZDR orgs `in_memory` when the
+  field is unset.
 - `prompt_cache_options` (gpt-5.6+): `mode` is `implicit` (one automatic
-  breakpoint at the latest message, plus any explicit ones) or `explicit`
-  (no implicit breakpoint; with no explicit breakpoint the request neither
-  caches nor pays for writes); `ttl` is a minimum lifetime and takes only
-  `30m`. Four writes per request maximum; matching considers the latest 80
-  breakpoints.
+  breakpoint at the end of the latest eligible message, plus any explicit
+  ones) or `explicit` (no implicit breakpoint; with no explicit breakpoint the
+  request neither caches nor pays for writes); explicit ones are placed with
+  `prompt_cache_breakpoint` on a content block. `ttl` is a minimum lifetime,
+  defaults to `30m` and takes no other value. Four writes per request maximum;
+  matching considers the latest 80 breakpoints with no content-block lookback
+  limit.
 - Cached input bills at 10% of the regular rate (gpt-5.1: 0.125 vs 1.25).
   Reported in `usage.input_tokens_details.cached_tokens`, available on the
   streaming `response.completed` event. Applies to server-expanded chain

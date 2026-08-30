@@ -176,6 +176,15 @@ def test_set_accepts_and_clears_values():
     assert s.auto_compact_threshold == 0.5
 
 
+def test_set_warns_on_a_value_the_model_narrows(capsys):
+    # a narrowed value is warned about, never refused: the vocabulary is valid
+    # and only the model in use decides, so the write still lands
+    repl = _repl()
+    commands.handle(repl, "/set cache_retention in_memory")
+    assert repl.settings.cache_retention == "in_memory"
+    assert "rejected by gpt-5.5 and later" in capsys.readouterr().out
+
+
 def test_set_rejects_bad_values(capsys):
     repl = _repl()
     s = repl.settings

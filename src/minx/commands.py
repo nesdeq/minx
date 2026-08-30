@@ -344,6 +344,9 @@ def _set(repl, arg: str):
                 ui.warn(f"expected one of {', '.join(CACHE_RETENTIONS)}")
                 return
             s.cache_retention = value
+            note = narrow_value_note("cache_retention", s.cache_retention)
+            if note:
+                ui.warn(note)
         elif key == "reasoning_context":
             if value not in REASONING_CONTEXTS and value != "off":
                 ui.warn(f"expected one of {', '.join(REASONING_CONTEXTS)}")

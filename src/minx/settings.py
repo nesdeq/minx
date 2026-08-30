@@ -224,6 +224,7 @@ NARROW_VALUES: dict[str, dict[str, str]] = {
         "max": "exists only on the gpt-5.6 family",
     },
     "reasoning_context": {"all_turns": "is rejected by gpt-5.1"},
+    "cache_retention": {"in_memory": "is rejected by gpt-5.5 and later"},
 }
 
 
@@ -231,7 +232,7 @@ def narrow_value_note(field: str, value: str | None) -> str | None:
     """Warning text for a value whose model support is narrower than the
     vocabulary, or None when the value is universally accepted."""
     reason = NARROW_VALUES.get(field, {}).get(value or "")
-    return f"{field}={value} {reason}; the request fails on models without it" if reason else None
+    return f"{field}={value} {reason}; the request fails where it is not accepted" if reason else None
 
 # Context windows (total input+output tokens) per model, same ids as PRICES;
 # values mirror the model table in docs/docu_openai.md.
