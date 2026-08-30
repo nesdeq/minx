@@ -19,7 +19,7 @@ Blank means the switch is settable only at launch.
 
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
-| `--effort` | `none` `minimal` `low` `medium` `high` `xhigh` `max` | `high` | Reasoning effort. Values with narrower model support warn: `minimal` is gpt-5 only, `xhigh` lands after gpt-5.1-codex-max, `max` is gpt-5.6 only. | `/effort` |
+| `--effort` | `none` `minimal` `low` `medium` `high` `xhigh` `max` | `high` | Reasoning effort. Values with narrower model support warn: `minimal` is gpt-5 only, `xhigh` is gpt-5.2 and later, `max` is gpt-5.6 only. | `/effort` |
 | `--verbosity` | `low` `medium` `high` | `low` | Text verbosity. | `/verbosity` |
 | `--summary` | `auto` `concise` `detailed` | `auto` | Reasoning-summary style. Requested only when effort is not `none` and summaries are shown. | `/summary` |
 | `--reasoning` | flag | off | Shows reasoning summaries in the terminal. | `/reasoning` |

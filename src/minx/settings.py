@@ -126,7 +126,7 @@ DEFAULT_INSTRUCTIONS = (
 )
 
 # gpt-5.1 accepts none/low/medium/high and defaults to none; minimal exists only
-# on the gpt-5 generation; xhigh on models after gpt-5.1-codex-max; max on the
+# on the gpt-5 generation; xhigh on gpt-5.2 and later; max on the
 # gpt-5.6 family. temperature and top_p are honored on gpt-5.1+ only while
 # reasoning effort is none.
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
@@ -176,17 +176,13 @@ DEFAULT_ENABLED = (
 )
 
 # when PRICES/CONTEXT_WINDOWS were last read from developers.openai.com; bump on refresh
-MODEL_DATA_VERIFIED = "2026-07-31"
+MODEL_DATA_VERIFIED = "2026-08-30"
 
 # USD per 1M tokens (input, cached input, cache write, output); None = no rate
 # published. Writing the cache is free before the gpt-5.6 family, which bills it
 # at 1.25x uncached input instead of the plain input rate.
 PRICES: dict[str, tuple[float, float | None, float | None, float]] = {
     "gpt-5.1": (1.25, 0.125, None, 10.00),
-    "gpt-5.1-chat-latest": (1.25, 0.125, None, 10.00),
-    "gpt-5.1-codex": (1.25, 0.125, None, 10.00),
-    "gpt-5.1-codex-max": (1.25, 0.125, None, 10.00),
-    "gpt-5.1-codex-mini": (0.25, 0.025, None, 2.00),
     "gpt-5.2": (1.75, 0.175, None, 14.00),
     "gpt-5.4": (2.50, 0.25, None, 15.00),
     "gpt-5.4-mini": (0.75, 0.075, None, 4.50),
@@ -195,7 +191,8 @@ PRICES: dict[str, tuple[float, float | None, float | None, float]] = {
     "gpt-5.5": (5.00, 0.50, None, 30.00),
     "gpt-5.5-pro": (30.00, None, None, 180.00),
     "gpt-5.6-luna": (0.20, 0.02, 0.25, 1.20),
-    "gpt-5.6-sol": (5.00, 0.50, 6.25, 30.00),
+    # sol runs a promotional rate at least through 2026-11-21
+    "gpt-5.6-sol": (4.00, 0.40, 5.00, 20.00),
     "gpt-5.6-terra": (2.00, 0.20, 2.50, 12.00),
 }
 
@@ -211,7 +208,7 @@ LONG_CONTEXT_PRICES: dict[str, tuple[float, float | None, float | None, float]] 
     "gpt-5.5": (10.00, 1.00, None, 45.00),
     "gpt-5.5-pro": (60.00, None, None, 270.00),
     "gpt-5.6-luna": (0.40, 0.04, 0.50, 1.80),
-    "gpt-5.6-sol": (10.00, 1.00, 12.50, 45.00),
+    "gpt-5.6-sol": (8.00, 0.80, 10.00, 30.00),
     "gpt-5.6-terra": (4.00, 0.40, 5.00, 18.00),
 }
 
@@ -223,7 +220,7 @@ WEB_SEARCH_PRICE_PER_CALL = 10.00 / 1000
 NARROW_VALUES: dict[str, dict[str, str]] = {
     "effort": {
         "minimal": "exists only on the gpt-5 generation",
-        "xhigh": "exists only on models after gpt-5.1-codex-max",
+        "xhigh": "exists only on gpt-5.2 and later",
         "max": "exists only on the gpt-5.6 family",
     },
     "reasoning_context": {"all_turns": "is rejected by gpt-5.1"},
@@ -240,10 +237,6 @@ def narrow_value_note(field: str, value: str | None) -> str | None:
 # values mirror the model table in docs/docu_openai.md.
 CONTEXT_WINDOWS: dict[str, int] = {
     "gpt-5.1": 400_000,
-    "gpt-5.1-chat-latest": 128_000,
-    "gpt-5.1-codex": 400_000,
-    "gpt-5.1-codex-max": 400_000,
-    "gpt-5.1-codex-mini": 400_000,
     "gpt-5.2": 400_000,
     "gpt-5.4": 1_050_000,
     "gpt-5.4-mini": 400_000,

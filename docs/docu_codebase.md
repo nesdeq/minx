@@ -71,6 +71,14 @@ src/minx/
     └── backends.py      Mem0Memory: tiered entries on embedded Qdrant
 ```
 
+The import graph is acyclic and has two poles. `settings.py` imports nothing
+in-repo; `ui.py` imports only settings and is imported by everything else, so
+all terminal output funnels through one module. `core/content.py` and
+`tools/apply_patch.py` are pure leaves with no minx imports at all.
+`core/engine.py` is the hub: it reaches events, conversation, toolkit, stores,
+executors and memory, and none of them reach back. `cli.py` and `commands.py`
+sit above it and never import each other.
+
 `~/.minx/` holds everything durable: the Qdrant store and SQLite history
 (memory), `tools/` (user tools), `history` (readline), and `output/`, whose
 `<yyyymmdd>` folder for the session's start day receives images, downloads,
@@ -208,9 +216,12 @@ failure-vs-empty display distinction.
 - **The caller round-trip**: a call the hosted programmatic runtime produced
   carries `caller = {type: program, caller_id}`, and its output must echo that
   back unchanged or the program never resumes. `executors._with_caller` does it
-  for every executed call and `_stub_caller` for every interrupt stub, keyed on
-  the field being present, so a direct call is untouched. Anything that builds a
-  `*_output` item by hand has to preserve it.
+  for `function_call`, `shell_call` and `apply_patch_call`, and `_stub_caller`
+  for every interrupt stub, `custom_tool_call` included, keyed on the field
+  being present, so a direct call is untouched. A live `custom_tool_call`
+  output does not carry it even though `run_python` is emitted
+  program-callable; that gap is open, and untested either way. Anything that
+  builds a `*_output` item by hand has to preserve it.
 
 ### Adding a function tool (checklist)
 
@@ -360,7 +371,10 @@ citation-token stripping) with one hard invariant: **output is
 chunk-invariant**, the same text renders identically however the deltas split
 it. A marker is markup and never reaches the terminal: a fence's backticks and
 info string are consumed like an inline span's, and the block renders under a
-dim `│` gutter at the opener's indent, verbatim and unwrapped. Approval prompts
+dim `│` gutter at the opener's indent, verbatim and unwrapped. A table is
+fitted rather than wrapped whole: its widest columns shrink until the row fits
+the terminal, cells wrap inside the column they were given, and a row stands as
+tall as its tallest cell. Approval prompts
 (`confirm`, `confirm_shell`) display the exact bytes under review.
 
 ## 7. Settings, pricing, limits
@@ -378,7 +392,7 @@ the README's Limits table is the index.
 
 ## 8. Testing
 
-`pytest tests/ -q`: offline, fast (~2.5s), no network, no API key. The mem0
+`pytest tests/ -q`: offline, fast (~3s), no network, no API key. The mem0
 pipeline itself is exercised live (it needs network); its logic is tested
 against a faked mem0 client (`test_mem0_backend.py`), the facade against a
 fake backend (`test_memory_facade.py`). Conventions the suite enforces and
@@ -395,12 +409,19 @@ any change must keep:
   filenames/stems never escape their directories, control bytes never
   reach the terminal, capture caps hold.
 - **Renderer chunk-invariance** (`test_markdown.py`): every feature is
-  tested split across arbitrary delta boundaries; the apply_patch engine
-  has generative fuzz round-trips.
+  tested split across arbitrary delta boundaries; tables fit the width and
+  hold their styles across a cell wrap; the apply_patch engine has
+  generative fuzz round-trips.
 - **Memory honesty** (`test_memory_facade.py`, executors tests): errors
   never render as zero hits, the digest listener fires on save/forget and
   never on search, busy locks report instead of freezing, replaces
   deletes across tiers.
+
+Known gaps, so nobody reads the suite as wider than it is: `memory/backends.py`
+has no direct coverage (the facade is tested against a fake backend, the
+backend itself only through the live pipeline), `news._http_get`'s redirect
+walk is monkeypatched out of every news test so the per-hop SSRF check never
+executes under pytest, and `cli.main` is reached only through its helpers.
 
 Also run `.venv/bin/python -m ruff check src tests` and
 `.venv/bin/python -m mypy src/minx`; both are clean and must stay so.
@@ -440,6 +461,11 @@ Also run `.venv/bin/python -m ruff check src tests` and
   binding, and prompt escapes must be wrapped in \001/\002.
 - A one-shot `--prompt` run still flushes memory retention before exit; Ctrl+C
   mid-flush abandons the write there and then.
+- `/tool <name>` with no argument toggles the group, while a bare
+  `--tool <name>` on argv always turns it on; argv also swallows the
+  displaced-rival warning the REPL prints.
+- `StreamContext` is rebuilt per API call, not per turn, so a turn that runs
+  several tool rounds prints its source list once per round.
 
 ## 11. API coverage
 

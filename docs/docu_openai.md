@@ -1,10 +1,11 @@
-# The OpenAI API, in full (verified 2026-07-31)
+# The OpenAI API, in full (verified 2026-08-30)
 
 Complete capability reference for the OpenAI platform. Sources:
 developers.openai.com docs and API reference (platform.openai.com 301s
 there), the `openai` 2.51.0 Python SDK source (OpenAPI-generated, read from
 the wheel), the `openai-agents` 0.17.7 repo at HEAD, and live probing of the
-production API. Facts observed live are tagged **(live)**. What minx wires:
+production API. Facts observed live are tagged **(live)** and date from the
+2026-07-31 probe run. What minx wires:
 [docu_codebase.md](docu_codebase.md) section 11.
 
 ---
@@ -16,12 +17,11 @@ production API. Facts observed live are tagged **(live)**. What minx wires:
 | **Responses** `/v1/responses` | HTTP + SSE, WebSocket | The primary API: text, reasoning, all tools, state |
 | Chat Completions `/v1/chat/completions` | HTTP + SSE | Legacy surface; still maintained |
 | Conversations `/v1/conversations` | HTTP | Durable server-side threads for Responses |
-| Realtime | WebSocket, SIP | Speech-to-speech (`gpt-realtime-2`), call control |
+| Realtime | WebSocket, SIP | Speech-to-speech (`gpt-realtime-2.1`), call control |
 | Images `/v1/images` | HTTP | Direct generation/edit outside the tool loop |
 | Audio | HTTP | TTS, transcription (incl. diarization), translation |
 | Embeddings, Files, Uploads, Batches, Fine-tuning, Moderations, Models | HTTP | Classic platform services |
 | Vector stores, Containers, Skills, Evals, Videos (Sora), Webhooks, Admin | HTTP | Tool backends, evaluation, media, org management |
-| Assistants (`client.beta`) | HTTP | Legacy agent framework, superseded |
 
 OpenAI's own decision rule: call the **Responses API directly** when one
 model call plus tools and application-owned logic is enough; adopt the
@@ -36,7 +36,7 @@ Prices in USD per 1M tokens: input / cached input / output.
 
 | Model | Context | Max out | Price | reasoning_effort | Cutoff |
 |---|---|---|---|---|---|
-| gpt-5.6-sol (flagship) | 1,050,000 | 128,000 | 5.00 / 0.50 / 30.00 | none..max | 2026-02-16 |
+| gpt-5.6-sol (flagship) | 1,050,000 | 128,000 | 4.00 / 0.40 / 20.00 | none..max | 2026-02-16 |
 | gpt-5.6-terra | 1,050,000 | 128,000 | 2.00 / 0.20 / 12.00 | none..max | 2026-02-16 |
 | gpt-5.6-luna | 1,050,000 | 128,000 | 0.20 / 0.02 / 1.20 | none..max | 2026-02-16 |
 | gpt-5.5 | 1,050,000 | 128,000 | 5.00 / 0.50 / 30.00 | medium default; none..xhigh | 2025-12-01 |
@@ -46,24 +46,25 @@ Prices in USD per 1M tokens: input / cached input / output.
 | gpt-5.4-nano | 400,000 | 128,000 | 0.20 / 0.02 / 1.25 | | |
 | gpt-5.4-pro | 1,050,000 | 128,000 | 30.00 / n/a / 180.00 | | |
 | gpt-5.2 | 400,000 | 128,000 | 1.75 / 0.175 / 14.00 | none default; +xhigh; previous frontier | 2025-08-31 |
+| gpt-5.2-pro | | | 21.00 / n/a / 168.00 | | |
 | gpt-5.1 | 400,000 | 128,000 | 1.25 / 0.125 / 10.00 | **none default**; low/medium/high; no minimal/xhigh | 2024-09-30 |
-| gpt-5.1-chat-latest | 128,000 | 16,384 | 1.25 / 0.125 / 10.00 | | |
-| gpt-5.1-codex / -codex-max | 400,000 | 128,000 | 1.25 / 0.125 / 10.00 | xhigh exists after codex-max | |
-| gpt-5.1-codex-mini | 400,000 | 128,000 | 0.25 / 0.025 / 2.00 | | |
 | gpt-5-pro | | | | high only; Responses-only | |
 
 The gpt-5.6 family carries a fourth rate: cache writes at 1.25x uncached
-input (sol 6.25, terra 2.50, luna 0.25 per 1M). Prompts over 272K input
+input (sol 5.00, terra 2.50, luna 0.25 per 1M). Prompts over 272K input
 tokens bill 2x input and 1.5x output for the whole request on gpt-5.6,
-gpt-5.5, gpt-5.4 and their pro variants.
+gpt-5.5, gpt-5.4 and their pro variants. Sol's rates are promotional at least
+through 2026-11-21. Regional processing (a prefixed domain with a
+Global-geography project key) adds a 10% uplift on models released from
+2026-03-05.
 
-Also current: gpt-5.2-pro, gpt-5.2-chat-latest, gpt-5.3-chat-latest,
-gpt-5.2-codex (2026-01-14), gpt-5.3-codex (2026-02-24), the gpt-5/gpt-4.1/
-gpt-4o legacy families, o-series (o3, o3-pro, o4-mini, deep-research
-variants), `computer-use-preview`, `gpt-5-search-api` (Chat Completions web
-search, 200k context). Image models: gpt-image-2 (2026-04-21), gpt-image-1.5,
-gpt-image-1, gpt-image-1-mini, chatgpt-image-latest, dall-e-2/3. Realtime:
-gpt-realtime-2. Video: sora-2, sora-2-pro. Flagged unverified: gpt-5.1-mini
+Also current: gpt-5.3-codex (2026-02-24), gpt-5.6-cyber behind the Daybreak
+Blue and Red access tiers for approved security defenders (2026-08-07), the
+gpt-5/gpt-4.1/gpt-4o legacy families, o-series (o3, o3-pro, o4-mini),
+`gpt-5-search-api` (Chat Completions web search, 200k context). Image models:
+gpt-image-2 (2026-04-21), gpt-image-1.5, gpt-image-1, gpt-image-1-mini,
+chatgpt-image-latest. Realtime: gpt-realtime-2.1 and gpt-realtime-2.1-mini.
+Video: sora-2, sora-2-pro. Flagged unverified: gpt-5.1-mini
 (in the API enum, no model page), gpt-5.1-nano (no first-party trace).
 
 Parameter compatibility rules:
@@ -81,8 +82,15 @@ Parameter compatibility rules:
 - o-series: omit `temperature`, `top_p`, penalties, `logit_bias`,
   `max_tokens` entirely (use `max_output_tokens`); no parallel tool calls.
 - Models before gpt-5.1 default to `medium` effort and reject `none`.
-- Deprecations in flight: gpt-4o-search-preview shuts down 2026-07-23,
-  o4-mini 2026-10-23.
+- Gone: the Assistants API (2026-08-26), `gpt-5.2-chat-latest` and
+  `gpt-5.3-chat-latest` (2026-08-10), `gpt-5.1-chat-latest`, the gpt-5.1-codex
+  family, `gpt-5.2-codex`, `computer-use-preview`, `gpt-4o-search-preview` and
+  the deep-research variants (2026-07-23), dall-e-2/3 (2026-05-12).
+- Shutting down: Videos and Sora 2 on 2026-09-24, legacy GPT snapshots and
+  `o4-mini-2025-04-16` on 2026-10-23, reusable prompt objects, the Evals
+  platform and Agent Builder on 2026-11-30, the gpt-image-1 family on
+  2026-12-01, the gpt-5 and o3 snapshots on 2026-12-11, new fine-tuning jobs
+  on 2027-01-06, the legacy audio and realtime models on 2027-01-20.
 
 ---
 
@@ -113,12 +121,12 @@ Parameter compatibility rules:
 | `prompt_cache_retention` | `in_memory` or `24h`; deprecated on gpt-5.6+ (section 5) |
 | `prompt_cache_options` | gpt-5.6+: `{mode: implicit\|explicit, ttl: 30m}` (section 5) |
 | `safety_identifier` | Hashed end-user id, max 64 chars (abuse attribution) |
-| `service_tier` | `auto` / `default` / `flex` / `scale` / `priority` / `fast`. Priority processing was renamed Fast mode on 2026-07-30; `priority` still selects it and is what gpt-5.6 and earlier report back either way. Scale Tier is separate purchased quota, billed apart from Fast mode |
+| `service_tier` | `auto` / `default` / `flex` / `scale` / `priority` / `fast`. Priority processing was renamed Fast mode on 2026-07-30; `priority` still selects it and is what gpt-5.6 and earlier report back either way. Fast mode carries prompts over 272K tokens on the gpt-5.6 family since 2026-08-05. Scale Tier is separate purchased quota, billed apart from Fast mode. An Ultrafast tier for sol was announced 2026-08-13 in limited preview; no request value for it is confirmed |
 | `multi_agent` | Beta: `{enabled, max_concurrent_subagents (default 3)}`, a root agent spawning subagents in parallel. Needs `responses_multi_agent=v1` in the SDK `betas` argument or the `OpenAI-Beta` header; absent from the 2.51.0 typed surface. Adds `multi_agent_call`, `multi_agent_call_output` and `agent_message` items, driven by hosted actions (`spawn_agent`, `send_message`, `followup_task`, `wait_agent`, `interrupt_agent`, `list_agents`) the client must NOT answer. gpt-5.6 only; works with `store: false` |
 | `metadata` | 16 pairs, key <= 64 chars, value <= 512 chars |
 | `temperature`, `top_p`, `top_logprobs` | Model-conditional (section 2) |
 | `context_management` | `[{type: compaction, compact_threshold >= 1000}]`, server-side auto-compaction |
-| `moderation` | `{model}`, e.g. omni-moderation-latest, applied to input and output |
+| `moderation` | `{model}`, e.g. omni-moderation-latest, applied to input and output; the response carries the scores for both |
 | `truncation` | **Deprecated** (`auto` / `disabled`) |
 | `user` | **Deprecated**, split into `safety_identifier` + `prompt_cache_key` |
 
@@ -202,6 +210,9 @@ The three official state patterns:
 - gpt-5.6 matches exact prefixes at breakpoints only, with no fallback to
   the longest matching unmarked prefix, so a prompt whose tail moves can
   report `cached_tokens` 0 while most of its bytes are unchanged.
+- A Prompt Caching dashboard (2026-08-20) reports hit rate over time, reads
+  per write, and the cache-read/cache-write/uncached token split, filterable
+  by model and service tier.
 - Best practices: durable content first, append-only history, stable tool
   arrays (restrict per-turn with `allowed_tools` instead of mutating
   `tools`), one key per session/user.
@@ -297,7 +308,8 @@ gpt-image-2 takes arbitrary WxH with edges divisible by 16, max edge 3840,
 aspect within 3:1, total pixels 655,360..8,294,400), `quality:
 low|medium|high|auto`, `output_format: png|webp|jpeg`,
 `output_compression 0..100`, `background: transparent|opaque|auto`
-(gpt-image-2 rejects transparent), `input_fidelity: low|high` (not on mini;
+(transparent is in preview on gpt-image-2 since 2026-08-20 and needs png or
+webp, never jpeg), `input_fidelity: low|high` (not on mini;
 omit for gpt-image-2, which rejects it and always runs high),
 `moderation: auto|low` (blocked -> `error.code = moderation_blocked`),
 `partial_images 0..3` (each partial +100 image output tokens),
@@ -382,8 +394,9 @@ GA `{type: computer}` tool: batched `computer_call.actions[]` (screenshot,
 click, type, scroll, ...) answered with `computer_call_output` containing a
 `computer_screenshot` (prefer `detail: original`); legacy
 `computer_use_preview` tool (`display_width/height`, `environment:
-windows|mac|linux|ubuntu|browser`) and `computer-use-preview` model remain
-with a migration path. Driving it requires a real display/browser driver.
+windows|mac|linux|ubuntu|browser`) remains, but the `computer-use-preview`
+model behind it shut down on 2026-07-23, so the GA tool is the only live path.
+Driving it requires a real display/browser driver.
 
 ### 7.11 Tool search (deferred tools)
 `{type: tool_search, execution: server|client, description?, parameters?}`
@@ -447,13 +460,11 @@ second call onward.
 ## 10. The rest of the platform (inventory)
 
 - **Images API** (`client.images`): `generate` (prompt, model, n, quality
-  standard/hd/low/medium/high/auto, size incl. dall-e sizes and gpt-image-2
-  arbitrary sizes, background, moderation, output_format/compression,
-  partial_images + `stream=True`, style for dall-e-3, response_format url
-  only for dall-e), `edit` (up to 16 input files < 50 MB, mask,
-  input_fidelity; docstring default gpt-image-1.5), `create_variation`
-  (dall-e-2). Differs from the tool: direct call, `ImagesResponse`, no
-  model-decided invocation.
+  standard/hd/low/medium/high/auto, size incl. gpt-image-2 arbitrary sizes,
+  background, moderation, output_format/compression, partial_images +
+  `stream=True`), `edit` (up to 16 input files < 50 MB, mask, input_fidelity;
+  docstring default gpt-image-1.5). Differs from the tool: direct call,
+  `ImagesResponse`, no model-decided invocation.
 - **Audio**: `audio.speech` (tts-1, tts-1-hd, gpt-4o-mini-tts snapshots),
   `audio.transcriptions` (whisper-1, the gpt-4o-transcribe family incl.
   diarization, and gpt-transcribe / gpt-live-transcribe from 2026-07-28 with
@@ -469,9 +480,10 @@ second call onward.
   (accept/reject/refer/hangup), models gpt-realtime-2.1 and -mini
   (2026-07-06).
 - **Videos (Sora)**: create/remix/edit/extend/create_character/download,
-  sora-2 and sora-2-pro.
+  sora-2 and sora-2-pro; the API and both models shut down 2026-09-24.
 - **Evals**: eval definitions, runs, per-item outputs, grader types. The Evals
-  platform and Agent Builder are deprecated (announced 2026-06-03).
+  platform and Agent Builder are deprecated (announced 2026-06-03): evals go
+  read-only 2026-10-31 and both shut down 2026-11-30.
 - **Webhooks**: `client.webhooks.unwrap/verify_signature` (HMAC-SHA256 over
   `id.timestamp.body`, `whsec_` secrets, 300s tolerance; raises
   `InvalidWebhookSignatureError`, a ValueError).

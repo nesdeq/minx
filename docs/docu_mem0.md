@@ -1,8 +1,9 @@
 # mem0, the library
 
-What `mem0ai` is and how much to trust it. Facts verified 2026-07-06 against
-docs.mem0.ai, the arXiv paper, and the installed source. How minx wires it:
-[docu_codebase.md](docu_codebase.md) section 5.
+What `mem0ai` is and how much to trust it. Version and release facts verified
+2026-08-30 against PyPI and the 2.0.19 release notes; the analysis below dates
+from a 2026-07-06 read of docs.mem0.ai, the arXiv paper, and the installed
+source. How minx wires it: [docu_codebase.md](docu_codebase.md) section 5.
 
 ## 1. What it is
 
@@ -13,9 +14,10 @@ replaced by a single-pass, **ADD-only** extraction with hybrid retrieval
 (semantic + BM25 + spaCy entity boost). External graph stores (Neo4j and
 friends, ~4,000 lines) were deleted; "graph memory" now means a built-in
 entity-linking collection inside the same vector store. Current: `mem0ai`
-2.0.11 (2026-07-01), Apache-2.0, 60.2k stars, 2.94M monthly PyPI downloads,
+2.0.19 (2026-08-24), Apache-2.0, Python >=3.10, ~4.1M monthly PyPI downloads,
 $24M raised (YC S24, Series A led by Basis Set, TechCrunch-confirmed),
-weekly releases. OpenMemory (the local MCP stack) is officially sunset; the
+weekly releases through the 2.0.x line, all of them fixes rather than engine
+changes. OpenMemory (the local MCP stack) is officially sunset; the
 hosted platform ($0 free tier to $249/month) exposes an MCP server at
 `mcp.mem0.ai/mcp`.
 

@@ -31,7 +31,7 @@ Or `./install.sh`: uv-based, and it puts a `minx` launcher in `~/.local/bin`.
 src/minx/
 ├── cli.py, commands.py, settings.py, ui.py    entry, REPL commands, config, terminal
 ├── core/     engine, conversation, events, markdown, toolkit, stores, content
-├── tools/    executors, builtin_tools, usertools, apply_patch, news
+├── tools/    executors, builtin_tools, usertools, apply_patch, jobs, news
 └── memory/   facade + mem0 backend (single store, tiered entries)
 tests/        pytest suite (offline parts)
 docs/         codebase guide, API reference, memory design
@@ -130,7 +130,7 @@ output is bounded only by the `max_output_length` the model asked for; with
 none set it gets everything, and the terminal tee is always whole.
 
 **Published API figures**, carrying their source in a comment: model prices and
-context windows (`settings.py`, verified 2026-07-31), the `>272K` long-context
+context windows (`settings.py`, verified 2026-08-30), the `>272K` long-context
 pricing tier, the `1.25x` cache-write rate on gpt-5.6, `$10/1k` web searches,
 50 MB per document and 512 MB of image payload (`content.py`), the
 128-character function-name bound (`usertools.py`), and
