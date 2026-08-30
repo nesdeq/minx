@@ -7,9 +7,9 @@ the label alone (the url is dropped, since web sources are listed separately),
 from its subsections), - bullets, 1. ordered items (the number kept), > quotes,
 ``` fences (markers and info string dropped, every body line under a dim │
 gutter, contents verbatim), and | tables (rows buffer until the block ends,
-then render as aligned columns: bold header, dim rule and borders; cells split
-on raw '|'). A marker is markup, not content: it scopes the line and is never
-echoed, the same way `code` drops its backticks.
+then render as aligned columns sized to their content: bold header, dim rule
+and borders; cells split on raw '|'). A marker is markup, not content: it
+scopes the line and is never echoed, the same way `code` drops its backticks.
 Inline styles reset at every newline so a missed closing marker can never bleed
 across lines. Input is stripped of control bytes (terminal-injection guard,
 ui.strip_controls) in every mode; with colors disabled the stream otherwise
@@ -22,10 +22,12 @@ at any depth still renders.
 Given a wrap width, long lines are word-wrapped and continuation lines hang
 under a bullet's or item number's content, under a heading's or plain line's own
 indent, and under a quote's gutter, which runs the height of the block; code
-fences and tables are never wrapped. A token with no break in it (a bare URL)
-overruns the width rather than being split, so it stays one thing the terminal
-can linkify. The wrapped output depends only on the text, not on how it is split
-into feed() chunks.
+fences are never wrapped. A table is fitted, not wrapped as a whole: the widest
+columns shrink until the row fits, their cells wrap inside the column they were
+given, and a row stands as tall as its tallest cell. A token with no break in it
+(a bare URL) overruns the width rather than being split, so it stays one thing
+the terminal can linkify. The wrapped output depends only on the text, not on
+how it is split into feed() chunks.
 
 feed() may hold back a small ambiguous tail (an unfinished line prefix, a
 trailing marker or link split across deltas, a fence's marker line, a table's
@@ -97,6 +99,19 @@ def _alignment(cell: str) -> str:
 
 def _visible_len(text: str) -> int:
     return len(_ANSI_RE.sub("", text))
+
+
+def _ansi_state(text: str) -> str:
+    """The styling still in effect after text: every code it emitted, with a
+    reset clearing what came before. A wrapped cell reopens this on each
+    continuation line, since the border between columns resets the terminal."""
+    state: list[str] = []
+    for seq in _ANSI_RE.findall(text):
+        if seq == ui.RESET:
+            state.clear()
+        else:
+            state.append(seq)
+    return "".join(state)
 
 # Link capture phases.
 _LINK_NONE, _LINK_LABEL, _LINK_URL = 0, 1, 2
@@ -418,10 +433,40 @@ class MarkdownStream:
             self._buf = self._buf[nl + 1:]
         return True
 
+    def _column_widths(self, natural: list[int], gap: int) -> list[int]:
+        """Column widths for one table: the natural ones when the whole row
+        fits, otherwise the widest cap that does, so narrow columns keep their
+        size and only the wide ones give ground. A width too small to seat one
+        visible column per column gives up and lets the row overrun, the answer
+        ui already gives an impossible wrap."""
+        if self.width is None:
+            return natural
+        budget = self.width - gap * (len(natural) - 1)
+        if sum(natural) <= budget or budget < len(natural):
+            return natural
+        lo, hi = 1, max(natural)
+        while lo < hi:  # the largest cap whose capped total still fits
+            mid = (lo + hi + 1) // 2
+            if sum(min(w, mid) for w in natural) <= budget:
+                lo = mid
+            else:
+                hi = mid - 1
+        widths = [min(w, lo) for w in natural]
+        # what the cap leaves over is too little to raise it again; hand it to
+        # the columns it actually cut, widest first, so the table fills its width
+        slack = budget - sum(widths)
+        for i in sorted((i for i, w in enumerate(natural) if w > lo), key=lambda i: -natural[i]):
+            if slack <= 0:
+                break
+            widths[i] += 1
+            slack -= 1
+        return widths
+
     def _emit_table(self, out: list[str]) -> None:
-        """Renders the buffered block as aligned columns (bold header, dim
-        rule and borders), never word-wrapped; without the header/separator
-        shape the lines replay as ordinary text."""
+        """Renders the buffered block as aligned columns (bold header, dim rule
+        and borders) fitted to the wrap width, each row as tall as its tallest
+        cell; without the header/separator shape the lines replay as ordinary
+        text."""
         lines = self._table or []
         self._table = None
         rows = [_split_row(line) for line in lines]
@@ -429,29 +474,37 @@ class MarkdownStream:
             self._replay_plain(out, lines)
             return
         aligns = [_alignment(cell) for cell in rows[1]]
-        rendered = [[self._inline(cell) for cell in row] for row in [rows[0], *rows[2:]]]
-        ncols = max(len(row) for row in rendered)
+        body = [rows[0], *rows[2:]]
+        ncols = max(len(row) for row in body)
         aligns += ["left"] * (ncols - len(aligns))
-        widths = [0] * ncols
-        for row in rendered:
-            for i, cell in enumerate(row):
-                widths[i] = max(widths[i], _visible_len(cell))
         border = f" {ui.DIM}│{ui.RESET} "
+        # measured unwrapped first: a cell holds no newline, so each is one line
+        rendered = [[self._inline(cell) for cell in row] for row in body]
+        natural = [0] * ncols
+        for row in rendered:
+            for i, cell_lines in enumerate(row):
+                natural[i] = max(natural[i], _visible_len(cell_lines[0]))
+        widths = self._column_widths(natural, _visible_len(border))
+        if widths != natural:  # re-render from the source text; ANSI cannot re-feed
+            rendered = [
+                [self._inline(cell, widths[i]) for i, cell in enumerate(row)] for row in body
+            ]
         for r, row in enumerate(rendered):
-            cells = []
-            for i in range(ncols):
-                cell = row[i] if i < len(row) else ""
-                pad = widths[i] - _visible_len(cell)
-                if aligns[i] == "right":
-                    cell = " " * pad + cell
-                elif aligns[i] == "center":
-                    cell = " " * (pad // 2) + cell + " " * (pad - pad // 2)
-                elif i < ncols - 1:  # left: the last column needs no padding
-                    cell = cell + " " * pad
-                if r == 0:
-                    cell = ui.BOLD + cell + ui.RESET
-                cells.append(cell)
-            out.append(border.join(cells) + "\n")
+            for n in range(max((len(cell_lines) for cell_lines in row), default=1)):
+                cells = []
+                for i in range(ncols):
+                    cell = row[i][n] if i < len(row) and n < len(row[i]) else ""
+                    pad = widths[i] - _visible_len(cell)
+                    if aligns[i] == "right":
+                        cell = " " * pad + cell
+                    elif aligns[i] == "center":
+                        cell = " " * (pad // 2) + cell + " " * (pad - pad // 2)
+                    elif i < ncols - 1:  # left: the last column needs no padding
+                        cell = cell + " " * pad
+                    if r == 0:
+                        cell = ui.BOLD + cell + ui.RESET
+                    cells.append(cell)
+                out.append(border.join(cells) + "\n")
             if r == 0:  # dim rule under the header row
                 out.append(ui.DIM + "─┼─".join("─" * w for w in widths) + ui.RESET + "\n")
         self._prev = "\n"
@@ -467,11 +520,19 @@ class MarkdownStream:
             self._consume_inline(out, final=False)
             self._buf = pending
 
-    def _inline(self, text: str) -> str:
-        """One cell's inline markdown rendered standalone, never wrapped."""
-        sub = MarkdownStream(self.color)
+    def _inline(self, text: str, width: int | None = None) -> list[str]:
+        """One cell's inline markdown rendered standalone, as the lines it
+        occupies in a column of the given width. The sub-renderer wraps it, so a
+        cell breaks where prose would and an unbreakable token overruns rather
+        than splitting; each continuation reopens the style the border reset."""
+        sub = MarkdownStream(self.color, width)
         sub._line_start = False  # cells are mid-line content, not line starts
-        return sub.feed(text) + sub.flush()
+        rendered: list[str] = []
+        carried = ""
+        for line in (sub.feed(text) + sub.flush()).split("\n"):
+            rendered.append(carried + line)
+            carried = _ansi_state(rendered[-1])
+        return rendered
 
     def _consume_inline(self, out: list[str], final: bool) -> bool:
         """Emits until the line ends or lookahead runs dry; False means wait."""

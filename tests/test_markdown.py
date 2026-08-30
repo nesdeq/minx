@@ -292,10 +292,53 @@ def test_table_inside_fence_stays_verbatim():
     assert "| a | b |" in out and "|---|---|" in out
 
 
-def test_table_never_word_wrapped():
-    md = MarkdownStream(color=True, width=10)
-    out = md.feed("| aaaaaaaa | bbbbbbbb |\n|---|---|\n| x | y |\n") + md.flush()
-    assert "aaaaaaaa │ bbbbbbbb" in visible(out)
+_WIDE_TABLE = (
+    "| Horizon | Base case | Good case |\n"
+    "|---|---|---|\n"
+    "| 2 years | choppy markets and sharp rotations as rates move | "
+    "inflation falls and profits broaden |\n"
+    "| 10 years | diversified equities preserve purchasing power | "
+    "major productivity gains arrive |\n"
+)
+
+
+def test_table_fits_the_wrap_width():
+    # A table wider than the terminal is hard-wrapped by the terminal itself,
+    # mid-word, which destroys the alignment the columns exist for.
+    for line in visible(_wrap(_WIDE_TABLE, 60)).splitlines():
+        assert len(line) <= 60, line
+
+
+def test_table_shrinks_only_the_columns_that_must_give_ground():
+    # 'Horizon' fits at its natural width, so the prose columns pay for the fit.
+    header = visible(_wrap(_WIDE_TABLE, 60)).splitlines()[0]
+    assert header.startswith("Horizon  │ ")  # sized by '10 years', not shrunk
+
+
+def test_table_that_fits_keeps_its_natural_columns():
+    assert visible(_wrap(_WIDE_TABLE, 200)) == visible(render(_WIDE_TABLE))
+
+
+def test_an_unbreakable_cell_token_overruns_its_column():
+    # The rule prose follows: splitting a bare url is what makes it unclickable.
+    url = "https://example.com/a/very/long/path/that/never/breaks"
+    assert url in visible(_wrap(f"| a | b |\n|---|---|\n| x | {url} |\n", 30))
+
+
+def test_style_spanning_a_cell_wrap_reopens_on_the_next_line():
+    # The border between columns resets the terminal, so a continuation that
+    # does not reopen the style would drop it mid-phrase.
+    out = _wrap("| a | b |\n|---|---|\n| x | **bold text that must wrap here** |\n", 24)
+    wrapped = [line for line in out.split("\n") if "bold" in line or "wrap" in line]
+    assert len(wrapped) > 1  # the cell really did wrap
+    assert all(ui.BOLD in line for line in wrapped)
+
+
+def test_wrapping_table_is_chunk_invariant():
+    s = _WIDE_TABLE + "after\n"
+    ref = _wrap(s, 60)
+    for cut in range(len(s) + 1):
+        assert _wrap(s, 60, cut) == ref
 
 
 def test_table_chunk_invariant():
