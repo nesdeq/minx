@@ -133,8 +133,9 @@ EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 VERBOSITIES = ("low", "medium", "high")
 SUMMARIES = ("auto", "concise", "detailed")
 REASONING_CONTEXTS = ("auto", "current_turn", "all_turns")
-# priority is the former name of fast and still serves it; scale is separate quota
-SERVICE_TIERS = ("auto", "default", "flex", "scale", "priority", "fast")
+# priority is the former name of fast and still serves it; scale is separate
+# quota; ultrafast is access-controlled and answers with service_tier=ultrafast
+SERVICE_TIERS = ("auto", "default", "flex", "scale", "priority", "fast", "ultrafast")
 CACHE_RETENTIONS = ("in_memory", "24h")
 TOOL_CHOICES = ("auto", "required", "none")
 SEARCH_CONTEXT_SIZES = ("low", "medium", "high")
@@ -225,6 +226,7 @@ NARROW_VALUES: dict[str, dict[str, str]] = {
     },
     "reasoning_context": {"all_turns": "is rejected by gpt-5.1"},
     "cache_retention": {"in_memory": "is rejected by gpt-5.5 and later"},
+    "service_tier": {"ultrafast": "is access-controlled and serves gpt-5.6-sol only"},
 }
 
 

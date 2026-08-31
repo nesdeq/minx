@@ -452,6 +452,11 @@ Also run `.venv/bin/python -m ruff check src tests` and
   `~/.minx` cannot coexist; the second fails at startup by design.
 - `model_dump()` on fresh SDK output items warns on union variants newer
   than the SDK; every dump site passes `warnings=False`.
+- The SDK streams over `httpx2`, not `httpx`, and the two exception trees are
+  unrelated. `engine` catches `httpx2.HTTPError` because stream iteration
+  raises the transport's own error rather than `APIConnectionError`; a test
+  that builds the legacy type would pass over a handler that no longer fires,
+  so `test_run_turn` pins the family the SDK actually uses.
 - shell and code_interpreter are mutually exclusive per request (API 400,
   undocumented); `enable_tool` displaces the rival.
 - `max_output_length` on shell calls is a combined stdout+stderr character
@@ -489,7 +494,7 @@ Which OpenAI capabilities minx wires; the API itself is documented in
 | File search + vector stores | wired, off by default | stores.py, `/files` |
 | Remote MCP + approvals | wired, off by default | toolkit.py, executors.py, `/mcp` |
 | Programmatic tool calling (hosted JS runtime driving our tools) | wired, off by default | toolkit.py, executors.py, `/tool programmatic_tool_calling` |
-| Fast mode / scale service tiers | wired | `--service-tier`, `/set service_tier` |
+| Fast mode / scale / ultrafast service tiers | wired; `ultrafast` warns as a narrow value (access-controlled, sol only) | `--service-tier`, `/set service_tier` |
 | Multi-agent orchestration (beta) | not wired | docu_openai.md section 3 |
 | input_tokens.count | wired | `/tokens` |
 | responses.compact | wired | `/compact`, auto-compact |

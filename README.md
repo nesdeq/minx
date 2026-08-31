@@ -141,5 +141,5 @@ count, so it is complete rather than capped. `calc`, `run_python` and user tools
 run to completion under a subprocess and end on Ctrl+C. Memory writes are waited
 out rather than deadlined; Ctrl+C abandons them. A shell command's output is
 read until the command exits, not until its pipe closes. Feeds get one thread
-each, bounded by httpx's own timeout and redirect limit, and are requested
+each, bounded by httpx2's own timeout and redirect limit, and are requested
 uncompressed so a small response cannot inflate without bound.

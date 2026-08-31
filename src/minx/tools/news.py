@@ -19,7 +19,7 @@ import threading
 from urllib.parse import urlparse
 
 import feedparser
-import httpx
+import httpx2
 
 # Windows Chrome is the most accepted UA.
 USER_AGENT = (
@@ -28,11 +28,11 @@ USER_AGENT = (
 )
 
 # No per-feed or per-batch deadline, no worker pool size, no body cap. Each
-# request is bounded by httpx's own default timeout, so the batch ends when the
+# request is bounded by httpx2's own default timeout, so the batch ends when the
 # slowest request does; one thread per feed needs no pool size; and asking for
 # an uncompressed body removes the amplification that made an unbounded read
 # dangerous, so a hostile host has to actually send every byte it wants us to
-# hold. httpx's own max_redirects bounds the hop walk.
+# hold. httpx2's own max_redirects bounds the hop walk.
 _IDENTITY_ENCODING = {"Accept-Encoding": "identity"}
 
 # Curated feed tables.
@@ -167,9 +167,9 @@ def _public_host(url: str) -> bool:
 def _http_get(url: str) -> str:
     """One feed body. Redirects are walked by hand (feedburner and rss.* hosts
     301) so every hop is re-checked against _public_host before the request that
-    would reach it, bounded by httpx's own redirect limit."""
+    would reach it, bounded by httpx2's own redirect limit."""
     headers = {"User-Agent": USER_AGENT, **_IDENTITY_ENCODING}
-    with httpx.Client(follow_redirects=False) as client:
+    with httpx2.Client(follow_redirects=False) as client:
         for _ in range(client.max_redirects + 1):
             if not _public_host(url):
                 raise ValueError(f"refusing a non-public feed host: {url}")
@@ -206,7 +206,7 @@ def _fetch_all(feeds: list[str]) -> tuple[list[dict], int]:
     dropped and surface only in the answered count.
 
     One daemon thread per feed, joined without a deadline. Every request is
-    already bounded by httpx's own timeout, so the batch ends when its slowest
+    already bounded by httpx2's own timeout, so the batch ends when its slowest
     member does rather than when a guessed span elapses; and a daemon thread,
     unlike a ThreadPoolExecutor worker, is not joined again at interpreter exit,
     so a straggler cannot hold the process open."""

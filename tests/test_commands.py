@@ -183,6 +183,9 @@ def test_set_warns_on_a_value_the_model_narrows(capsys):
     commands.handle(repl, "/set cache_retention in_memory")
     assert repl.settings.cache_retention == "in_memory"
     assert "rejected by gpt-5.5 and later" in capsys.readouterr().out
+    commands.handle(repl, "/set service_tier ultrafast")
+    assert repl.settings.service_tier == "ultrafast"
+    assert "access-controlled" in capsys.readouterr().out
 
 
 def test_set_rejects_bad_values(capsys):

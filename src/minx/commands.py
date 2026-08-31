@@ -339,6 +339,9 @@ def _set(repl, arg: str):
                 ui.warn(f"expected one of {', '.join(SERVICE_TIERS)}")
                 return
             s.service_tier = None if value == "off" else value
+            note = narrow_value_note("service_tier", s.service_tier)
+            if note:
+                ui.warn(note)
         elif key == "cache_retention":
             if value not in CACHE_RETENTIONS:
                 ui.warn(f"expected one of {', '.join(CACHE_RETENTIONS)}")

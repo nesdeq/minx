@@ -84,6 +84,12 @@ def test_service_tier_accepts_fast_and_scale():
     assert _settings(["--service-tier", "priority"]).service_tier == "priority"
 
 
+def test_service_tier_ultrafast_is_accepted_and_warned(capsys):
+    # access-controlled and sol-only, so it warns like every other narrow value
+    assert _settings(["--service-tier", "ultrafast"]).service_tier == "ultrafast"
+    assert "access-controlled" in capsys.readouterr().out
+
+
 def test_tool_spec_rejects_malformed():
     for argv in (["--tool", "bogus"], ["--tool", "shell=maybe"], ["--tool", "=off"]):
         with pytest.raises(ValueError):

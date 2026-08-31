@@ -182,6 +182,9 @@ def build_settings(args: argparse.Namespace) -> Settings:
         s.max_output_tokens = args.max_output_tokens
     if args.service_tier:
         s.service_tier = args.service_tier
+        note = narrow_value_note("service_tier", s.service_tier)
+        if note:
+            ui.warn(note)
     if args.cache_retention:
         s.cache_retention = args.cache_retention
         note = narrow_value_note("cache_retention", s.cache_retention)

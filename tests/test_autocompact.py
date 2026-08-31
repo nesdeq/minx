@@ -3,7 +3,7 @@ paths, and run_turn's compact-and-retry / rollback-then-compact recovery."""
 
 from types import SimpleNamespace
 
-import httpx
+import httpx2
 from openai import APIConnectionError, APIStatusError
 
 from minx.core import engine
@@ -59,8 +59,8 @@ def _repl(script=(), state=None, **settings_overrides):
 
 def _overflow_error(message="Your input exceeds the context window of this model.",
                     status=400, code="context_length_exceeded"):
-    request = httpx.Request("POST", "https://api.openai.com/v1/responses")
-    response = httpx.Response(status, request=request)
+    request = httpx2.Request("POST", "https://api.openai.com/v1/responses")
+    response = httpx2.Response(status, request=request)
     body = {"code": code} if code else None
     return APIStatusError(message, response=response, body=body)
 
@@ -161,7 +161,7 @@ def test_maybe_auto_compact_failure_keeps_history(capsys):
     repl.state.history = [{"role": "user", "content": "old"}]
     repl.last_context_tokens = 330_000  # >= 0.8 * 400k
     repl.client.responses.compact_error = APIConnectionError(
-        request=httpx.Request("POST", "https://api.openai.com/v1/responses")
+        request=httpx2.Request("POST", "https://api.openai.com/v1/responses")
     )
     engine.maybe_auto_compact(repl)
     assert repl.state.history == [{"role": "user", "content": "old"}]

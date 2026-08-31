@@ -4,7 +4,7 @@ response."""
 
 from types import SimpleNamespace
 
-import httpx
+import httpx2
 
 from minx.core import engine
 from minx.core.conversation import SessionUsage, StatelessState
@@ -162,13 +162,24 @@ def test_midloop_stream_error_keeps_executed_outputs(capsys):
 
 def test_midloop_transport_error_keeps_executed_outputs(capsys):
     repl = _repl(script=[_Stream(_completed_events(output=[_fc_item()])),
-                         _Stream(raises=httpx.ReadError("net down"))])
+                         _Stream(raises=httpx2.ReadError("net down"))])
     engine.run_turn(repl, list(PENDING))
     kinds = [item.get("type") or item.get("role") for item in repl.state.history]
     assert kinds == ["user", "user", "function_call", "function_call_output"]
     out = capsys.readouterr().out
     assert "stream failed" in out
     assert "kept in context" in out
+
+
+def test_stream_failure_catches_the_transport_family_the_sdk_raises():
+    # The SDK iterates its own transport's response and wraps in-band SSE errors
+    # only, so a mid-stream network failure surfaces as that transport's error.
+    # httpx and httpx2 are disjoint trees: catching the wrong one turns a handled
+    # stream failure into an unhandled crash, and no scripted test would notice.
+    import openai._streaming
+
+    assert openai._streaming.httpx2 is httpx2
+    assert issubclass(httpx2.ReadError, httpx2.HTTPError)
 
 
 def test_clean_tool_loop_commits_in_order():

@@ -20,7 +20,7 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 from openai import APIError, APIStatusError
 
 from minx import memory, ui
@@ -280,9 +280,9 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
             ctx = events.StreamContext(settings)
             try:
                 final = events.render_stream(stream, ctx)
-            except (APIError, httpx.HTTPError) as exc:
+            except (APIError, httpx2.HTTPError) as exc:
                 # the SDK wraps in-band SSE errors only; raw transport
-                # failures during iteration arrive as httpx errors
+                # failures during iteration arrive as httpx2 errors
                 ui.ensure_line_start()
                 ui.error(f"stream failed: {exc}")
                 return
