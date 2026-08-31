@@ -97,8 +97,7 @@ def test_check_job_says_when_it_truncated(tmp_path, monkeypatch):
 
 def test_read_log_returns_the_whole_file(tmp_path):
     # No cap of its own: check_job applies the model's max_output_length and
-    # /jobs shows the user their own file, so a limit here would only hide
-    # output from whoever asked for it.
+    # /jobs shows the user their own file, so one here would only hide output.
     from types import SimpleNamespace
 
     log = tmp_path / "big.log"

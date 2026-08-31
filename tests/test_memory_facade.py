@@ -234,8 +234,7 @@ def test_flush_survives_close_failure(monkeypatch, capsys):
 
 def test_backend_access_is_serialized(monkeypatch):
     # Embedded Qdrant is not concurrency-safe, so every backend call holds the
-    # module lock. The wait is unbounded: a guessed deadline could not tell a
-    # slow write from a wedged one, and Ctrl+C breaks a blocking acquire.
+    # module lock; the wait is unbounded and Ctrl+C breaks a blocking acquire.
     import threading
 
     fake = _FakeBackend()

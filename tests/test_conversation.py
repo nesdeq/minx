@@ -42,9 +42,8 @@ def _img(item_id, result):
 
 
 def test_stateless_drops_image_calls_from_history():
-    # An image_generation_call cannot round-trip under store=false: the server
-    # 404s it as a stale reference and 400s on its server-only action field. So
-    # it is never committed and never resent; the reply message carries context.
+    # store=false cannot round-trip one: the server 404s it as a stale
+    # reference and 400s on its server-only action field.
     state = StatelessState()
     state.commit(
         [{"role": "user", "content": "draw"}],

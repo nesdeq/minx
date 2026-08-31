@@ -115,17 +115,15 @@ def test_eof_marker_as_file_content_is_context_not_a_marker():
 
 
 def test_anchor_never_fuzzes_at_the_rstrip_level():
-    # Two candidate anchors, one matching only after rstrip and one only after
-    # strip. The reference algorithm skips the rstrip pass, so the strip match
-    # wins; fuzzing at rstrip would silently place the edit at the other line.
+    # Two candidates, one matching at rstrip and one at strip. Anchors skip the
+    # rstrip pass, so the strip match wins rather than the other line.
     original = "  foo\nX\nfoo  \nX\n"
     assert apply_patch.apply_update(original, "@@ foo\n X\n+INS\n") == "  foo\nX\nINS\nfoo  \nX\n"
 
 
 def test_fuzzy_context_keeps_source_bytes():
-    # A context (kept) line that matches only after stripping whitespace must be
-    # re-emitted from the file, not from the diff: it is unchanged, so its exact
-    # indentation survives even though the diff's context text lacks it.
+    # A kept line matching only after a strip comes from the file, not the diff,
+    # so its exact indentation survives the diff's lack of it.
     patched = apply_patch.apply_update(
         "def f():\n    return 1\nx\n", " return 1\n-x\n+y\n"
     )
@@ -148,10 +146,8 @@ def test_absent_anchor_still_raises():
 
 
 def test_recurring_anchor_is_not_greedily_reconsumed():
-    # An anchor whose text also recurs AFTER the cursor must not be grabbed as a
-    # fresh scope: the second hunk is located by context from where the first
-    # left the cursor, so a valid patch applies instead of being misplaced or
-    # spuriously rejected.
+    # An anchor recurring after the cursor is not a fresh scope: the second hunk
+    # locates by context from where the first left off.
     src = "one\none\nthree\ntwo\ntwo\none\nzero\nthree\nfour\nfour\nthree\nzero\ntwo\nzero\n"
     diff = "@@ two\n two\n one\n-zero\n three\n four\n@@ three\n three\n zero\n-two\n-zero\n"
     patched = apply_patch.apply_update(src, diff)

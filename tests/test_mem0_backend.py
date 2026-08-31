@@ -9,10 +9,8 @@ from minx.memory.backends import Mem0Memory
 
 
 def test_an_extraction_effort_needs_the_reasoning_flag_to_reach_the_wire():
-    # mem0 forwards reasoning_effort only on the is_reasoning_model branch, and
-    # its name heuristic matches o1/o3/gpt-5 alone, so it misses this model.
-    # Keeping an effort without the flag would drop it silently and send
-    # temperature instead, which the model rejects.
+    # mem0 forwards reasoning_effort on the is_reasoning_model branch alone, and
+    # its name heuristic matches only o1/o3/gpt-5, so the flag carries the effort.
     cfg = backends.LLM_CONFIG
     if cfg.get("reasoning_effort"):
         assert cfg.get("is_reasoning_model") is True
@@ -180,8 +178,7 @@ def test_supersession_and_forget_fold_case_fully():
 
 
 def test_forget_id_prefix_is_case_insensitive():
-    # A copy-pasted "ID:" is the same request; falling through to text matching
-    # made it a silent no-op.
+    # A copy-pasted "ID:" is the same request, not a text match that finds nothing.
     backend = _backend([_memory("abc111", "note about zebras")])
     assert "deleted 1" in backend.forget("ID:abc")
     assert backend.mem.deleted == ["abc111"]

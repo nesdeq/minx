@@ -172,10 +172,9 @@ def test_midloop_transport_error_keeps_executed_outputs(capsys):
 
 
 def test_stream_failure_catches_the_transport_family_the_sdk_raises():
-    # The SDK iterates its own transport's response and wraps in-band SSE errors
-    # only, so a mid-stream network failure surfaces as that transport's error.
-    # httpx and httpx2 are disjoint trees: catching the wrong one turns a handled
-    # stream failure into an unhandled crash, and no scripted test would notice.
+    # The SDK wraps in-band SSE errors only, so a mid-stream network failure
+    # surfaces as its transport's own error, and httpx and httpx2 are disjoint
+    # trees: catching the wrong one crashes a turn no scripted test would catch.
     import openai._streaming
 
     assert openai._streaming.httpx2 is httpx2

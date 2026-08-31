@@ -414,9 +414,8 @@ def test_citation_stripped_in_no_color_passthrough():
     md.flush()
 
 
-# Every construct in one document: each line start classifies against a small
-# lookahead, so a delta boundary landing inside a marker is where the renderer
-# breaks, and the marker set is exactly where a split can hurt.
+# Every construct in one document: a line start classifies against a small
+# lookahead, so a split landing inside a marker is where the renderer breaks.
 _EVERY_CONSTRUCT = (
     "# Title\n"
     "## Section\n"
