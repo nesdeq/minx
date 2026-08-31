@@ -53,8 +53,8 @@ def user_message(text: str, attachments: list[dict]) -> dict:
 
 
 def save_image(b64: str, out_dir: Path, stem: str, output_format: str) -> Path:
-    """Writes one base64 payload (final image or partial frame) under out_dir;
-    the API-supplied stem reduces to a safe leaf so it cannot escape."""
+    """Writes one base64 image payload under out_dir; the API-supplied stem
+    reduces to a safe leaf so it cannot escape."""
     stem = safe_name(stem, "image")
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{stem}.{output_format}"

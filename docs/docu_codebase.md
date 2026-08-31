@@ -216,12 +216,11 @@ failure-vs-empty display distinction.
 - **The caller round-trip**: a call the hosted programmatic runtime produced
   carries `caller = {type: program, caller_id}`, and its output must echo that
   back unchanged or the program never resumes. `executors._with_caller` does it
-  for `function_call`, `shell_call` and `apply_patch_call`, and `_stub_caller`
-  for every interrupt stub, `custom_tool_call` included, keyed on the field
-  being present, so a direct call is untouched. A live `custom_tool_call`
-  output does not carry it even though `run_python` is emitted
-  program-callable; that gap is open, and untested either way. Anything that
-  builds a `*_output` item by hand has to preserve it.
+  for all four call types that carry one (`function_call`, `custom_tool_call`,
+  `shell_call`, `apply_patch_call`), and `_stub_caller` for every interrupt
+  stub, keyed on the field being present, so a direct call is untouched.
+  `mcp_approval_request` carries no caller and its response needs none.
+  Anything that builds a `*_output` item by hand has to preserve it.
 
 ### Adding a function tool (checklist)
 
@@ -487,7 +486,7 @@ Which OpenAI capabilities minx wires; the API itself is documented in
 | Function calling (strict) | wired | builtin_tools.py, memory/, executors.py |
 | Custom tool (freeform) | wired | run_python |
 | Web search + citations + sources | wired | toolkit.py, events.py, ui.py |
-| Image generation + partials + edits + input images | wired | toolkit.py, events.py, content.py |
+| Image generation + edits + input images | wired; the final image is saved from the done item. Partial frames are not: minx never sends `partial_images`, and the one frame the API emits anyway is ignored | toolkit.py, events.py, content.py |
 | Local shell contract | wired | executors.py |
 | apply_patch (V4A) | wired | apply_patch.py, executors.py |
 | Code interpreter + artifact download | wired, off by default | toolkit.py, stores.py |
@@ -498,6 +497,7 @@ Which OpenAI capabilities minx wires; the API itself is documented in
 | Multi-agent orchestration (beta) | not wired | docu_openai.md section 3 |
 | input_tokens.count | wired | `/tokens` |
 | responses.compact | wired | `/compact`, auto-compact |
+| Server-side compaction (`context_management`) | not wired, and not wanted under `store: false`: it would compact the input server-side while the local history stayed uncompacted, so the next turn would resend the full thread anyway. `responses.compact` hands the compacted items back, which is what a client owning its own history needs | engine.py |
 | Chain / conversation state | not wired | docu_openai.md section 4 |
 | Structured outputs (parse) | not wired | docu_openai.md section 8 |
 | Background mode, WebSocket, prompt templates | not wired | docu_openai.md section 3 |

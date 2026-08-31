@@ -565,7 +565,7 @@ second call onward.
 
 ---
 
-## 12. Agents SDK (openai-agents 0.17.7), for context
+## 12. Agents SDK (openai-agents 0.22.0), for context
 
 Drives the Responses API underneath (Chat Completions optional). Core:
 `Agent` (instructions static or callable, tools, handoffs, output_type,
@@ -587,7 +587,29 @@ Redis, encrypted, Dapr, MongoDB); guardrails with tripwires; ModelSettings
 stdio/SSE/streamable-HTTP clients with tool filtering; sandbox agents
 (0.14.0: manifests, snapshots, Docker/E2B/Modal/Daytona/... backends);
 realtime agents and voice pipelines; Temporal integration. Default model:
-gpt-5.4-mini (env OPENAI_DEFAULT_MODEL).
+`gpt-5.6-luna` since 0.20.0 (env OPENAI_DEFAULT_MODEL), the same default minx
+picked independently.
+
+What moved between 0.17.7 and 0.22.0, and why it matters to a direct consumer:
+
+- **0.21.0 pinned `openai>=3.0.0,<4` and made its request, response, transport
+  and exception handling HTTPX2-aware.** The reference implementation hit the
+  same transport break minx did, and answered it the same way. It also added
+  `agents.testing` for provider-free deterministic tests.
+- **0.20.0** made `gpt-5.6-luna` the default model, and migrated local MCP to
+  MCP SDK v2, whose custom HTTP transports are `httpx2`-owned (`mcp<2` is the
+  pin-back). The httpx2 move is ecosystem-wide, not just the SDK's.
+- **0.19.0** added `ProgrammaticToolCallingTool`: per-tool `allowed_callers`,
+  structured function-tool outputs, and PTC integration with streaming,
+  approvals and sessions. This is the first-class version of what
+  `toolkit._program_callable` and `executors._with_caller` do by hand, so it is
+  the reference to check minx's caller round-trip against.
+- **0.18.2** added GPT-5.6 request controls and hosted multi-agent beta support;
+  **0.18.1** fixed cache-write usage accounting across openai-python versions.
+- **0.22.0** raises `ModelBehaviorError` on a non-streaming Response with
+  terminal status `failed` or `incomplete`, and **0.21.1** counts Responses
+  requests that carry no usage block. minx already does the latter
+  (`SessionUsage.add` counts the call and marks the session cost partial).
 
 ---
 

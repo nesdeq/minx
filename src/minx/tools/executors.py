@@ -158,7 +158,7 @@ def _execute(item, settings: Settings) -> dict:
     if item.type == "function_call":
         return _with_caller(_function_call(item), item)
     if item.type == "custom_tool_call":
-        return _custom_tool_call(item, settings)
+        return _with_caller(_custom_tool_call(item, settings), item)
     if item.type == "shell_call":
         return _with_caller(_shell_call(item, settings), item)
     if item.type == "apply_patch_call":

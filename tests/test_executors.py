@@ -482,14 +482,24 @@ def test_caller_is_echoed_verbatim_on_every_output_that_carries_one(monkeypatch,
     patch.caller = _PROGRAM
     assert executors._execute(patch, Settings())["caller"] == _PROGRAM
 
+    # run_python is emitted program-callable, so its output carries one too;
+    # the interrupt stub always did, and only the live path used to drop it
+    custom = SimpleNamespace(type="custom_tool_call", call_id="k9",
+                             name="run_python", input="print(1)", caller=_PROGRAM)
+    assert executors._execute(custom, Settings())["caller"] == _PROGRAM
+
 
 def test_a_direct_call_carries_no_caller(monkeypatch):
     monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: False)
     result = executors._execute(_shell_item(["echo hi"]), Settings())
     assert "caller" not in result
     fn = SimpleNamespace(type="function_call", call_id="c1", name="get_local_time",
                          arguments='{"timezone": null}')
     assert "caller" not in executors._execute(fn, Settings())
+    custom = SimpleNamespace(type="custom_tool_call", call_id="k8",
+                             name="run_python", input="print(1)")
+    assert "caller" not in executors._execute(custom, Settings())
 
 
 def test_caller_dumps_a_pydantic_model_to_json():
