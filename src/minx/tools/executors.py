@@ -82,8 +82,7 @@ def interrupted_outputs(items: list[dict]) -> list[dict]:
     """Synthesized outputs answering every tool call left dangling by an
     aborted turn; a thread carrying an unanswered call is rejected by the
     API on the next request."""
-    # pair each output to a call of the matching type, so a shared call_id across
-    # two call kinds cannot let one output silently answer the other
+    # pair by type too: a call_id shared across kinds must not cross-answer
     answered = {
         (str(i["type"])[: -len("_output")], i.get("call_id"))
         for i in items
@@ -236,8 +235,7 @@ def _shell_call(item, settings: Settings) -> dict:
 
     entries: list[dict] = []
     if decision == "no":
-        # exit code 1 is the conventional generic failure; the message tells
-        # the model why nothing ran.
+        # exit 1, the conventional generic failure; the message says why
         entries.append(
             {
                 "stdout": "",
@@ -464,9 +462,8 @@ def _write_atomic(path: Path, text: str) -> None:
     """Same-directory temp file plus rename: a crash mid-write never truncates
     the target; an update keeps its mode, a create gets open()'s default."""
     try:
-        # read/write/execute for the three classes and nothing else: S_IMODE
-        # would keep setuid/setgid/sticky, which must not survive a rewrite of
-        # the file's contents by model-authored text
+        # rwx for the three classes and nothing else: S_IMODE would keep
+        # setuid/setgid/sticky across a rewrite by model-authored text
         mode = path.stat().st_mode & _PERMISSION_BITS
     except FileNotFoundError:
         umask = os.umask(0)
@@ -507,7 +504,7 @@ def _apply_patch_call(item, settings: Settings) -> dict:
             return _patch_output(item.call_id, "failed", f"unknown operation {op.type!r}")
     except (OSError, ValueError, apply_patch.PatchError) as exc:
         # ValueError covers UnicodeDecodeError: a non-UTF-8 target is a failed
-        # patch, not an unhandled crash reported to the model as an interrupt
+        # patch, not a crash the model reads as an interrupt
         return _patch_output(item.call_id, "failed", f"{type(exc).__name__}: {exc}")
     ui.status(f"{op.type} applied to {op.path}")
     return _patch_output(item.call_id, "completed", f"{op.type} applied to {op.path}")

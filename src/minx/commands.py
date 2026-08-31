@@ -107,8 +107,7 @@ def handle(repl, line: str) -> bool:
         ui.warn(str(exc))
         return True
     except RuntimeError as exc:
-        # Path.expanduser raises this for an unknown ~user, from /attach, /save
-        # and /files add; it must not take the session down
+        # Path.expanduser raises this on an unknown ~user; it must not end the session
         ui.error(str(exc))
         return True
     except KeyboardInterrupt:
@@ -452,9 +451,8 @@ def _tokens(repl, arg: str):
     )
     subset = {k: v for k, v in request.items() if k in _COUNT_KEYS}
     if not subset.get("input"):
-        # The endpoint requires input, previous_response_id, or prompt; threading
-        # is stateless-only, so there is nothing to chain on and one space stands
-        # in for an empty message.
+        # the endpoint demands input, a chain id or a prompt; stateless has no
+        # chain, so one space stands in for an empty message
         subset["input"] = " "
     result = repl.client.responses.input_tokens.count(**subset)
     ui.info(f"input tokens for the current prefix: {result.input_tokens:,}")

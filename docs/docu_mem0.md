@@ -1,25 +1,24 @@
 # mem0, the library
 
-What `mem0ai` is and how much to trust it. Version and release facts verified
-2026-08-30 against PyPI and the 2.0.19 release notes; the analysis below dates
-from a 2026-07-06 read of docs.mem0.ai, the arXiv paper, and the installed
-source. How minx wires it: [docu_codebase.md](docu_codebase.md) section 5.
+What `mem0ai` is and how much to trust it. Verified 2026-08-31 against PyPI,
+docs.mem0.ai, the arXiv paper, and the installed source. How minx wires it:
+[docu_codebase.md](docu_codebase.md) section 5.
 
 ## 1. What it is
 
-The mem0 everyone knows from 2025 no longer exists. **v2.0.0 (2026-04-16)
-replaced the entire engine**: the celebrated two-phase pipeline (extract
-facts, then LLM decides ADD/UPDATE/DELETE against similar memories) is gone,
-replaced by a single-pass, **ADD-only** extraction with hybrid retrieval
-(semantic + BM25 + spaCy entity boost). External graph stores (Neo4j and
-friends, ~4,000 lines) were deleted; "graph memory" now means a built-in
-entity-linking collection inside the same vector store. Current: `mem0ai`
-2.0.19 (2026-08-24), Apache-2.0, Python >=3.10, ~4.1M monthly PyPI downloads,
-$24M raised (YC S24, Series A led by Basis Set, TechCrunch-confirmed),
-weekly releases through the 2.0.x line, all of them fixes rather than engine
-changes. OpenMemory (the local MCP stack) is officially sunset; the
-hosted platform ($0 free tier to $249/month) exposes an MCP server at
-`mcp.mem0.ai/mcp`.
+`mem0ai` 2.0.19, Apache-2.0, Python >=3.10, ~4.1M monthly PyPI downloads,
+$24M raised (YC S24, Series A led by Basis Set, TechCrunch-confirmed), on a
+weekly release cadence through the 2.0.x line that carries fixes rather than
+engine changes. Extraction is **single-pass and ADD-only**, with hybrid
+retrieval (semantic + BM25 + spaCy entity boost); the engine decides nothing
+about ADD/UPDATE/DELETE against similar memories, which is why supersession is
+the caller's job. "Graph memory" is a built-in entity-linking collection
+inside the same vector store, not an external graph database. The hosted
+platform ($0 free tier to $249/month) exposes an MCP server at
+`mcp.mem0.ai/mcp`; OpenMemory, the local MCP stack, is sunset.
+
+Anything written about mem0 before the 2.0 line describes a different engine
+and does not apply.
 
 Mechanics that matter:
 

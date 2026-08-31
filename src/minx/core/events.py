@@ -246,8 +246,7 @@ def _consume(stream, ctx: StreamContext, md, watchdog: _StallWatchdog):
 
     _break_text(ctx)
 
-    # Collect container file citations for post-turn download (they expire
-    # with the container, 20 minutes of inactivity).
+    # for post-turn download: they expire with the container, 20 idle minutes
     for c in ctx.citations:
         if c.get("type") == "container_file_citation":
             ctx.container_files.append(

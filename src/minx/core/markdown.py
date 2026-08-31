@@ -49,9 +49,8 @@ _FENCE = "```"
 _GUTTER = "│ "  # the left rule a fenced block and a quote both hang from
 _BULLET = "• "
 
-# The longest recognized prefix once the indent is off (a nine-digit ordered
-# marker, CommonMark's bound), plus one char of slack so a marker resolves
-# without waiting for a full line.
+# Longest prefix past the indent (CommonMark's nine-digit ordered marker) plus
+# one char of slack, so a marker resolves without waiting for a full line.
 _PREFIX_WINDOW = len("123456789. ") + 1
 
 _HEADER_RE = re.compile(r"^(#{1,6}) ")
@@ -63,12 +62,10 @@ _ANSI_RE = re.compile(r"\033\[[0-9;]*m")
 
 # A line start short enough to still grow into one of the prefixes above.
 _PARTIAL_PREFIX_RE = re.compile(r"#{1,6}|[-*+]|>|\d{1,9}[.)]?")
-# Inside a fence, only spaces-backticks-spaces can still become the closing
-# marker; anything else is body text and streams out without waiting.
+# In a fence only spaces-backticks-spaces can still close it; the rest streams.
 _PARTIAL_CLOSE_RE = re.compile(r" *`* *")
 
-# Style per header level 1-6. The top two carry color so the ## sections and
-# ### subsections a structured reply is built from do not render alike.
+# Per header level 1-6; the top two carry color so ## and ### differ on sight.
 _HEADER_STYLES = (ui.BOLD + ui.CYAN, ui.BOLD + ui.CYAN, ui.BOLD, ui.BOLD, ui.BOLD, ui.BOLD)
 
 # OpenAI citation tokens (\ue200 opens, \ue201 closes) render invisibly; drop the span
@@ -125,8 +122,8 @@ class MarkdownStream:
         self.width = width if (width and width > 0) else None
         self._buf = ""
         self._line_start = True
-        # fences: the opener's backtick count (a longer run may hold shorter
-        # ones) and its indent, which the block is re-anchored at
+        # fences: the opener's backtick count (a longer run holds shorter ones)
+        # and its indent, which the block re-anchors at
         self._fence = False
         self._fence_len = 0
         self._fence_indent = 0
@@ -144,8 +141,8 @@ class MarkdownStream:
         self._table: list[str] | None = None
         # citation capture: a split \ue200…\ue201 token held until it closes
         self._cite_hold = ""
-        # wrapping: current visible column, the continuation indent for this
-        # line, and the not-yet-placed trailing word (raw text, visible width)
+        # wrapping: visible column, this line's continuation indent, and the
+        # unplaced trailing word (raw text, visible width)
         self._col = 0
         self._hang = ""
         self._word = ""
@@ -207,8 +204,8 @@ class MarkdownStream:
         return "".join(out)
 
     def _any_style(self) -> bool:
-        # a fence is not here: its gutter resets after itself and the code it
-        # frames carries no styling, so there is nothing to close at line end
+        # _fence is absent: its gutter resets itself and fenced code carries no
+        # styling, so a fence leaves nothing to close at line end
         return bool(
             self._bold
             or self._italic
@@ -262,10 +259,8 @@ class MarkdownStream:
             out.append(" ")
             return
         self._flush_word(out)
-        # Place the separator space only when it fits: past a freshly wrapped
-        # line's hang indent, and strictly inside the width. At the width edge
-        # the next word wraps regardless, so the space would only overflow the
-        # line by one trailing column.
+        # past the hang indent and strictly inside the width: at the edge the
+        # next word wraps anyway, so the space would only trail off the line
         if len(self._hang) < self._col < self.width:
             out.append(" ")
             self._col += 1
@@ -452,8 +447,8 @@ class MarkdownStream:
             else:
                 hi = mid - 1
         widths = [min(w, lo) for w in natural]
-        # what the cap leaves over is too little to raise it again; hand it to
-        # the columns it actually cut, widest first, so the table fills its width
+        # the cap's leftover is too small to raise it again, so it goes to the
+        # columns it cut, widest first, and the table fills its width
         slack = budget - sum(widths)
         for i in sorted((i for i, w in enumerate(natural) if w > lo), key=lambda i: -natural[i]):
             if slack <= 0:

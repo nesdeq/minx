@@ -69,9 +69,8 @@ CREATE_TOOL_DEFINITION: dict = {
     },
 }
 
-# The API's own function-name rule, verified live: ^[a-zA-Z0-9_-]+$ up to 128
-# characters. minx generates the file <name>.py, so the filesystem's NAME_MAX
-# is the other real bound; whichever is smaller wins, and neither is invented.
+# The API's own rule, verified live: ^[a-zA-Z0-9_-]+$ up to 128 characters.
+# The file <name>.py makes NAME_MAX the other bound; the smaller one wins.
 _NAME_CHARSET = re.compile(r"[a-z][a-z0-9_]*")
 API_FUNCTION_NAME_MAX = 128
 
@@ -187,9 +186,7 @@ def _strictify(node) -> None:
             _strictify(value)
         return
     if not isinstance(node, dict):
-        # every position this recursion reaches must hold a schema; a scalar
-        # parked in one is malformed and cannot be closed, so it is refused
-        # rather than shipped untouched
+        # every position here must hold a schema; a scalar cannot be closed
         raise ValueError("a schema must be a JSON object")
     for keyword in ("not", "if", "then", "else"):
         if keyword in node:
@@ -200,14 +197,12 @@ def _strictify(node) -> None:
     if is_object and "properties" not in node:
         node["properties"] = {}
     if "properties" in node:
-        # properties describes an object and nothing else, so a node carrying it
-        # under another declared type is a contradiction the fixup cannot resolve
+        # properties describes an object alone; another declared type contradicts it
         if declared is not None and not is_object:
             raise ValueError("'properties' is only valid on an object")
         properties = node["properties"]
         if not isinstance(properties, dict):
-            # present but not a map (null, a list, a scalar): it cannot be closed,
-            # and left alone it would ship a schema the API rejects on every call
+            # present but not a map: unclosable, and the API rejects it every call
             raise ValueError("'properties' must be a JSON object")
         if declared is None:
             node["type"] = "object"  # strict mode requires an explicit type on every node
@@ -245,8 +240,8 @@ def handle_create(arguments: str) -> str:
     except json.JSONDecodeError as exc:
         return f"error: arguments were not valid JSON: {exc}"
     except RecursionError:
-        # json's decoder recurses per level of nesting, and how much headroom
-        # it has varies by interpreter; the model must get feedback either way
+        # json recurses per nesting level with per-interpreter headroom; the
+        # model gets feedback either way
         return "error: arguments are nested too deeply to parse"
 
     name = args.get("name", "")
@@ -288,8 +283,8 @@ def handle_create(arguments: str) -> str:
     }
     action = "update" if name in _registry else "create"
     stamp = dt.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
-    # Render before prompting: pprint and json both recurse, and a depth that
-    # blows the stack must not do it after the user has already approved.
+    # render before prompting: pprint and json recurse, and a stack blowout
+    # must not land after the user has approved
     try:
         body = render_tool_file(definition, code, f"{action}d {stamp}")
         preview = json.dumps(definition, indent=2)
@@ -297,7 +292,7 @@ def handle_create(arguments: str) -> str:
         return "error: parameters_json is nested too deeply to render"
     ui.show_block(preview + "\n\n" + code, f"create_tool: {action} {name}")
     # --yes stops short of here: reviewing model-authored code is the security
-    # boundary. --auto is the one answer that covers it.
+    # boundary, and --auto is the one answer that covers it
     if not ui.confirm(f"register tool {name!r}? it will run locally when called", _auto):
         return "user declined to register this tool"
 

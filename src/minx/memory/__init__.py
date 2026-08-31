@@ -23,11 +23,9 @@ from collections.abc import Callable
 from minx import ui
 from minx.memory.backends import Mem0Memory, MemoryBackendError
 
-# The lock is taken without a deadline, and flush joins without one. A guessed
-# span cannot tell "slow" from "wedged", so it only decides how long to wait
-# before being wrong either way. What actually bounds these is the HTTP call
-# underneath (the OpenAI client's own timeout) and, failing that, the user:
-# a blocking acquire and a join both raise KeyboardInterrupt on Ctrl+C.
+# The lock and flush both wait without a deadline: a guessed span cannot tell
+# slow from wedged. The HTTP call underneath bounds them, and Ctrl+C raises
+# through a blocking acquire and a join alike.
 
 __all__ = [
     "HANDLERS",
@@ -63,8 +61,7 @@ def configure(settings) -> None:
     except MemoryBackendError:
         raise
     except Exception as exc:
-        # Any init failure (e.g. the embedded Qdrant store locked by another
-        # minx session) must surface as one typed, catchable error.
+        # every init failure (a store another minx holds, say) surfaces typed
         raise MemoryBackendError(
             f"memory backend failed to initialize: {type(exc).__name__}: {exc}"
         ) from exc
@@ -126,7 +123,7 @@ def tool_search(query: str, max_results: int | None) -> str:
                 try:
                     results = _backend.search(query, max_results)
                 except Exception:
-                    # one retry: query embedding rides a network call and a
+                    # one retry: the query embedding rides a network call, and a
                     # transient failure must not read as an empty archive
                     results = _backend.search(query, max_results)
     except Exception as exc:
@@ -214,8 +211,7 @@ def flush() -> None:
                 f"{sum(1 for t in pending if t.is_alive())} memory write(s) abandoned"
             )
     if _backend is not None:
-        # close under the lock: tearing the store down beneath an abandoned
-        # write leaves that thread writing into a half-closed backend
+        # under the lock: an abandoned write must not meet a half-closed backend
         try:
             with _lock:
                 _backend.close()

@@ -41,9 +41,8 @@ class StatelessState:
         for item in response.output:
             dumped = dump_item(item)
             # store=false cannot round-trip an image_generation_call: the server
-            # reads it as a stale reference (404) and it carries server-only
-            # fields the input schema rejects (action -> 400). Never resend it;
-            # the saved file and the model's own reply carry the context.
+            # 404s it as a stale reference and 400s on its server-only action
+            # field. The saved file and the reply carry the context instead.
             if dumped.get("type") != "image_generation_call":
                 self.history.append(dumped)
 

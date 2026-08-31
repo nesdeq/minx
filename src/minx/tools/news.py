@@ -1,8 +1,8 @@
 """Curated RSS aggregation behind the fetch_news function tool.
 
 Curated feed tables, parallel
-fetch under one wall-clock deadline, HTML-cleaned summaries, and labelled
-story blocks under a sources header. The user's !news / !games / !finance
+fetch bounded by each request's own timeout, HTML-cleaned summaries, and
+labelled story blocks under a sources header. The user's !news / !games / !finance
 bang commands route here by instruction (the TOOL description below tells
 the model to call fetch_news), so the harness never parses bangs itself. Feeds
 are a fixed allowlist and the tool takes only category names, so no
@@ -27,12 +27,9 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
 )
 
-# No per-feed or per-batch deadline, no worker pool size, no body cap. Each
-# request is bounded by httpx2's own default timeout, so the batch ends when the
-# slowest request does; one thread per feed needs no pool size; and asking for
-# an uncompressed body removes the amplification that made an unbounded read
-# dangerous, so a hostile host has to actually send every byte it wants us to
-# hold. httpx2's own max_redirects bounds the hop walk.
+# No deadline, pool size or body cap of our own: httpx2's timeout bounds each
+# request and its max_redirects the hop walk. Asking for an uncompressed body
+# makes a hostile host send every byte it wants us to hold.
 _IDENTITY_ENCODING = {"Accept-Encoding": "identity"}
 
 # Curated feed tables.
@@ -190,8 +187,7 @@ def _fetch_feed(url: str) -> list[dict]:
         {
             "title": entry.get("title", "No title"),
             "link": entry.get("link", ""),
-            # short-circuit: probing "updated" on a published-only entry trips
-            # feedparser's noisy issue-310 deprecation shim
+            # short-circuit: probing "updated" here trips feedparser's issue-310 shim
             "published": entry.get("published") or entry.get("updated") or "No date",
             "summary": _clean_html(entry.get("summary", "No summary available")),
             "source_domain": domain,
@@ -201,9 +197,9 @@ def _fetch_feed(url: str) -> list[dict]:
 
 
 def _fetch_all(feeds: list[str]) -> tuple[list[dict], int]:
-    """Fetches every feed in parallel under one wall-clock deadline; returns
-    (stories in completion order, feeds answered). Failed or overdue feeds are
-    dropped and surface only in the answered count.
+    """Fetches every feed in parallel; returns (stories in completion order,
+    feeds answered). A feed that fails or times out is dropped and surfaces
+    only in the answered count.
 
     One daemon thread per feed, joined without a deadline. Every request is
     already bounded by httpx2's own timeout, so the batch ends when its slowest

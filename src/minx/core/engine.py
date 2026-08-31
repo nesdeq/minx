@@ -170,8 +170,8 @@ def _is_context_overflow(exc: APIStatusError) -> bool:
         return True
     message = str(exc).lower()
     if "context window" in message or "context length" in message:
-        # only the non-contractual English wording matched; stay visible so an
-        # upstream rewording cannot kill overflow recovery silently
+        # matched on non-contractual wording; stay loud so a rewording cannot
+        # kill overflow recovery silently
         ui.warn("overflow detected from the error text (no structured error code)")
         return True
     return False
@@ -203,9 +203,8 @@ def maybe_auto_compact(repl: Repl) -> None:
         ui.status("compacting history to make room...")
     else:
         threshold = repl.settings.auto_compact_threshold
-        # not (threshold > 0) rather than threshold <= 0: every comparison
-        # against a nan is False, so the plain guard would fall through and
-        # compact on every turn instead of never
+        # not (x > 0), never x <= 0: nan fails every comparison, so the plain
+        # guard would fall through and compact on every turn instead of never
         if not threshold > 0:
             return
         window = window_for(repl.settings.model)
@@ -250,11 +249,9 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
             except APIStatusError as exc:
                 overflow = _is_context_overflow(exc)
                 reactive = overflow and settings.auto_compact_threshold > 0
-                # Before anything committed, the turn is salvageable: compact
-                # and resend the same pending items. Mid-turn it is not: the
-                # held outputs pair with committed call ids that compaction
-                # would erase, so the turn is preserved as-is and the forced
-                # compaction runs between turns instead.
+                # Salvageable only before a commit: mid-turn, the held outputs
+                # pair with call ids compaction would erase, so the turn is
+                # preserved and the forced compaction waits until between turns.
                 if reactive and not committed and not overflow_retried and state.history:
                     overflow_retried = True
                     ui.warn("context window exceeded; compacting history and retrying...")
@@ -281,8 +278,8 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
             try:
                 final = events.render_stream(stream, ctx)
             except (APIError, httpx2.HTTPError) as exc:
-                # the SDK wraps in-band SSE errors only; raw transport
-                # failures during iteration arrive as httpx2 errors
+                # the SDK wraps in-band SSE errors only; transport failures
+                # during iteration arrive as httpx2 errors
                 ui.ensure_line_start()
                 ui.error(f"stream failed: {exc}")
                 return

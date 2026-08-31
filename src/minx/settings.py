@@ -15,8 +15,7 @@ from pathlib import Path
 
 DEFAULT_MODEL = "gpt-5.6-luna"
 
-# SELF-DISCOVER's 39 reasoning modules (arXiv 2402.03620, Table 2), verbatim;
-# joined into DEFAULT_INSTRUCTIONS as the task-decomposition vocabulary.
+# SELF-DISCOVER's 39 reasoning modules (arXiv 2402.03620, Table 2), verbatim.
 _REASONING_MODULES: tuple[str, ...] = (
     "How could I devise an experiment to help solve that problem?",
     "Make a list of ideas for solving this problem, and apply them one by one to the problem to see if any progress can be made.",
@@ -125,16 +124,12 @@ DEFAULT_INSTRUCTIONS = (
     "raw URLs. Emojis only when they carry meaning."
 )
 
-# gpt-5.1 accepts none/low/medium/high and defaults to none; minimal exists only
-# on the gpt-5 generation; xhigh on gpt-5.2 and later; max on the
-# gpt-5.6 family. temperature and top_p are honored on gpt-5.1+ only while
-# reasoning effort is none.
+# Model support varies per value; NARROW_VALUES carries the exceptions.
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 VERBOSITIES = ("low", "medium", "high")
 SUMMARIES = ("auto", "concise", "detailed")
 REASONING_CONTEXTS = ("auto", "current_turn", "all_turns")
-# priority is the former name of fast and still serves it; scale is separate
-# quota; ultrafast is access-controlled and answers with service_tier=ultrafast
+# fast and priority both select Fast mode; scale is separate purchased quota.
 SERVICE_TIERS = ("auto", "default", "flex", "scale", "priority", "fast", "ultrafast")
 CACHE_RETENTIONS = ("in_memory", "24h")
 TOOL_CHOICES = ("auto", "required", "none")
@@ -146,9 +141,7 @@ IMAGE_FORMATS = ("png", "webp", "jpeg")
 IMAGE_BACKGROUNDS = ("auto", "transparent", "opaque")
 IMAGE_FIDELITIES = ("low", "high")
 
-# Tool groups toolkit.py can build, in the stable order they are sent to the
-# API. A byte-identical tools array across turns keeps the prompt cache prefix
-# intact, so this order never varies within a session.
+# Send order, fixed: the prompt cache needs byte-identical tools across turns.
 TOOL_KEYS = (
     "functions",
     "python",
@@ -162,10 +155,8 @@ TOOL_KEYS = (
     "mcp",
     "programmatic_tool_calling",
 )
-# Local side effects are approval-gated at execution time, so they are safe to
-# expose by default. code_interpreter bills hosted containers, file_search
-# needs a vector store, mcp needs a server, and programmatic_tool_calling bills
-# a hosted runtime and needs gpt-5.6, so those four start off.
+# Approval gates make local side effects safe to expose; the four left off
+# bill a hosted runtime or need a store, a server, or gpt-5.6.
 DEFAULT_ENABLED = (
     "functions",
     "python",
@@ -176,12 +167,11 @@ DEFAULT_ENABLED = (
     "apply_patch",
 )
 
-# when PRICES/CONTEXT_WINDOWS were last read from developers.openai.com; bump on refresh
+# the date PRICES/CONTEXT_WINDOWS mirror developers.openai.com; bump on refresh
 MODEL_DATA_VERIFIED = "2026-08-30"
 
-# USD per 1M tokens (input, cached input, cache write, output); None = no rate
-# published. Writing the cache is free before the gpt-5.6 family, which bills it
-# at 1.25x uncached input instead of the plain input rate.
+# USD per 1M tokens (input, cached input, cache write, output); None bills at
+# the input rate, which is how a free cache write and an unpublished rate both read.
 PRICES: dict[str, tuple[float, float | None, float | None, float]] = {
     "gpt-5.1": (1.25, 0.125, None, 10.00),
     "gpt-5.2": (1.75, 0.175, None, 14.00),
@@ -197,12 +187,10 @@ PRICES: dict[str, tuple[float, float | None, float | None, float]] = {
     "gpt-5.6-terra": (2.00, 0.20, 2.50, 12.00),
 }
 
-# Past this many input tokens the wide-window models bill a second rate tier for
-# the whole request; models absent from LONG_CONTEXT_PRICES bill one flat rate.
+# Past this, wide-window models bill the whole request at the long-context tier.
 LONG_CONTEXT_THRESHOLD = 272_000
 
-# USD per 1M tokens (input, cached input, cache write, output) above
-# LONG_CONTEXT_THRESHOLD.
+# Same tuple as PRICES, applied above LONG_CONTEXT_THRESHOLD.
 LONG_CONTEXT_PRICES: dict[str, tuple[float, float | None, float | None, float]] = {
     "gpt-5.4": (5.00, 0.50, None, 22.50),
     "gpt-5.4-pro": (60.00, None, None, 270.00),
@@ -216,8 +204,7 @@ LONG_CONTEXT_PRICES: dict[str, tuple[float, float | None, float | None, float]] 
 # $10.00 per 1k web search tool calls, all models.
 WEB_SEARCH_PRICE_PER_CALL = 10.00 / 1000
 
-# Vocabulary values the API accepts only on some model generations. Membership
-# alone cannot validate them, so the setter warns instead of failing at send time.
+# Values only some models accept; membership cannot validate them, so setters warn.
 NARROW_VALUES: dict[str, dict[str, str]] = {
     "effort": {
         "minimal": "exists only on the gpt-5 generation",
@@ -236,8 +223,7 @@ def narrow_value_note(field: str, value: str | None) -> str | None:
     reason = NARROW_VALUES.get(field, {}).get(value or "")
     return f"{field}={value} {reason}; the request fails where it is not accepted" if reason else None
 
-# Context windows (total input+output tokens) per model, same ids as PRICES;
-# values mirror the model table in docs/docu_openai.md.
+# Total input+output tokens per model, same ids as PRICES.
 CONTEXT_WINDOWS: dict[str, int] = {
     "gpt-5.1": 400_000,
     "gpt-5.2": 400_000,
@@ -252,8 +238,7 @@ CONTEXT_WINDOWS: dict[str, int] = {
     "gpt-5.6-terra": 1_050_000,
 }
 
-# Tool groups the API refuses to accept in one request
-# (mutually_exclusive_parameters); enable_tool keeps them apart.
+# Groups the API rejects together (mutually_exclusive_parameters).
 _TOOL_RIVALS = {"code_interpreter": "shell", "shell": "code_interpreter"}
 
 _SNAPSHOT_SUFFIX = re.compile(r"-\d{4}-\d{2}-\d{2}$")

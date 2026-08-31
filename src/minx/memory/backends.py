@@ -20,10 +20,8 @@ EMBEDDING_MODEL = "text-embedding-3-small"
 # the vector width text-embedding-3-small emits; the collection must match it
 EMBEDDING_MODEL_DIMS = 1536
 
-# is_reasoning_model is load-bearing twice over: mem0's name heuristic matches
-# only o1/o3/gpt-5 and misses this model, and it forwards reasoning_effort on
-# that branch alone, so dropping the flag would send temperature and silently
-# lose the effort.
+# is_reasoning_model carries the effort: mem0's name heuristic matches only
+# o1/o3/gpt-5, and it forwards reasoning_effort on that branch alone.
 LLM_CONFIG: dict = {
     "model": "gpt-5.6-luna",
     "is_reasoning_model": True,
@@ -50,12 +48,10 @@ class Mem0Memory:
 
     def __init__(self, directory: Path, user_id: str | None) -> None:
         os.environ.setdefault("MEM0_TELEMETRY", "False")  # before the import; read at module load
-        # fastembed (BM25 sparse encoder) caches its model under /tmp by
-        # default, which tmpfs wipes every boot; point it somewhere durable.
+        # fastembed defaults its model cache to /tmp, which tmpfs wipes each boot
         xdg_cache = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
         os.environ.setdefault("FASTEMBED_CACHE_PATH", str(Path(xdg_cache) / "fastembed"))
-        # huggingface_hub reads both at import: no tqdm bars over the TUI, and
-        # no relayed Hub notices (the unauthenticated-requests warning).
+        # read at import: no tqdm bars over the TUI, no relayed Hub notices
         os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
         os.environ.setdefault("HF_HUB_VERBOSITY", "error")
         try:
@@ -65,13 +61,11 @@ class Mem0Memory:
                 "the mem0 backend needs the mem0ai package: pip install mem0ai"
             ) from exc
         self.user_id = user_id or getpass.getuser()
-        # Embedded Qdrant cannot use payload indexes; mem0 warns about that on
-        # every collection open, which is noise for a deliberate local setup.
+        # embedded Qdrant has no payload indexes; mem0 says so on every open
         warnings.filterwarnings(
             "ignore", message="Payload indexes have no effect in the local Qdrant"
         )
-        # fastembed re-enables progress bars after every model fetch; with the
-        # env var pinning them off, huggingface_hub warns each time it tries.
+        # fastembed re-enables progress bars per fetch; pinned off, the Hub warns
         warnings.filterwarnings("ignore", message="Cannot enable progress bars")
         self.mem = Mem0.from_config(
             {
@@ -90,8 +84,7 @@ class Mem0Memory:
                 "history_db_path": str(directory / "mem0-history.db"),
             }
         )
-        # Eager warmup: loads spaCy, fastembed, and the Qdrant collection now
-        # rather than lazily inside the first turn (no-lazy-loading policy).
+        # eager: spaCy, fastembed and the collection load here, not mid-turn
         self.mem.search("warmup", filters={"user_id": self.user_id}, top_k=1)
 
     def _stored_count(self) -> int:
@@ -219,8 +212,7 @@ class Mem0Memory:
         return f"deleted {len(victims)} memor{'y' if len(victims) == 1 else 'ies'}"
 
     def auto_add(self, user_text: str, assistant_text: str) -> None:
-        # infer=True: mem0's extraction pipeline decides what is worth keeping,
-        # bounded by _EXTRACTION_RULES; the auto tier brands the result unverified.
+        # infer=True: mem0 extracts under _EXTRACTION_RULES, auto brands it unverified
         self.mem.add(
             [
                 {"role": "user", "content": user_text},
@@ -233,9 +225,8 @@ class Mem0Memory:
         )
 
     def close(self) -> None:
-        # mem0's close() only releases SQLite; the embedded Qdrant clients
-        # (main store and entity store) otherwise die noisily in GC
-        # destructors during interpreter shutdown, so close them here.
+        # mem0's close() releases SQLite alone; both Qdrant clients would
+        # otherwise die noisily in GC destructors at interpreter shutdown
         self.mem.close()
         for attr in ("vector_store", "_entity_store"):
             client = getattr(getattr(self.mem, attr, None), "client", None)

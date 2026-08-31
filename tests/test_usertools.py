@@ -135,8 +135,8 @@ def test_strictify_rejects_keywords_the_api_refuses():
 
 
 def test_strictify_rejects_properties_under_another_type():
-    # The subtree under a non-object node carrying properties was never walked,
-    # so a banned keyword nested there shipped verbatim in a registered tool.
+    # properties on a non-object cannot be closed, so the fixup refuses it
+    # rather than leaving the subtree unwalked with a banned keyword inside.
     import pytest
     with pytest.raises(ValueError):
         usertools._strictify({

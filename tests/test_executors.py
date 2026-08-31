@@ -482,8 +482,8 @@ def test_caller_is_echoed_verbatim_on_every_output_that_carries_one(monkeypatch,
     patch.caller = _PROGRAM
     assert executors._execute(patch, Settings())["caller"] == _PROGRAM
 
-    # run_python is emitted program-callable, so its output carries one too;
-    # the interrupt stub always did, and only the live path used to drop it
+    # run_python is emitted program-callable, so its output carries one too,
+    # on the live path and in the interrupt stub alike
     custom = SimpleNamespace(type="custom_tool_call", call_id="k9",
                              name="run_python", input="print(1)", caller=_PROGRAM)
     assert executors._execute(custom, Settings())["caller"] == _PROGRAM

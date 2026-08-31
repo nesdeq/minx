@@ -33,10 +33,9 @@ def _parse(diff: str) -> list[_Hunk]:
     current: _Hunk | None = None
     for raw in lines:
         if raw.startswith("@@"):
-            # Strip only the "@@ " marker and its single separating space; the
-            # anchor keeps its own leading/trailing whitespace so it is located
-            # by exact match first and can disambiguate lines that differ only
-            # in whitespace. Bare "@@" introduces an anchorless hunk.
+            # strip the "@@ " marker alone: the anchor keeps its own whitespace
+            # so it matches exactly and separates lines differing only in
+            # indentation. Bare "@@" introduces an anchorless hunk.
             rest = raw[2:]
             rest = rest.removeprefix(" ")
             current = _Hunk(anchor=rest or None)
@@ -129,9 +128,7 @@ def apply_update(original: str, diff: str) -> str:
     CRLF files are matched in LF and re-emitted in their original newline style,
     so replacement lines keep the file's line endings rather than turning LF.
     """
-    # Match the file's newline style; when the file has no newline at all
-    # (single line or empty), fall back to the diff's style, so a CRLF diff
-    # applied to a newline-less file is re-emitted as CRLF.
+    # the file's newline style, falling back to the diff's when it has none
     style_source = original if "\n" in original else diff
     newline = "\r\n" if "\r\n" in style_source else "\n"
     src = original.replace("\r\n", "\n").split("\n")
@@ -143,12 +140,10 @@ def apply_update(original: str, diff: str) -> str:
             if anchor_idx is not None:
                 dest.extend(src[cursor : anchor_idx + 1])
                 cursor = anchor_idx + 1
-            # else: a reused anchor already consumed by an earlier hunk scopes
-            # nothing new; the hunk is located by its context from the cursor.
+            # an anchor an earlier hunk consumed scopes nothing new; context locates it
         old = [text for kind, text in hunk.lines if kind in (" ", "-")]
         if hunk.eof:
-            # split("\n") leaves a trailing "" for the final newline; the
-            # hunk anchors to the last content lines, not that sentinel.
+            # split("\n") leaves a trailing "" the hunk must not anchor to
             tail_len = len(src) - 1 if src and src[-1] == "" else len(src)
             idx = tail_len - len(old)
             if idx < cursor or [_canon(x, 2) for x in src[idx:tail_len]] != [
@@ -158,10 +153,8 @@ def apply_update(original: str, diff: str) -> str:
         else:
             idx = _find_block(src, old, cursor)
         dest.extend(src[cursor:idx])
-        # Kept lines are re-emitted from the source, never from the hunk: when
-        # the block matched fuzzily (rstrip/strip), the hunk's context text can
-        # differ in whitespace from the file, and a context line is unchanged
-        # by definition, so it must keep the file's exact bytes.
+        # kept lines come from the source, never the hunk: a fuzzy match can
+        # differ in whitespace, and a context line keeps the file's exact bytes
         src_pos = idx
         for kind, text in hunk.lines:
             if kind == " ":

@@ -3,7 +3,7 @@
 Complete capability reference for the OpenAI platform. Sources:
 developers.openai.com docs and API reference (platform.openai.com 301s
 there), the `openai` 3.6.0 Python SDK source (OpenAPI-generated, read from
-the installed wheel), the `openai-agents` 0.17.7 repo at HEAD, and live probing
+the installed wheel), the `openai-agents` 0.22.0 repo at HEAD, and live probing
 of the production API. Facts observed live are tagged **(live)** and date from
 the 2026-07-31 probe run. What minx wires:
 [docu_codebase.md](docu_codebase.md) section 11.
@@ -121,8 +121,8 @@ Parameter compatibility rules:
 | `prompt_cache_retention` | `in_memory` or `24h`; deprecated on gpt-5.6+ (section 5) |
 | `prompt_cache_options` | gpt-5.6+: `{mode: implicit\|explicit, ttl: 30m}` (section 5) |
 | `safety_identifier` | Hashed end-user id, max 64 chars (abuse attribution) |
-| `service_tier` | `auto` / `default` / `flex` / `scale` / `priority` / `fast` / `ultrafast`. Priority processing was renamed Fast mode on 2026-07-30; `priority` still selects it and is what gpt-5.6 and earlier report back either way. Fast mode carries prompts over 272K tokens on the gpt-5.6 family since 2026-08-05. Scale Tier is separate purchased quota, billed apart from Fast mode. `ultrafast` became a real request value in SDK 3.1.0: access-controlled, currently gpt-5.6-sol only, and a response served through it reports `service_tier=ultrafast` |
-| `multi_agent` | Beta: `{enabled, max_concurrent_subagents (default 3)}`, a root agent spawning subagents in parallel. Needs `responses_multi_agent=v1` in the SDK `betas` argument or the `OpenAI-Beta` header. Typed since 3.x under `client.beta.responses`, whose create params add exactly `multi_agent` and `betas` over the stable surface. Adds `multi_agent_call`, `multi_agent_call_output` and `agent_message` items, driven by hosted actions (`spawn_agent`, `send_message`, `followup_task`, `wait_agent`, `interrupt_agent`, `list_agents`) the client must NOT answer. gpt-5.6 only; works with `store: false` |
+| `service_tier` | `auto` / `default` / `flex` / `scale` / `priority` / `fast` / `ultrafast`. `fast` and `priority` both select Fast mode, and gpt-5.6 and earlier report `priority` back either way. Fast mode carries prompts over 272K tokens on the gpt-5.6 family. Scale Tier is separate purchased quota, billed apart from Fast mode. `ultrafast` is access-controlled, currently gpt-5.6-sol only, and a response served through it reports `service_tier=ultrafast` |
+| `multi_agent` | Beta: `{enabled, max_concurrent_subagents (default 3)}`, a root agent spawning subagents in parallel. Needs `responses_multi_agent=v1` in the SDK `betas` argument or the `OpenAI-Beta` header. Typed under `client.beta.responses`, whose create params add exactly `multi_agent` and `betas` over the stable surface. Adds `multi_agent_call`, `multi_agent_call_output` and `agent_message` items, driven by hosted actions (`spawn_agent`, `send_message`, `followup_task`, `wait_agent`, `interrupt_agent`, `list_agents`) the client must NOT answer. gpt-5.6 only; works with `store: false` |
 | `metadata` | 16 pairs, key <= 64 chars, value <= 512 chars |
 | `temperature`, `top_p`, `top_logprobs` | Model-conditional (section 2) |
 | `context_management` | `[{type: compaction, compact_threshold >= 1000}]`, server-side auto-compaction |
@@ -149,9 +149,9 @@ Response: `id`, `status` (`completed` / `failed` / `in_progress` /
 params, and `usage {input_tokens, input_tokens_details.cached_tokens,
 input_tokens_details.cache_write_tokens, output_tokens,
 output_tokens_details.reasoning_tokens, total_tokens, compute_units}`.
-`compute_units` arrived in SDK 3.6.0 on both Responses and Chat Completions
-usage; it is optional and, per the SDK's own field docs, currently always
-null, so nothing may bill or report off it yet.
+`compute_units` is optional on both Responses and Chat Completions usage and,
+per the SDK's own field docs, always null for now, so nothing may bill or
+report off it.
 
 Output item types: `message` (content: `output_text` with `annotations` +
 `logprobs`, or `refusal`), `reasoning` (summary, optional raw content,
@@ -261,7 +261,7 @@ Event catalog:
   `response.code_interpreter_call.in_progress` / `.interpreting` /
   `.completed`; `response.mcp_call.in_progress` / `.completed` / `.failed`;
   `response.mcp_list_tools.*`.
-- Shell: SDK 3.2.0 added five dedicated events, so the union now carries
+- Shell: five dedicated events,
   `response.shell_call_command.added` / `.delta` / `.done` (the command text as
   the model writes it, keyed by `command_index` + `output_index`) and
   `response.shell_call_output_content.delta` / `.done` (`{stdout, stderr}`
@@ -269,7 +269,7 @@ Event catalog:
   pair reports a hosted container's own execution; under a local `shell`
   environment the client produces the output, so only the command trio fires.
   apply_patch still has **no dedicated events** (generic item events only,
-  verified absent in the 3.6.0 union).
+  verified absent from the union).
 - Audio: `response.audio.delta` / `.done`, `response.audio.transcript.*`.
 
 ---
@@ -325,7 +325,7 @@ gpt-image-2 takes arbitrary WxH with edges divisible by 16, max edge 3840,
 aspect within 3:1, total pixels 655,360..8,294,400), `quality:
 low|medium|high|auto`, `output_format: png|webp|jpeg`,
 `output_compression 0..100`, `background: transparent|opaque|auto`
-(transparent is in preview on gpt-image-2 since 2026-08-20 and needs png or
+(transparent is in preview on gpt-image-2 and needs png or
 webp, never jpeg), `input_fidelity: low|high` (not on mini;
 omit for gpt-image-2, which rejects it and always runs high),
 `moderation: auto|low` (blocked -> `error.code = moderation_blocked`),
@@ -375,9 +375,8 @@ image, url}], container_id}` with outputs populated via
 `container_file_citation {container_id, file_id, filename}` and downloadable
 via `GET /v1/containers/{id}/files/{fid}/content`
 (`client.containers.files.content.retrieve`). Containers idle out after 20
-minutes; eligible sessions bill per minute with a 5-minute minimum (changed
-2026-06-02 from a flat 20-minute rate, same per-minute price); 100 RPM per
-org.
+minutes; eligible sessions bill per minute with a 5-minute minimum; 100 RPM
+per org.
 
 ### 7.8 File search
 `{type: file_search, vector_store_ids, max_num_results 1..50, filters
@@ -517,24 +516,22 @@ second call onward.
 
 ## 11. Python SDK mechanics (openai 3.6.0)
 
-- **Transport is HTTPX2 since 3.0.0, the one breaking change of the 3.x
-  line.** `httpx2` installs with the SDK; legacy `httpx` no longer does. An
-  application that imported `httpx` only because the SDK dragged it in must
-  now declare it itself or move to `httpx2`. Custom clients, transports,
-  timeouts, URLs and limits take their `httpx2` equivalents
-  (`DefaultHttpx2Client` / `DefaultAsyncHttpx2Client` keep the SDK's own
-  pool and redirect defaults; the older `DefaultHttpxClient` names still
-  resolve, but now build HTTPX2 clients). A legacy client can still be
-  injected as a runtime-only escape hatch, but it fails static type checking
-  and is documented as temporary.
+- **The transport is HTTPX2.** `httpx2` installs with the SDK; legacy `httpx`
+  does not, so an application that wants it declares it itself. Custom
+  clients, transports, timeouts, URLs and limits take their `httpx2`
+  equivalents: `DefaultHttpx2Client` / `DefaultAsyncHttpx2Client` keep the
+  SDK's own pool and redirect defaults, and the `DefaultHttpxClient` names
+  resolve to HTTPX2 clients. A legacy client can be injected as a
+  runtime-only escape hatch, at the cost of static type checking, and is
+  documented as temporary.
 - **The exception trees are disjoint**: `httpx.HTTPError` and
   `httpx2.HTTPError` share no ancestry, so a handler written against one
   silently stops catching under the other. `Stream.__stream__` wraps in-band
   SSE `error` payloads into `APIError` and nothing else, so a transport
   failure *during iteration* surfaces as the raw `httpx2` error rather than
   `APIConnectionError`. Catch `httpx2.HTTPError` around stream consumption.
-- **TLS trust moved with it**: HTTPX2 verifies against the operating-system
-  trust store and the SDK no longer installs `certifi`. Minimal containers,
+- **TLS trust is the operating system's**: HTTPX2 verifies against the OS
+  trust store and the SDK does not install `certifi`. Minimal containers,
   TLS-inspecting corporate proxies and custom bundles need `SSL_CERT_FILE`
   or `SSL_CERT_DIR`, or an explicit `ssl.SSLContext` passed as `verify`.
 - Client: `OpenAI(api_key | api_key_callable, organization, project,
@@ -542,11 +539,11 @@ second call onward.
   http_client)`; env: OPENAI_API_KEY, OPENAI_ORG_ID, OPENAI_PROJECT_ID,
   OPENAI_BASE_URL, OPENAI_WEBHOOK_SECRET, OPENAI_CUSTOM_HEADERS,
   OPENAI_LOG=debug. Auth: `workload_identity` (k8s token, Azure managed
-  identity, GCP id token, custom JWT; X.509 handling hardened in 3.6.0) and
-  `provider=bedrock(...)` (SigV4, Responses-on-Bedrock, with a Bedrock
-  Runtime endpoint since 3.2.0). Named data-residency endpoints landed in
-  3.3.0. Async mirror `AsyncOpenAI`; the supported aiohttp extra is now an
-  HTTPX2-native transport (`DefaultAioHttpClient`), not the old adapter.
+  identity, GCP id token, custom JWT) and `provider=bedrock(...)` (SigV4,
+  Responses-on-Bedrock, Bedrock Runtime endpoint). Data residency is
+  configurable through named endpoints. Async mirror `AsyncOpenAI`; the
+  supported aiohttp extra is an HTTPX2-native transport
+  (`DefaultAioHttpClient`).
 - Retries: 408/409/429/5xx + connection errors, `x-should-retry` override,
   `retry-after` honored up to 60s, exponential 0.5s..8s with 25% jitter,
   idempotency keys on retried POSTs.
@@ -585,31 +582,29 @@ Redis, encrypted, Dapr, MongoDB); guardrails with tripwires; ModelSettings
 `context_management`, model retries); tracing to the OpenAI dashboard
 (disable via OPENAI_AGENTS_DISABLE_TRACING; unavailable on ZDR); MCP
 stdio/SSE/streamable-HTTP clients with tool filtering; sandbox agents
-(0.14.0: manifests, snapshots, Docker/E2B/Modal/Daytona/... backends);
-realtime agents and voice pipelines; Temporal integration. Default model:
-`gpt-5.6-luna` since 0.20.0 (env OPENAI_DEFAULT_MODEL), the same default minx
-picked independently.
+(manifests, snapshots, Docker/E2B/Modal/Daytona/... backends); realtime agents
+and voice pipelines; Temporal integration. Default model `gpt-5.6-luna` (env
+OPENAI_DEFAULT_MODEL), the same default minx runs. `agents.testing`,
+`realtime.testing` and `voice.testing` drive workflows deterministically with
+no provider request.
 
-What moved between 0.17.7 and 0.22.0, and why it matters to a direct consumer:
+It requires `openai>=3.0.0,<4` and is HTTPX2-aware throughout its request,
+response, transport and exception handling, and its local MCP clients speak
+MCP SDK v2, whose custom HTTP transports are `httpx2`-owned. The httpx2
+transport is the ecosystem's, not one library's.
 
-- **0.21.0 pinned `openai>=3.0.0,<4` and made its request, response, transport
-  and exception handling HTTPX2-aware.** The reference implementation hit the
-  same transport break minx did, and answered it the same way. It also added
-  `agents.testing` for provider-free deterministic tests.
-- **0.20.0** made `gpt-5.6-luna` the default model, and migrated local MCP to
-  MCP SDK v2, whose custom HTTP transports are `httpx2`-owned (`mcp<2` is the
-  pin-back). The httpx2 move is ecosystem-wide, not just the SDK's.
-- **0.19.0** added `ProgrammaticToolCallingTool`: per-tool `allowed_callers`,
-  structured function-tool outputs, and PTC integration with streaming,
-  approvals and sessions. This is the first-class version of what
-  `toolkit._program_callable` and `executors._with_caller` do by hand, so it is
-  the reference to check minx's caller round-trip against.
-- **0.18.2** added GPT-5.6 request controls and hosted multi-agent beta support;
-  **0.18.1** fixed cache-write usage accounting across openai-python versions.
-- **0.22.0** raises `ModelBehaviorError` on a non-streaming Response with
-  terminal status `failed` or `incomplete`, and **0.21.1** counts Responses
-  requests that carry no usage block. minx already does the latter
-  (`SessionUsage.add` counts the call and marks the session cost partial).
+Two pieces are worth reading as reference implementations of what minx builds
+by hand:
+
+- `ProgrammaticToolCallingTool` carries per-tool `allowed_callers`, structured
+  function-tool outputs, and PTC integration with streaming, approvals and
+  sessions. It is the first-class form of `toolkit._program_callable` and
+  `executors._with_caller`, so it is what to check minx's caller round-trip
+  against.
+- Its run loop raises `ModelBehaviorError` on a non-streaming Response whose
+  terminal status is `failed` or `incomplete`, and counts Responses requests
+  that carry no usage block, which is what `SessionUsage.add` does when it
+  counts the call and marks the session cost partial.
 
 ---
 
@@ -630,8 +625,7 @@ What moved between 0.17.7 and 0.22.0, and why it matters to a direct consumer:
    unlike previous_response_id chains; budget accordingly.
 7. SDK type unions lag the server; `model_dump(warnings=False)` or noisy
    stderr.
-8. `httpx` and `httpx2` errors cross-check as unrelated in both directions
-   (`issubclass` false each way), and `APIStatusError` accepts a response
-   object from either library at runtime. So a test that constructs the
-   legacy type keeps passing after the transport moves, while the production
-   handler it covers has already stopped catching anything.
+8. `httpx` and `httpx2` errors are unrelated in both directions (`issubclass`
+   false each way), and `APIStatusError` accepts a response object from
+   either library at runtime. A test built on the legacy type therefore
+   passes against a handler that catches nothing.

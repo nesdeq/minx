@@ -19,21 +19,16 @@ from minx.settings import WEB_SEARCH_PRICE_PER_CALL, price_for
 _color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 _line_start = True
 _dirty = False  # output printed since the last prompt rule
-# Background threads (auto-memory, stall watchdog) also print; the RLock keeps
-# whole lines atomic so concurrent writes cannot tear each other.
+# Background threads print too; the RLock keeps whole lines from tearing.
 _write_lock = threading.RLock()
 
 RESET, BOLD, DIM, ITALIC = "\033[0m", "\033[1m", "\033[2m", "\033[3m"
 CYAN, YELLOW, RED, GREEN, MAGENTA = "\033[36m", "\033[33m", "\033[31m", "\033[32m", "\033[35m"
 
-# C0 controls except \t and \n, then DEL and the whole C1 block: a terminal that
-# decodes C1 from UTF-8 reads U+009B as CSI and U+009D as OSC, so leaving them in
-# lets a command erase the line the user is about to approve, exactly as ESC would.
-# Then the Unicode reordering controls: a bidi override makes displayed text
-# diverge from the bytes that will actually run, which is exactly what an
-# approval block must not allow (the Trojan Source technique, CVE-2021-42574).
-# Written as escapes on purpose: the literal characters would reorder this
-# source too, for anyone reviewing the guard itself.
+# C0 except \t and \n, then DEL, C1, and the bidi controls: a terminal decoding
+# C1 from UTF-8 reads U+009B as CSI, and a bidi override makes the approval
+# block show something other than what runs (Trojan Source, CVE-2021-42574).
+# Escapes, not literals, so the guard's own source cannot be reordered.
 _CONTROL_RE = re.compile(
     "[\x00-\x08\x0b-\x1f\x7f-\x9f"
     "\u061c"                    # ARABIC LETTER MARK
@@ -136,8 +131,7 @@ def _line(text: str) -> None:
         _raw(text + "\n")
 
 
-# line helpers strip control bytes (they relay model/tool/network text);
-# plain() stays raw for the banner's own styling
+# These relay untrusted text, so they strip; plain() stays raw for the banner.
 
 
 def status(msg: str) -> None:
@@ -307,14 +301,12 @@ def turn_cost(usage, model: str, web_calls: int = 0) -> float | None:
     details = usage.input_tokens_details
     cached = getattr(details, "cached_tokens", 0) or 0
     written = getattr(details, "cache_write_tokens", 0) or 0
-    # read and written tokens are disjoint subsets of input_tokens; counts above
-    # the total would price the turn negative and silently deflate the session
+    # disjoint subsets of input_tokens; counts above it would price a turn negative
     cached = min(max(cached, 0), usage.input_tokens)
     written = min(max(written, 0), usage.input_tokens - cached)
     uncached = usage.input_tokens - cached - written
     cost = uncached / 1e6 * per_in + usage.output_tokens / 1e6 * per_out
     cost += cached / 1e6 * (per_cached if per_cached is not None else per_in)
-    # without a published write rate the write is free and the tokens are
-    # ordinary uncached input
+    # with no published write rate the write is free: ordinary uncached input
     cost += written / 1e6 * (per_write if per_write is not None else per_in)
     return cost + web_calls * WEB_SEARCH_PRICE_PER_CALL

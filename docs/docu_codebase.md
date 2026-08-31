@@ -454,11 +454,11 @@ Also run `.venv/bin/python -m ruff check src tests` and
   `~/.minx` cannot coexist; the second fails at startup by design.
 - `model_dump()` on fresh SDK output items warns on union variants newer
   than the SDK; every dump site passes `warnings=False`.
-- The SDK streams over `httpx2`, not `httpx`, and the two exception trees are
-  unrelated. `engine` catches `httpx2.HTTPError` because stream iteration
-  raises the transport's own error rather than `APIConnectionError`; a test
-  that builds the legacy type would pass over a handler that no longer fires,
-  so `test_run_turn` pins the family the SDK actually uses.
+- The SDK streams over `httpx2`, and its exception tree is unrelated to
+  `httpx`'s. `engine` catches `httpx2.HTTPError` because stream iteration
+  raises the transport's own error rather than `APIConnectionError`, and
+  `test_run_turn` pins that family: a test built on the legacy one passes
+  against a handler that catches nothing.
 - shell and code_interpreter are mutually exclusive per request (API 400,
   undocumented); `enable_tool` displaces the rival.
 - `max_output_length` on shell calls is a combined stdout+stderr character
@@ -502,6 +502,8 @@ Which OpenAI capabilities minx wires; the API itself is documented in
 | responses.compact | wired | `/compact`, auto-compact |
 | Server-side compaction (`context_management`) | not wired, and not wanted under `store: false`: it would compact the input server-side while the local history stayed uncompacted, so the next turn would resend the full thread anyway. `responses.compact` hands the compacted items back, which is what a client owning its own history needs | engine.py |
 | Chain / conversation state | not wired | docu_openai.md section 4 |
+| `truncation`, `metadata` | not wired: truncation drops items off the front of a thread minx owns and compacts itself, and metadata is inert under `store: false` | engine.py |
+| `stream_options.include_obfuscation` | not wired: setting it false trades a side-channel mitigation for bandwidth, which a local CLI does not need | engine.py |
 | Structured outputs (parse) | not wired | docu_openai.md section 8 |
 | Background mode, WebSocket, prompt templates | not wired | docu_openai.md section 3 |
 | Computer use, tool_search, skills | not wired | docu_openai.md sections 7.10, 7.11, 7.13 |

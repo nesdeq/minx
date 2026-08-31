@@ -193,10 +193,8 @@ def evaluate_expression(expression: str) -> str:
 
 
 def _calc(args: dict) -> str:
-    # A subprocess isolates the arithmetic so Ctrl+C reaches it: an unbreakable
-    # pow() in-process would freeze the REPL. subprocess.run kills the child on
-    # any exception, so the interrupt is the bound, not a guess at how long
-    # arithmetic is allowed to legitimately take.
+    # a subprocess keeps Ctrl+C reachable: an unbreakable in-process pow() would
+    # freeze the REPL. The interrupt is the bound, not a guessed deadline.
     try:
         proc = subprocess.run(
             [sys.executable, "-c", _CALC_CHILD, args["expression"]],

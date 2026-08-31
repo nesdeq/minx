@@ -303,8 +303,7 @@ def main(argv: list[str] | None = None) -> None:
     try:
         memory.configure(settings)
     except memory.MemoryBackendError as exc:
-        # memory is not optional; a locked store (second session) or broken
-        # backend stops startup the same way a bad key or model does
+        # memory is not optional: a locked or broken store stops startup like a bad key
         ui.error(f"{exc} (memory is required; is another minx holding {settings.memory_dir}?)")
         sys.exit(2)
     # core saves and forgets push the fresh digest straight into the prompt

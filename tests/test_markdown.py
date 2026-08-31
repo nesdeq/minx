@@ -72,8 +72,8 @@ def test_fence_blank_line_keeps_a_bare_gutter():
 
 
 def test_indented_fence_renders_as_code():
-    # A fence nested under a list item used to miss the column-0 test and its
-    # body was rendered as markdown: '- x' became a bullet inside the code.
+    # A fence opens at any indent, so a nested one still frames its body as
+    # code: '- x' stays a literal, never a bullet.
     out = render("1. step\n   ```sh\n   - x\n   ```\n")
     assert visible(out) == "1. step\n   │ - x\n"
 
@@ -188,7 +188,7 @@ def test_wrap_hangs_under_nested_bullet():
 
 
 def test_wrapped_header_keeps_its_indent():
-    # the hang was empty, so an indented heading's continuation fell to column 0
+    # a heading hangs under its own indent, so a continuation holds the column
     lines = visible(_wrap("  ### An indented heading long enough to wrap\n", 40)).split("\n")
     assert len(lines) > 2
     assert all(line.startswith("  ") for line in lines[:2])
