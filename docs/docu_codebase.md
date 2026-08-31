@@ -255,8 +255,11 @@ deadline: the tool runs to completion, and Ctrl+C ends it.
 ## 5. Memory
 
 One mem0 store, always on. Embedded Qdrant under `~/.minx/qdrant`,
-extraction LLM `gpt-5-mini` (`is_reasoning_model: True`: mem0's name
-heuristic misses it and it rejects temperature), embedder
+extraction LLM `gpt-5.6-luna` at `reasoning_effort: high`
+(`is_reasoning_model: True` is required twice over: mem0's name heuristic
+matches only o1/o3/gpt-5 and misses this model, and mem0 forwards
+`reasoning_effort` on that branch alone, so dropping the flag would send
+temperature and silently lose the effort), embedder
 `text-embedding-3-small`, SQLite history at `~/.minx/mem0-history.db`,
 `user_id` from `--memory-user` or the OS user. A store that cannot open (a
 second minx on the same dir) fails startup with a typed error. Owner:

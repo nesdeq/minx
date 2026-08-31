@@ -18,7 +18,7 @@ dependencies = [
     "feedparser>=6.0",
     # extras: fastembed for BM25 keyword search; nlp: spaCy for entity linking
     # (the en_core_web_sm model is a separate download, see README setup)
-    "mem0ai[extras,nlp]>=2.0.11",
+    "mem0ai[extras,nlp]>=2.0.19",
 ]
 
 [project.optional-dependencies]

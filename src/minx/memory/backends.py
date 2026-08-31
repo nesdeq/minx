@@ -20,6 +20,16 @@ EMBEDDING_MODEL = "text-embedding-3-small"
 # the vector width text-embedding-3-small emits; the collection must match it
 EMBEDDING_MODEL_DIMS = 1536
 
+# is_reasoning_model is load-bearing twice over: mem0's name heuristic matches
+# only o1/o3/gpt-5 and misses this model, and it forwards reasoning_effort on
+# that branch alone, so dropping the flag would send temperature and silently
+# lose the effort.
+LLM_CONFIG: dict = {
+    "model": "gpt-5.6-luna",
+    "is_reasoning_model": True,
+    "reasoning_effort": "high",
+}
+
 # steers mem0's extraction LLM; unsteered, it records assistant chatter and invents
 _EXTRACTION_RULES = (
     "Extract only durable facts the user stated about themselves or their "
@@ -75,13 +85,7 @@ class Mem0Memory:
                         "on_disk": True,
                     },
                 },
-                # is_reasoning_model: gpt-5-mini rejects mem0's temperature=0.1
-                # default and mem0's name heuristic misses it; this forces the
-                # reasoning-model parameter set (no temperature, no max_tokens).
-                "llm": {
-                    "provider": "openai",
-                    "config": {"model": "gpt-5-mini", "is_reasoning_model": True},
-                },
+                "llm": {"provider": "openai", "config": dict(LLM_CONFIG)},
                 "embedder": {"provider": "openai", "config": {"model": EMBEDDING_MODEL}},
                 "history_db_path": str(directory / "mem0-history.db"),
             }

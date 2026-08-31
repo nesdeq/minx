@@ -4,7 +4,18 @@ view, replaces-deletion, recent listing, and id:-prefixed forget forms.
 
 from types import SimpleNamespace
 
+from minx.memory import backends
 from minx.memory.backends import Mem0Memory
+
+
+def test_an_extraction_effort_needs_the_reasoning_flag_to_reach_the_wire():
+    # mem0 forwards reasoning_effort only on the is_reasoning_model branch, and
+    # its name heuristic matches o1/o3/gpt-5 alone, so it misses this model.
+    # Keeping an effort without the flag would drop it silently and send
+    # temperature instead, which the model rejects.
+    cfg = backends.LLM_CONFIG
+    if cfg.get("reasoning_effort"):
+        assert cfg.get("is_reasoning_model") is True
 
 
 class _FakeStore:
