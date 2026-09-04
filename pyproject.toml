@@ -22,8 +22,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Pinned: an unpinned linter changes its own default rule set between releases,
-# so CI would go red on code nobody touched. Bump these deliberately.
+# Pinned: an unpinned linter changes its default rule set between releases and flags code nobody touched.
 dev = ["pytest==9.1.*", "ruff==0.16.*", "mypy==2.3.*"]
 
 [project.scripts]
