@@ -360,3 +360,181 @@ def test_json_toggle_and_id(capsys):
     assert repl.settings.log_json is True
     commands.handle(repl, "/id")
     assert repl.settings.cache_key in capsys.readouterr().out
+
+
+# -- the read-only reporters ---------------------------------------------------
+
+
+def test_help_lists_every_registered_command(capsys):
+    commands.handle(_repl(), "/help")
+    out = capsys.readouterr().out
+    for name in commands._COMMANDS:
+        assert f"/{name}" in out, name
+
+
+def test_tools_marks_each_group_and_notes_what_it_still_needs(capsys):
+    commands.handle(_repl(), "/tools")
+    lines = capsys.readouterr().out.splitlines()
+    marked = {line.split()[1]: line.split()[0] for line in lines if line.strip()[:3] in ("on ", "off")}
+    assert marked["shell"] == "on" and marked["code_interpreter"] == "off"
+    body = "\n".join(lines)
+    assert "needs /files add" in body and "needs /mcp add" in body
+    assert "create_tool" in body
+
+
+def test_system_shows_then_replaces_the_instructions(capsys):
+    repl = _repl()
+    commands.handle(repl, "/system")
+    assert "minx" in capsys.readouterr().out  # the default instructions
+    commands.handle(repl, "/system be terse")
+    assert repl.settings.instructions == "be terse"
+    assert "instructions replaced" in capsys.readouterr().out
+
+
+def test_usage_prints_the_session_totals(capsys):
+    repl = _repl()
+    repl.usage.add(None, "gpt-5.1", web_calls=2, images=1)
+    commands.handle(repl, "/usage")
+    out = capsys.readouterr().out
+    assert "1 API calls" in out and "web 2" in out and "(partial)" in out
+
+
+# -- files and attachments -----------------------------------------------------
+
+
+def test_files_lists_bare_and_routes_add(monkeypatch, capsys):
+    repl = _repl()
+    commands.handle(repl, "/files")
+    assert "(none)" in capsys.readouterr().out
+    added = []
+    monkeypatch.setattr(
+        commands.stores, "add_file", lambda client, settings, path: added.append(path)
+    )
+    commands.handle(repl, "/files add docs/manual.pdf")
+    assert added == ["docs/manual.pdf"]
+    repl.settings.vector_store_ids.append("vs_1")
+    commands.handle(repl, "/files")
+    assert "vs_1" in capsys.readouterr().out
+
+
+def test_files_rejects_malformed_usage(capsys):
+    repl = _repl()
+    commands.handle(repl, "/files add")
+    assert "usage:" in capsys.readouterr().out
+    assert repl.settings.vector_store_ids == []
+
+
+def test_attach_queues_a_real_file_for_the_next_message(tmp_path, capsys):
+    repl = _repl()
+    png = tmp_path / "shot.png"
+    png.write_bytes(b"\x89PNG body")
+    commands.handle(repl, f"/attach {png}")
+    assert len(repl.attachments) == 1
+    assert repl.attachments[0]["type"] == "input_image"
+    assert "attached for next message" in capsys.readouterr().out
+    commands.handle(repl, "/attach")
+    assert "usage: /attach" in capsys.readouterr().out
+
+
+# -- jobs ----------------------------------------------------------------------
+
+
+def test_jobs_bare_lists_or_explains_how_to_make_one(monkeypatch, capsys):
+    repl = _repl()
+    monkeypatch.setattr(commands.jobs, "listing", list)
+    commands.handle(repl, "/jobs")
+    assert "no background jobs" in capsys.readouterr().out
+    job = SimpleNamespace(id=4, commands=["sleep 60"])
+    monkeypatch.setattr(commands.jobs, "listing", lambda: [job])
+    monkeypatch.setattr(commands.jobs, "describe", lambda j: "running, 3s")
+    commands.handle(repl, "/jobs")
+    out = capsys.readouterr().out
+    assert "4" in out and "running, 3s" in out and "sleep 60" in out
+
+
+def test_jobs_by_id_shows_the_log_and_warns_on_a_bad_id(monkeypatch, capsys):
+    repl = _repl()
+    job = SimpleNamespace(id=4, commands=["sleep 60"])
+    monkeypatch.setattr(commands.jobs, "get", lambda job_id: job if job_id == 4 else None)
+    monkeypatch.setattr(commands.jobs, "describe", lambda j: "exit 0, 3s")
+    monkeypatch.setattr(commands.jobs, "read_log", lambda j: "OUTPUT_MARKER\n")
+    commands.handle(repl, "/jobs 4")
+    assert "OUTPUT_MARKER" in capsys.readouterr().out
+    monkeypatch.setattr(commands.jobs, "read_log", lambda j: "")
+    commands.handle(repl, "/jobs 4")
+    assert "(no output yet)" in capsys.readouterr().out
+    for bad in ("/jobs 99", "/jobs later"):
+        commands.handle(repl, bad)
+        assert "no job" in capsys.readouterr().out
+
+
+# -- token counting and compaction ---------------------------------------------
+
+
+class _DumpItem:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def model_dump(self, **kwargs):
+        return dict(self._payload)
+
+
+class _CountingClient:
+    """Records what /tokens forwards to responses.input_tokens.count."""
+
+    def __init__(self, input_tokens=1234):
+        self.sent: dict = {}
+        holder = self
+
+        class _Counter:
+            @staticmethod
+            def count(**kwargs):
+                holder.sent = kwargs
+                return SimpleNamespace(input_tokens=input_tokens)
+
+        self.responses = SimpleNamespace(input_tokens=_Counter)
+
+
+def test_tokens_forwards_only_what_the_endpoint_accepts(capsys):
+    repl = _repl()
+    repl.client = _CountingClient()
+    commands.handle(repl, "/tokens")
+    sent = repl.client.sent
+    assert set(sent) <= set(commands._COUNT_KEYS)
+    for refused in ("store", "stream", "prompt_cache_key", "prompt_cache_retention", "include"):
+        assert refused not in sent
+    # the endpoint demands input, a chain id, or a prompt; stateless has no chain
+    assert sent["input"] == " "
+    assert sent["model"] == repl.settings.model
+    assert "1,234" in capsys.readouterr().out
+
+
+def test_tokens_counts_the_real_history_when_there_is_one():
+    repl = _repl()
+    repl.state.history = [{"role": "user", "content": "earlier"}]
+    repl.client = _CountingClient()
+    commands.handle(repl, "/tokens")
+    assert repl.client.sent["input"] == [{"role": "user", "content": "earlier"}]
+
+
+def test_compact_swaps_a_non_empty_history(capsys):
+    repl = _repl()
+    repl.state.history = [{"role": "user", "content": f"m{i}"} for i in range(4)]
+    repl.last_context_tokens = 300_000
+    compact_calls = []
+
+    class _Responses:
+        @staticmethod
+        def compact(**kwargs):
+            compact_calls.append(kwargs)
+            return SimpleNamespace(
+                output=[_DumpItem({"role": "user", "content": "summary"})],
+                usage=SimpleNamespace(total_tokens=99),
+            )
+
+    repl.client = SimpleNamespace(responses=_Responses)
+    commands.handle(repl, "/compact")
+    assert compact_calls[0]["input"] == [{"role": "user", "content": f"m{i}"} for i in range(4)]
+    assert repl.state.history == [{"role": "user", "content": "summary"}]
+    assert repl.last_context_tokens == 0
+    assert "compacted 4 -> 1 items (99 tokens used)" in capsys.readouterr().out

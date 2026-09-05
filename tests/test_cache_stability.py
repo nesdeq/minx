@@ -89,6 +89,18 @@ def test_allowed_callers_ride_only_the_tools_the_api_accepts_them_on():
         assert "allowed_callers" not in by_group[group], group
 
 
+def test_code_interpreter_carries_allowed_callers_when_it_is_the_live_rival():
+    # _full_settings() omits it as shell's API rival, so it falls into neither
+    # list above; flipping the rivalry is the only way to see the field at all.
+    s = _full_settings()
+    assert s.enable_tool("code_interpreter") == "shell"
+    ci = next(t for t in toolkit.build_tools(s) if t["type"] == "code_interpreter")
+    assert ci["allowed_callers"] == ["direct", "programmatic"]
+    s.enabled_tools.discard("programmatic_tool_calling")
+    ci = next(t for t in toolkit.build_tools(s) if t["type"] == "code_interpreter")
+    assert "allowed_callers" not in ci
+
+
 def test_allowed_callers_absent_without_the_runtime_and_constants_untouched():
     s = _full_settings()
     s.enabled_tools.discard("programmatic_tool_calling")

@@ -371,7 +371,16 @@ markdown incrementally (bold/italic/code/links-as-labels/headers by level/
 bullets/ordered items/quotes/fences/tables, hanging-indent word wrap, OpenAI
 citation-token stripping) with one hard invariant: **output is
 chunk-invariant**, the same text renders identically however the deltas split
-it. A marker is markup and never reaches the terminal: a fence's backticks and
+it. Emphasis has two spellings and they never cross: only the delimiter that
+opened a span may close it. `_` is read under stricter rules than `*`, since
+identifiers carry underscores and losing one renames the thing in front of the
+user: a lone `_` opens only where CommonMark's flanking rules allow AND the
+rest of the line already holds a closer; an underscore still inside the
+opener's own word settles it as a name outright, so `_leading_underscore` keeps
+its marker whatever follows on the line; and a run of two or more (`__init__`)
+is never a marker at all. That closer lookahead is the one place the renderer
+may hold a whole line.
+A marker is markup and never reaches the terminal: a fence's backticks and
 info string are consumed like an inline span's, and the block renders under a
 dim `│` gutter at the opener's indent, verbatim and unwrapped. A table is
 fitted rather than wrapped whole: its widest columns shrink until the row fits
@@ -394,7 +403,7 @@ the README's Limits table is the index.
 
 ## 8. Testing
 
-`pytest tests/ -q`: offline, fast (~3s), no network, no API key. The mem0
+`pytest tests/ -q`: offline, fast (~5s), no network, no API key. The mem0
 pipeline itself is exercised live (it needs network); its logic is tested
 against a faked mem0 client (`test_mem0_backend.py`), the facade against a
 fake backend (`test_memory_facade.py`). Conventions the suite enforces and
@@ -418,12 +427,17 @@ any change must keep:
   never render as zero hits, the digest listener fires on save/forget and
   never on search, busy locks report instead of freezing, replaces
   deletes across tiers.
+- **Startup and the loop** (`test_startup.py`): the eager failures keep their
+  exit codes and their order, both exit paths flush retention, and nothing
+  typed at the prompt (a bad command, a dying turn, Ctrl+C) ends the session.
+- **The wire log** (`test_wire_log.py`): an MCP bearer token is redacted from
+  the log and never from the live request, and the file is owner-only.
 
-Known gaps, so nobody reads the suite as wider than it is: `memory/backends.py`
-has no direct coverage (the facade is tested against a fake backend, the
-backend itself only through the live pipeline), `news._http_get`'s redirect
-walk is monkeypatched out of every news test so the per-hop SSRF check never
-executes under pytest, and `cli.main` is reached only through its helpers.
+Known gaps, so nobody reads the suite as wider than it is: `Mem0Memory.__init__`
+and `close()` are uncovered, because the tests build the backend through
+`object.__new__` to stay off the network, so the mem0 wiring itself (the config
+dict, the env vars set before the import, the warmup search, and the client
+shutdown) is only ever exercised live.
 
 Also run `.venv/bin/python -m ruff check src tests` and
 `.venv/bin/python -m mypy src/minx`; both are clean and must stay so.

@@ -1,0 +1,279 @@
+"""cli.main's startup sequence: the eager failures and their exit codes, and
+the promise both exit paths make, that memory flushes and jobs are reported
+however the session ends."""
+
+from types import SimpleNamespace
+
+import httpx2
+import pytest
+from openai import APIConnectionError, APIStatusError, OpenAIError
+
+from minx import cli, memory
+from minx.core.conversation import SessionUsage, StatelessState
+from minx.memory.backends import MemoryBackendError
+from minx.settings import Settings
+
+
+@pytest.fixture
+def harness(tmp_path, monkeypatch):
+    """Neutralises everything main() reaches outside the process."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    seen = SimpleNamespace(turns=[], flushes=0, listeners=[], loops=0, tools_dir=None)
+
+    client = SimpleNamespace(models=SimpleNamespace(retrieve=lambda model: None))
+    monkeypatch.setattr(cli, "OpenAI", lambda: client)
+    monkeypatch.setattr(memory, "configure", lambda settings: None)
+    monkeypatch.setattr(memory, "digest", lambda: "- a durable fact")
+    monkeypatch.setattr(memory, "set_digest_listener", seen.listeners.append)
+    monkeypatch.setattr(
+        memory, "flush", lambda: setattr(seen, "flushes", seen.flushes + 1)
+    )
+    monkeypatch.setattr(
+        cli.engine, "run_turn", lambda repl, items: seen.turns.append((repl, items))
+    )
+    monkeypatch.setattr(
+        cli.usertools, "configure",
+        lambda directory, auto=False: setattr(seen, "tools_dir", directory),
+    )
+    monkeypatch.setattr(cli, "_init_readline", lambda settings: None)
+    monkeypatch.setattr(cli, "_save_history", lambda path: None)
+
+    def loop(repl):
+        seen.loops += 1
+        repl.usage.add(None, repl.settings.model, 0, 0)
+
+    monkeypatch.setattr(cli, "_repl_loop", loop)
+    seen.client = client
+    return seen
+
+
+def _exit_code(argv):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(argv)
+    return exc.value.code
+
+
+def _api_status_error(message="nope", status=404):
+    request = httpx2.Request("GET", "https://api.openai.com/v1/models/x")
+    return APIStatusError(message, response=httpx2.Response(status, request=request), body=None)
+
+
+# -- the one-shot path --------------------------------------------------------
+
+
+def test_prompt_runs_one_turn_and_never_enters_the_repl(harness, capsys):
+    cli.main(["--prompt", "how many moons"])
+    assert harness.loops == 0
+    assert len(harness.turns) == 1
+    repl, items = harness.turns[0]
+    assert items == [{"role": "user", "content": "how many moons"}]
+    assert repl.transcript == [("you", "how many moons")]
+    assert harness.flushes == 1  # retention drained before exit
+    assert "/help" not in capsys.readouterr().out  # no banner on a one-shot
+
+
+def test_startup_loads_the_digest_and_registers_the_listener(harness):
+    cli.main(["--prompt", "hi"])
+    repl, _ = harness.turns[0]
+    assert repl.settings.memory_digest == "- a durable fact"
+    assert len(harness.listeners) == 1
+    # the listener is what pushes a fresh digest into the very next request
+    harness.listeners[0]("- a newer fact")
+    assert repl.settings.memory_digest == "- a newer fact"
+
+
+def test_a_dying_one_shot_turn_still_flushes_memory(harness, monkeypatch, capsys):
+    def boom(repl, items):
+        raise RuntimeError("model exploded")
+
+    monkeypatch.setattr(cli.engine, "run_turn", boom)
+    cli.main(["--prompt", "hi"])  # must not propagate
+    assert harness.flushes == 1
+    assert "unexpected error: RuntimeError: model exploded" in capsys.readouterr().out
+
+
+def test_an_interrupted_one_shot_turn_still_flushes_memory(harness, monkeypatch, capsys):
+    def stop(repl, items):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli.engine, "run_turn", stop)
+    cli.main(["--prompt", "hi"])
+    assert harness.flushes == 1
+    assert "turn interrupted" in capsys.readouterr().out
+
+
+# -- the REPL path ------------------------------------------------------------
+
+
+def test_repl_path_banners_loops_and_reports_the_session(harness, capsys):
+    cli.main([])
+    assert harness.loops == 1
+    assert harness.flushes == 1
+    out = capsys.readouterr().out
+    assert "minx" in out and "stateless" in out and "/help" in out
+    assert "digest loaded" in out
+    assert "session: 1 API calls" in out
+
+
+def test_usertools_directory_lives_under_the_memory_dir(harness, tmp_path):
+    cli.main(["--memory-dir", str(tmp_path / "store"), "--prompt", "hi"])
+    assert harness.tools_dir == tmp_path / "store" / "tools"
+
+
+def test_no_usertools_skips_the_registry_entirely(harness):
+    cli.main(["--no-usertools", "--prompt", "hi"])
+    assert harness.tools_dir is None
+
+
+# -- the eager failures, in the order main() makes them -----------------------
+
+
+def test_bad_settings_exit_2_before_any_client(harness, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "OpenAI", lambda: pytest.fail("never reached"))
+    assert _exit_code(["--auto-compact", "nan"]) == 2
+    assert "must be a number" in capsys.readouterr().out
+
+
+def test_a_missing_key_exits_1(harness, monkeypatch, capsys):
+    def no_key():
+        raise OpenAIError("api_key client option must be set")
+
+    monkeypatch.setattr(cli, "OpenAI", no_key)
+    assert _exit_code([]) == 1
+    assert "OPENAI_API_KEY" in capsys.readouterr().out
+
+
+def test_an_unusable_model_exits_1_before_the_first_turn(harness, monkeypatch, capsys):
+    def retrieve(model):
+        raise _api_status_error("model not found")
+
+    monkeypatch.setattr(harness.client.models, "retrieve", retrieve)
+    assert _exit_code(["--model", "ghost", "--prompt", "hi"]) == 1
+    assert "cannot use model 'ghost'" in capsys.readouterr().out
+    assert harness.turns == []
+
+
+def test_an_unreachable_api_exits_1(harness, monkeypatch, capsys):
+    def retrieve(model):
+        raise APIConnectionError(
+            request=httpx2.Request("GET", "https://api.openai.com/v1/models/x")
+        )
+
+    monkeypatch.setattr(harness.client.models, "retrieve", retrieve)
+    assert _exit_code([]) == 1
+    assert "cannot reach the API" in capsys.readouterr().out
+
+
+def test_a_locked_memory_store_exits_2(harness, monkeypatch, capsys):
+    def locked(settings):
+        raise MemoryBackendError("memory backend failed to initialize")
+
+    monkeypatch.setattr(memory, "configure", locked)
+    assert _exit_code([]) == 2
+    out = capsys.readouterr().out
+    assert "memory is required" in out and "another minx" in out
+
+
+def test_an_unknown_model_warns_but_still_starts(harness, capsys):
+    cli.main(["--model", "mystery-9000", "--prompt", "hi"])
+    out = capsys.readouterr().out
+    assert "costs will not be estimated" in out
+    assert "auto-compact is disarmed" in out
+    assert len(harness.turns) == 1  # a warning, never a refusal
+
+
+# -- the REPL loop itself: nothing typed at it may end the session ------------
+
+
+def _loop(monkeypatch, script, run_turn=None, prepare=None):
+    """Drives _repl_loop over a scripted stdin; a scripted exception is raised
+    at the prompt instead of returned. Returns (repl, turns, compactions)."""
+    remaining = list(script)
+
+    def fake_input(prompt=""):
+        if not remaining:
+            raise EOFError
+        item = remaining.pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    turns: list = []
+    compactions: list = []
+    monkeypatch.setattr(
+        cli.engine, "run_turn", run_turn or (lambda repl, items: turns.append(items))
+    )
+    monkeypatch.setattr(cli.engine, "maybe_auto_compact", compactions.append)
+    repl = cli.engine.Repl(
+        SimpleNamespace(), Settings(), StatelessState(), SessionUsage()
+    )
+    if prepare is not None:
+        prepare(repl)
+    cli._repl_loop(repl)
+    return repl, turns, compactions
+
+
+def test_a_typed_line_becomes_one_turn_then_compacts(monkeypatch):
+    repl, turns, compactions = _loop(monkeypatch, ["what time is it"])
+    assert turns == [[{"role": "user", "content": "what time is it"}]]
+    assert repl.transcript == [("you", "what time is it")]
+    assert len(compactions) == 1  # between turns, never inside one
+
+
+def test_queued_attachments_ride_the_next_message_and_are_cleared(monkeypatch):
+    part = {"type": "input_image", "image_url": "data:image/png;base64,AA"}
+    repl, turns, _ = _loop(
+        monkeypatch, ["look at this"], prepare=lambda r: r.attachments.append(part)
+    )
+    assert turns[0][0]["content"][1] == part
+    assert repl.attachments == []  # never sent a second time
+
+
+def test_blank_lines_are_not_turns(monkeypatch):
+    _, turns, compactions = _loop(monkeypatch, ["", "   ", "\t"])
+    assert turns == [] and compactions == []
+
+
+def test_ctrl_c_at_the_prompt_continues_and_eof_ends_it(monkeypatch):
+    _, turns, _ = _loop(monkeypatch, [KeyboardInterrupt(), "after the interrupt"])
+    assert turns == [[{"role": "user", "content": "after the interrupt"}]]
+
+
+def test_exit_ends_the_loop_without_reading_further(monkeypatch):
+    _, turns, _ = _loop(monkeypatch, ["/exit", "never reached"])
+    assert turns == []
+
+
+def test_a_command_that_raises_does_not_end_the_session(monkeypatch, capsys):
+    def boom(repl, line):
+        raise ZeroDivisionError("bad handler")
+
+    monkeypatch.setattr(cli.commands, "handle", boom)
+    _, turns, _ = _loop(monkeypatch, ["/whatever", "still alive"])
+    assert turns == [[{"role": "user", "content": "still alive"}]]
+    assert "unexpected error: ZeroDivisionError" in capsys.readouterr().out
+
+
+def test_a_turn_that_raises_does_not_end_the_session(monkeypatch, capsys):
+    seen = []
+
+    def boom(repl, items):
+        seen.append(items)
+        raise RuntimeError("turn exploded")
+
+    _loop(monkeypatch, ["one", "two"], run_turn=boom)
+    assert len(seen) == 2  # the line after the crash still ran
+    assert capsys.readouterr().out.count("unexpected error: RuntimeError") == 2
+
+
+def test_ctrl_c_during_a_turn_is_caught_and_the_loop_survives(monkeypatch, capsys):
+    seen = []
+
+    def interrupted(repl, items):
+        seen.append(items)
+        raise KeyboardInterrupt
+
+    _loop(monkeypatch, ["one", "two"], run_turn=interrupted)
+    assert len(seen) == 2
+    assert capsys.readouterr().out.count("turn interrupted") == 2

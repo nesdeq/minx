@@ -1,6 +1,9 @@
 """fetch_news tool: feed parsing, formatting, and wiring (offline)."""
 
 import json
+from types import SimpleNamespace
+
+import pytest
 
 from minx.core import toolkit
 from minx.settings import Settings
@@ -100,6 +103,117 @@ def test_feed_domain_www_and_subdomain_collapse():
 
 def test_feed_domain_feedburner_uses_path_slug():
     assert news._feed_domain("https://feeds.feedburner.com/RockPaperShotgun") == "RockPaperShotgun"
+
+
+def _fake_dns(monkeypatch, mapping):
+    """Resolves only the named hosts, so _public_host runs for real offline."""
+
+    def getaddrinfo(host, port):
+        if host not in mapping:
+            raise OSError("no such host")
+        return [(None, None, None, None, (addr, 0)) for addr in mapping[host]]
+
+    monkeypatch.setattr(news.socket, "getaddrinfo", getaddrinfo)
+
+
+def _fake_httpx(monkeypatch, routes, max_redirects=3):
+    """Scripts httpx2.Client; returns the (url, headers) pairs actually fetched."""
+    requested: list[tuple[str, dict]] = []
+
+    class _Response:
+        def __init__(self, spec):
+            self.text = spec.get("text", "")
+            location = spec.get("redirect")
+            self.is_redirect = location is not None
+            self.next_request = SimpleNamespace(url=location) if location else None
+            self._error = spec.get("error")
+
+        def raise_for_status(self):
+            if self._error is not None:
+                raise self._error
+
+    class _Client:
+        def __init__(self, follow_redirects):
+            assert follow_redirects is False  # minx walks the hops itself
+            self.max_redirects = max_redirects
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get(self, url, headers=None):
+            requested.append((url, headers))
+            return _Response(routes[url])
+
+    monkeypatch.setattr(news.httpx2, "Client", _Client)
+    return requested
+
+
+def test_http_get_rechecks_the_host_on_every_redirect_hop(monkeypatch):
+    hops = {
+        "https://a.example/f": {"redirect": "https://b.example/f"},
+        "https://b.example/f": {"redirect": "https://c.example/f"},
+        "https://c.example/f": {"text": RSS_BODY},
+    }
+    requested = _fake_httpx(monkeypatch, hops)
+    _fake_dns(monkeypatch, {
+        host: ["93.184.216.34"] for host in ("a.example", "b.example", "c.example")
+    })
+    assert news._http_get("https://a.example/f") == RSS_BODY
+    assert [url for url, _ in requested] == list(hops)
+
+
+def test_http_get_refuses_a_redirect_into_private_space(monkeypatch):
+    # The allowlisted host answers, then points at the cloud metadata endpoint.
+    # A guard that only checked the first url would follow it.
+    hops = {"https://a.example/f": {"redirect": "http://169.254.169.254/latest/meta-data/"}}
+    requested = _fake_httpx(monkeypatch, hops)
+    _fake_dns(monkeypatch, {
+        "a.example": ["93.184.216.34"],
+        "169.254.169.254": ["169.254.169.254"],
+    })
+    with pytest.raises(ValueError, match="non-public feed host"):
+        news._http_get("https://a.example/f")
+    assert [url for url, _ in requested] == ["https://a.example/f"]  # never fetched
+
+
+def test_http_get_refuses_a_non_public_first_host(monkeypatch):
+    requested = _fake_httpx(monkeypatch, {})
+    _fake_dns(monkeypatch, {"localhost": ["127.0.0.1"]})
+    with pytest.raises(ValueError, match="non-public feed host"):
+        news._http_get("http://localhost/feed")
+    assert requested == []  # refused before the socket, not after
+
+
+def test_http_get_stops_at_the_transports_own_redirect_limit(monkeypatch):
+    hops = {
+        f"https://h{i}.example/f": {"redirect": f"https://h{i + 1}.example/f"}
+        for i in range(6)
+    }
+    _fake_httpx(monkeypatch, hops)
+    _fake_dns(monkeypatch, {f"h{i}.example": ["93.184.216.34"] for i in range(7)})
+    with pytest.raises(ValueError, match="more than 3 redirects"):
+        news._http_get("https://h0.example/f")
+
+
+def test_http_get_surfaces_an_error_status(monkeypatch):
+    _fake_httpx(monkeypatch, {"https://a.example/f": {"error": RuntimeError("404")}})
+    _fake_dns(monkeypatch, {"a.example": ["93.184.216.34"]})
+    with pytest.raises(RuntimeError, match="404"):
+        news._http_get("https://a.example/f")
+
+
+def test_http_get_asks_for_an_uncompressed_body(monkeypatch):
+    # A hostile host handed a compressed channel can inflate a small response
+    # into an unbounded one; identity encoding is what forecloses that.
+    requested = _fake_httpx(monkeypatch, {"https://a.example/f": {"text": "body"}})
+    _fake_dns(monkeypatch, {"a.example": ["93.184.216.34"]})
+    news._http_get("https://a.example/f")
+    headers = requested[0][1]
+    assert headers["Accept-Encoding"] == "identity"
+    assert headers["User-Agent"] == news.USER_AGENT
 
 
 def test_fetch_feed_parses_rss(monkeypatch):

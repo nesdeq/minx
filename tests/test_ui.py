@@ -69,12 +69,11 @@ def test_a_hostile_url_cannot_close_the_osc8_payload(monkeypatch, capsys):
     assert out.count("\033]8;") == 2  # one span, opened and closed
 
 
-def test_hyperlink_is_inert_without_color():
-    ui.set_color(False)
-    try:
-        assert ui.hyperlink("https://x.io", "label") == "label"
-    finally:
-        ui.set_color(True)
+def test_hyperlink_is_inert_without_color(monkeypatch):
+    # monkeypatch, not a restore to True: ui._color is a module singleton, and
+    # putting back a guessed value leaks it into every later test in the process
+    monkeypatch.setattr(ui, "_color", False)
+    assert ui.hyperlink("https://x.io", "label") == "label"
 
 
 def test_print_citations_puts_url_on_its_own_line(capsys):
@@ -225,6 +224,18 @@ def test_confirm_shell_reads_the_three_answers(monkeypatch):
     assert [ui.confirm_shell("run?") for _ in range(7)] == [
         "yes", "background", "background", "background", "no", "no", "no"
     ]
+
+
+def test_rule_prints_once_per_block_of_output(monkeypatch, capsys):
+    monkeypatch.setattr(ui, "_dirty", False)
+    ui.rule()
+    assert capsys.readouterr().out == ""  # nothing printed since the last rule
+    ui.status("something happened")
+    capsys.readouterr()
+    ui.rule()
+    assert "___" in capsys.readouterr().out
+    ui.rule()
+    assert capsys.readouterr().out == ""  # the block is already closed
 
 
 def test_write_dim_keeps_raw_bytes(capsys):

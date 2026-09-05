@@ -122,6 +122,77 @@ def test_multiplication_star_survives():
     assert visible(render("3 * 4 = 12")) == "3 * 4 = 12"
 
 
+def test_underscore_italic_renders():
+    out = render("an _italic_ word")
+    assert ui.ITALIC in out
+    assert visible(out) == "an italic word"
+    assert visible(render("_multi word phrase_ done")) == "multi word phrase done"
+
+
+def test_underscore_italic_combines_with_bold():
+    both = render("**bold** and _italic_ together")
+    assert ui.BOLD in both and ui.ITALIC in both
+    assert visible(both) == "bold and italic together"
+    nested = render("_italic with **bold** inside it_")
+    assert ui.BOLD in nested and ui.ITALIC in nested
+    assert visible(nested) == "italic with bold inside it"
+
+
+def test_identifiers_keep_their_underscores():
+    # The reason underscore emphasis was held back: an identifier that lost its
+    # markers would be silently renamed in front of the user.
+    for text in (
+        "snake_case_identifier stays",
+        "_leading_underscore stays",
+        "trailing_ underscore",
+        "_private",
+        "a_b and c_d_e",
+        # an underscore inside the opener's own word settles it as a name, so no
+        # closer later on the line can turn the span into emphasis
+        "_leading_underscore, __init__, x_.",
+        "_a_b_ stays",
+    ):
+        out = render(text)
+        assert visible(out) == text, text
+        assert ui.ITALIC not in out, text
+
+
+def test_a_run_of_two_underscores_is_never_a_marker():
+    # __init__ is a name, not bold: only a lone underscore is read as markup.
+    for text in ("__init__ and __main__ stay", "a __dunder__ run"):
+        out = render(text)
+        assert visible(out) == text, text
+        assert ui.BOLD not in out and ui.ITALIC not in out, text
+
+
+def test_underscore_without_a_closer_on_its_line_stays_literal():
+    # The opener is only taken once the rest of the line has shown a closer, so
+    # a dangling underscore is text and the line still streams out.
+    assert visible(render("end of line _dangling")) == "end of line _dangling"
+    assert visible(render("_one\n_two\n")) == "_one\n_two\n"
+
+
+def test_emphasis_delimiters_never_cross():
+    # Only the delimiter that opened a span may close it; the other spelling is
+    # ordinary text inside it, exactly as before underscores were read at all.
+    assert visible(render("*foo_ bar")) == "foo_ bar"
+    assert visible(render("_foo* bar_")) == "foo* bar"
+    assert visible(render("*star* and _under_ mixed")) == "star and under mixed"
+
+
+def test_underscores_are_verbatim_in_code_spans_and_fences():
+    assert visible(render("`code_with_underscores` here")) == "code_with_underscores here"
+    assert visible(render("```\n_not_ emphasis\n```\n")) == "│ _not_ emphasis\n"
+
+
+def test_underscore_emphasis_split_across_deltas_is_invariant():
+    for s in ("an _italic_ word", "_leading_underscore x", "__init__ y", "a _b_c_ d"):
+        ref = visible(render(s))
+        for cut in range(len(s) + 1):
+            md = MarkdownStream(color=True)
+            assert visible(md.feed(s[:cut]) + md.feed(s[cut:]) + md.flush()) == ref, (s, cut)
+
+
 def test_styles_reset_at_newline():
     out = render("**unclosed\nnext")
     assert visible(out) == "unclosed\nnext"
@@ -421,6 +492,7 @@ _EVERY_CONSTRUCT = (
     "## Section\n"
     "### Subsection\n"
     "Plain **bold**, *italic*, `code`, a [label](https://x.com/a?b=1) link.\n"
+    "Also _underscored_, and _leading_underscore plus __init__ intact.\n"
     "\n"
     "- bullet\n"
     "  - nested\n"
@@ -463,7 +535,7 @@ def test_every_construct_is_chunk_invariant():
 def test_every_construct_survives_a_split_at_every_pair_of_marker_edges():
     # Two boundaries at once: a marker held across one delta must not be
     # resolved by state a second split already consumed.
-    edges = [i for i, ch in enumerate(_EVERY_CONSTRUCT) if ch in "\n`|*-#>. "]
+    edges = [i for i, ch in enumerate(_EVERY_CONSTRUCT) if ch in "\n`|*_-#>. "]
     reference = _wrap(_EVERY_CONSTRUCT, 28)
     for first in edges:
         for second in edges:

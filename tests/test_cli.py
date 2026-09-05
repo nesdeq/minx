@@ -230,6 +230,20 @@ def test_link_output_never_clobbers_what_is_already_there(tmp_path, monkeypatch,
     assert "points at" in capsys.readouterr().out
 
 
+def test_report_jobs_names_the_survivors_and_where_their_logs_are(
+    monkeypatch, tmp_path, capsys
+):
+    settings = _settings(["--out-dir", str(tmp_path)])
+    monkeypatch.setattr(cli.jobs, "running", list)
+    cli._report_jobs(settings)
+    assert capsys.readouterr().out == ""  # nothing detached, nothing to say
+    monkeypatch.setattr(cli.jobs, "running", lambda: [object(), object()])
+    cli._report_jobs(settings)
+    out = capsys.readouterr().out
+    assert "2 background job(s) still running" in out
+    assert str(tmp_path / "jobs") in out
+
+
 def test_warn_model_data_unknown_model(capsys):
     s = Settings()
     s.model = "mystery-model"

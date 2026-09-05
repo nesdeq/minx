@@ -1,7 +1,7 @@
 """Incremental markdown-to-ANSI rendering for streamed responses.
 
 Basic constructs, chosen for terminal readability while preserving
-token-level streaming: **bold**, *italic*, `code`, [label](url) rendered as
+token-level streaming: **bold**, *italic* or _italic_, `code`, [label](url) rendered as
 the label alone (the url is dropped, since web sources are listed separately),
 # headers (the top two levels colored, so a reply's sections stay distinct
 from its subsections), - bullets, 1. ordered items (the number kept), > quotes,
@@ -31,12 +31,17 @@ how it is split into feed() chunks.
 
 feed() may hold back a small ambiguous tail (an unfinished line prefix, a
 trailing marker or link split across deltas, a fence's marker line, a table's
-rows until the block ends, or the final word when wrapping); flush() releases
-it and resets.
+rows until the block ends, an underscore whose line has not yet shown a
+closer, or the final word when wrapping); flush() releases it and resets.
 
-Underscore emphasis is deliberately not read: _snake_case_ identifiers are far
-commoner in this traffic than _emphasis_, so treating them as markup would
-corrupt more text than it styles.
+Underscore emphasis is read under stricter rules than the asterisk's, because
+identifiers carry underscores and eating one renames the thing in front of the
+user. A lone underscore opens only where CommonMark's flanking rules allow it
+AND the rest of the line holds a closer; an underscore still inside the
+opener's own word settles it as a name outright, so _leading_underscore keeps
+its marker whatever follows on the line; and a run of two or more (__init__) is
+never a marker at all. The delimiter that opened a span is the only one that
+may close it, so the two spellings never cross.
 """
 
 from __future__ import annotations
@@ -49,8 +54,9 @@ _FENCE = "```"
 _GUTTER = "│ "  # the left rule a fenced block and a quote both hang from
 _BULLET = "• "
 
-# Longest prefix past the indent (CommonMark's nine-digit ordered marker) plus
-# one char of slack, so a marker resolves without waiting for a full line.
+# CommonMark's longest line prefix (a nine-digit ordered marker) plus the one
+# char that lets a full window disprove one: at exactly the marker's length a
+# complete marker and a still-growing one fill it alike.
 _PREFIX_WINDOW = len("123456789. ") + 1
 
 _HEADER_RE = re.compile(r"^(#{1,6}) ")
@@ -110,6 +116,24 @@ def _ansi_state(text: str) -> str:
             state.append(seq)
     return "".join(state)
 
+def _is_punct(ch: str) -> bool:
+    """Flanking's punctuation class: neither alphanumeric nor space, and "" (the
+    end of the text) is neither."""
+    return bool(ch) and not ch.isalnum() and not ch.isspace()
+
+
+def _flanking(prev: str, nxt: str) -> tuple[bool, bool]:
+    """CommonMark's (left, right) flanking pair for one delimiter. "" on either
+    side means the text ends there, which counts as whitespace."""
+    left = bool(nxt) and not nxt.isspace() and (
+        not _is_punct(nxt) or not prev or prev.isspace() or _is_punct(prev)
+    )
+    right = bool(prev) and not prev.isspace() and (
+        not _is_punct(prev) or not nxt or nxt.isspace() or _is_punct(nxt)
+    )
+    return left, right
+
+
 # Link capture phases.
 _LINK_NONE, _LINK_LABEL, _LINK_URL = 0, 1, 2
 
@@ -129,6 +153,7 @@ class MarkdownStream:
         self._fence_indent = 0
         self._bold = False
         self._italic = False
+        self._italic_mark = ""  # the delimiter that opened it; only it may close it
         self._code = False
         self._header = 0  # heading level, 0 outside one
         self._quote = False
@@ -529,6 +554,49 @@ class MarkdownStream:
             carried = _ansi_state(rendered[-1])
         return rendered
 
+    def _underscore_closes(self, buf: str, start: int, final: bool):
+        """Whether a lone '_' later on this line can close emphasis opened just
+        before start; None while the line is too short to say.
+
+        Requiring the closer up front is what keeps identifiers intact: without
+        it _leading_underscore would open on its first underscore, eat the
+        marker, and italicise the name to the end of the line. An underscore
+        still inside the opener's own word settles it earlier and harder, since
+        no closer later on the line can make _leading_underscore emphasis.
+        """
+        n = len(buf)
+        j = start
+        in_first_word = True  # an underscore still inside it makes this a name
+        while j < n:
+            ch = buf[j]
+            if ch == "\n":
+                return False
+            if ch.isspace():
+                in_first_word = False
+                j += 1
+                continue
+            if ch != "_":
+                j += 1
+                continue
+            run = 1
+            while j + run < n and buf[j + run] == "_":
+                run += 1
+            if j + run >= n and not final:
+                return None
+            if run != 1:
+                if in_first_word:
+                    return False
+                j += run
+                continue
+            nxt = buf[j + 1] if j + 1 < n else ""
+            left, right = _flanking(buf[j - 1], nxt)
+            if right and (not left or _is_punct(nxt)):
+                return True
+            if in_first_word:
+                return False  # snake_case: the opener belongs to the identifier
+            j += 1
+        return False if final else None
+
     def _consume_inline(self, out: list[str], final: bool) -> bool:
         """Emits until the line ends or lookahead runs dry; False means wait."""
         buf = self._buf
@@ -583,6 +651,7 @@ class MarkdownStream:
                 if self._any_style():
                     out.append(ui.RESET)
                 self._bold = self._italic = self._code = False
+                self._italic_mark = ""
                 self._header, self._quote = 0, False
                 out.append("\n")
                 self._prev = "\n"
@@ -617,16 +686,47 @@ class MarkdownStream:
                 if not self._italic and nxt and not nxt.isspace() and (
                     self._prev.isspace() or self._prev in "([{'\"-"
                 ):
-                    self._italic = True
+                    self._italic, self._italic_mark = True, "*"
                     self._emit_ansi(out, self._restyle())
                     i += 1
                     continue
-                if self._italic and not self._prev.isspace():
-                    self._italic = False
+                if self._italic_mark == "*" and not self._prev.isspace():
+                    self._italic, self._italic_mark = False, ""
                     self._emit_ansi(out, self._restyle())
                     i += 1
                     continue
                 self._emit_char(out, "*")
+                i += 1
+                continue
+            if ch == "_" and not self._code:
+                run = 1
+                while i + run < n and buf[i + run] == "_":
+                    run += 1
+                if i + run >= n and not final:
+                    self._buf = buf[i:]
+                    return False  # the run, and the char judging it, may still grow
+                if run != 1:  # a __dunder__ run is an identifier here, never a marker
+                    self._emit_plain(out, "_" * run)
+                    i += run
+                    continue
+                nxt = buf[i + 1] if i + 1 < n else ""
+                left, right = _flanking(self._prev, nxt)
+                if self._italic_mark == "_" and right and (not left or _is_punct(nxt)):
+                    self._italic, self._italic_mark = False, ""
+                    self._emit_ansi(out, self._restyle())
+                    i += 1
+                    continue
+                if not self._italic and left and (not right or _is_punct(self._prev)):
+                    closes = self._underscore_closes(buf, i + 1, final)
+                    if closes is None:
+                        self._buf = buf[i:]
+                        return False  # only the rest of the line can decide
+                    if closes:
+                        self._italic, self._italic_mark = True, "_"
+                        self._emit_ansi(out, self._restyle())
+                        i += 1
+                        continue
+                self._emit_char(out, "_")
                 i += 1
                 continue
             if ch == " ":
