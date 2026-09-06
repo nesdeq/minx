@@ -71,6 +71,7 @@ docs/         codebase guide, API reference, memory design
 | Cost + token accounting | per-turn line off; session totals on | `--stats`, `/stats`, `/usage`, `/tokens`, `/compact` |
 | Memory: core digest (in instructions) + tiered mem0 archive + tools | always on | `/memory`, `/remember`, `--memory-dir`, `--memory-user` |
 | Memory auto-extraction (mem0, post-turn, background, tier `auto`) | always on | (no switch) |
+| Save the last reply to the output folder as `<title>.md`, titled by the model, or the whole transcript owner-only under a timestamp | on | `/save [name]`, `/save all` |
 | JSONL wire log | off | `--log-json`, `/json on` |
 | Auto-approve side effects | off | `--yes` |
 | Answer every gate unasked: shell calls to the background, everything else approved | off | `--auto` |
@@ -107,11 +108,21 @@ list|search|add|core|forget|reload` and `/remember`.
 - Memory lives in `~/.minx/` (embedded Qdrant + SQLite history). The store is
   single-writer: a second concurrent minx on the same memory dir fails at
   startup.
-- Everything minx writes (images, downloads, job logs, JSONL wire logs) lands in
-  `~/.minx/output/<yyyymmdd>/`, the folder for the day the session started.
-  Startup points `~/Offline/MINX` at `~/.minx/output`, creating the symlink when
-  nothing holds that path. `--out-dir` overrides the scheme; `/save <path>`
-  writes where you say.
+- Everything minx produces lands in `~/.minx/output/<yyyymmdd>/`, the folder
+  for the day the session started: images, container downloads, job logs, JSONL
+  wire logs, and saved replies. It is also the working directory of every shell
+  command, background job, Python run, user tool, and patch, and relative paths
+  in `read_file`, `list_dir`, and `apply_patch` resolve against it, so whatever
+  a script writes or downloads lands there too. The instructions name the path,
+  so the model reaches elsewhere only by an absolute path. Startup points
+  `~/Offline/MINX` at `~/.minx/output`, creating the symlink when nothing holds
+  that path. `--out-dir` overrides the scheme.
+- `/save` writes only the last reply, as `<title>.md` in that folder; the title
+  comes from a structured-output call on the reply's content, a taken name gets
+  a numbered sibling, and a failed call falls back to a timestamp. `/save
+  <name>` skips the call and writes where you say, relative to the folder.
+  `/save all` writes the whole transcript as `transcript-<stamp>.md`, owner-only
+  like the wire log, since it is a full unredacted record of the session.
 
 ## Limits
 

@@ -47,6 +47,7 @@ def start(commands: list[str], out_dir: Path) -> Job:
             stdout=log,
             stderr=subprocess.STDOUT,
             start_new_session=True,  # detached: REPL Ctrl+C and minx exit leave it running
+            cwd=out_dir,  # whatever the job downloads or writes lands in the output folder
         )
     except BaseException:  # a spawn that never happened leaves no log behind
         log.close()

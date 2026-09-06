@@ -42,6 +42,23 @@ def test_configure_loads_rendered_tool(tmp_path):
         usertools.configure(empty)  # leave the module registry empty
 
 
+def test_user_tool_runs_in_the_output_folder(tmp_path, monkeypatch):
+    from minx.tools import builtin_tools
+
+    writer = {**_definition(), "name": "writer"}
+    code = "def run(args):\n    open('made.txt', 'w').write('x')\n    return 'ok'\n"
+    (tmp_path / "writer.py").write_text(usertools.render_tool_file(writer, code, "created test"))
+    monkeypatch.setattr(builtin_tools, "_workdir", tmp_path / "out")
+    usertools.configure(tmp_path)
+    try:
+        assert usertools.run("writer", "{}") == "ok"
+        assert (tmp_path / "out" / "made.txt").read_text() == "x"
+    finally:
+        empty = tmp_path / "empty"
+        empty.mkdir(exist_ok=True)
+        usertools.configure(empty)
+
+
 def test_strictify_nested_objects():
     schema = {
         "type": "object",

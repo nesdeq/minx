@@ -72,7 +72,7 @@ hosted runtime, and gpt-5.6 or later).
 
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
-| `--out-dir` | path | `<memory-dir>/output/<yyyymmdd>` | Writes images, downloads, job logs and wire logs here instead of the day's folder. Taken verbatim. | |
+| `--out-dir` | path | `<memory-dir>/output/<yyyymmdd>` | Everything minx produces goes here instead of the day's folder: images, downloads, job logs, wire logs, saved replies, and whatever shell commands, Python, user tools and patches write by a relative path, since they run in it. Taken verbatim. | |
 | `--memory-dir` | path | `~/.minx` | Qdrant store, mem0 history, user tools, readline history, and the output root. Single-writer: a second minx on the same directory fails at startup. | |
 | `--memory-user` | id | OS user | mem0 `user_id`. | |
 | `--stats` | flag | off | Per-turn token and cost line. | `/stats` |

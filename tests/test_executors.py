@@ -3,6 +3,7 @@ budget math, atomic patch writes, and MCP approval shapes. This module is the
 security boundary, so decline paths matter as much as success paths."""
 
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -22,6 +23,15 @@ def _shell_item(commands, timeout_ms=None, max_output_length=None, call_id="s1")
 def _patch_item(op_type, path, diff="", call_id="p1"):
     op = SimpleNamespace(type=op_type, path=str(path), diff=diff)
     return SimpleNamespace(type="apply_patch_call", call_id=call_id, operation=op)
+
+
+def _settings(tmp_path, **overrides):
+    """Settings whose output folder is the test's, since commands run in it."""
+    settings = Settings()
+    settings.out_dir = tmp_path / "out"
+    for key, value in overrides.items():
+        setattr(settings, key, value)
+    return settings
 
 
 # -- dispatch ---------------------------------------------------------------
@@ -180,28 +190,38 @@ def test_shell_decline_reports_why(monkeypatch):
     assert entry["outcome"] == {"type": "exit", "exit_code": 1}
 
 
-def test_shell_runs_commands_and_reports_exits(monkeypatch):
+def test_shell_runs_commands_and_reports_exits(monkeypatch, tmp_path):
     monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
     result = executors._shell_call(
-        _shell_item(["echo out", "printf err >&2; exit 3"]), Settings()
+        _shell_item(["echo out", "printf err >&2; exit 3"]), _settings(tmp_path)
     )
     first, second = result["output"]
     assert first["stdout"] == "out\n" and first["outcome"]["exit_code"] == 0
     assert second["stderr"] == "err" and second["outcome"]["exit_code"] == 3
 
 
-def test_shell_auto_yes_skips_the_gate(capsys):
-    settings = Settings()
-    settings.yes = True
+def test_shell_runs_in_the_output_folder(monkeypatch, tmp_path):
+    # Whatever a command writes or downloads by a relative path lands in the
+    # day's output folder, which is created for it when it does not exist yet.
+    monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
+    settings = _settings(tmp_path)
+    assert not settings.out_dir.exists()
+    result = executors._shell_call(_shell_item(["touch marker", "pwd"]), settings)
+    assert (settings.out_dir / "marker").exists()
+    assert Path(result["output"][1]["stdout"].strip()).resolve() == settings.out_dir.resolve()
+
+
+def test_shell_auto_yes_skips_the_gate(capsys, tmp_path):
+    settings = _settings(tmp_path, yes=True)
     result = executors._shell_call(_shell_item(["echo auto"]), settings)
     assert result["output"][0]["stdout"] == "auto\n"
     assert "[auto-approved]" in capsys.readouterr().out
 
 
-def test_shell_deadline_times_out_and_skips_rest(monkeypatch):
+def test_shell_deadline_times_out_and_skips_rest(monkeypatch, tmp_path):
     monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
     result = executors._shell_call(
-        _shell_item(["sleep 5", "echo nope"], timeout_ms=200), Settings()
+        _shell_item(["sleep 5", "echo nope"], timeout_ms=200), _settings(tmp_path)
     )
     first, second = result["output"]
     assert first["outcome"] == {"type": "timeout"}
@@ -209,12 +229,12 @@ def test_shell_deadline_times_out_and_skips_rest(monkeypatch):
     assert second["stdout"] == ""  # never ran; the deadline had passed
 
 
-def test_shell_output_budget_applies_per_command(monkeypatch):
+def test_shell_output_budget_applies_per_command(monkeypatch, tmp_path):
     # The API defines max_output_length per command, not as one pool shared
     # across the batch: a later command must not be starved by an earlier one.
     monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
     result = executors._shell_call(
-        _shell_item(["printf abcdefgh", "printf xyz"], max_output_length=5), Settings()
+        _shell_item(["printf abcdefgh", "printf xyz"], max_output_length=5), _settings(tmp_path)
     )
     first, second = result["output"]
     assert first["stdout"] == "abcde"
@@ -222,11 +242,11 @@ def test_shell_output_budget_applies_per_command(monkeypatch):
     assert result["max_output_length"] == 5  # echoed back per the API contract
 
 
-def test_shell_zero_timeout_is_a_bound_not_an_absence(monkeypatch):
+def test_shell_zero_timeout_is_a_bound_not_an_absence(monkeypatch, tmp_path):
     # 0 means "no time", the way max_output_length=0 means "no output"; a falsy
     # check would read it as "unset" and run the command unbounded.
     monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
-    result = executors._shell_call(_shell_item(["sleep 5"], timeout_ms=0), Settings())
+    result = executors._shell_call(_shell_item(["sleep 5"], timeout_ms=0), _settings(tmp_path))
     assert result["output"][0]["outcome"] == {"type": "timeout"}
 
 
@@ -267,24 +287,25 @@ def test_shell_auto_background_skips_the_gate(monkeypatch, tmp_path, capsys):
     assert "[auto-backgrounded]" in capsys.readouterr().out
 
 
-def test_capture_is_bounded_by_the_models_own_limit_not_the_tee(monkeypatch):
+def test_capture_is_bounded_by_the_models_own_limit_not_the_tee(monkeypatch, tmp_path):
     # The only ceiling is max_output_length. With none set the model asked for
     # everything, so nothing is withheld.
     monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
     cmd = "printf 'aaaaaaaaaaaaaaaaaaaa\\nbbbb\\n'"
-    capped = executors._shell_call(_shell_item([cmd], max_output_length=10), Settings())
+    settings = _settings(tmp_path)
+    capped = executors._shell_call(_shell_item([cmd], max_output_length=10), settings)
     assert capped["output"][0]["stdout"] == "aaaaaaaaaa"
-    whole = executors._shell_call(_shell_item([cmd]), Settings())
+    whole = executors._shell_call(_shell_item([cmd]), settings)
     assert whole["output"][0]["stdout"] == "aaaaaaaaaaaaaaaaaaaa\nbbbb\n"
 
 
-def test_interrupted_command_skips_followers(monkeypatch):
+def test_interrupted_command_skips_followers(monkeypatch, tmp_path):
     monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
     monkeypatch.setattr(
         executors, "_run_live",
-        lambda cmd, t, cap=None: ("partial", "", {"type": "exit", "exit_code": 130}, True),
+        lambda cmd, t, cap=None, cwd=None: ("partial", "", {"type": "exit", "exit_code": 130}, True),
     )
-    result = executors._shell_call(_shell_item(["one", "two"]), Settings())
+    result = executors._shell_call(_shell_item(["one", "two"]), _settings(tmp_path))
     first, second = result["output"]
     assert first["outcome"]["exit_code"] == 130
     assert second["stderr"].startswith("skipped:")
@@ -310,6 +331,18 @@ def test_patch_update_applies_and_keeps_permissions(monkeypatch, tmp_path):
     assert result["status"] == "completed"
     assert target.read_text() == "A\nb\n"
     assert (target.stat().st_mode & 0o777) == 0o640  # atomic replace kept the mode
+
+
+def test_patch_relative_path_lands_in_the_output_folder(monkeypatch, tmp_path):
+    # A path the model gives without a root is relative to the output folder,
+    # the same place its shell commands run, not to wherever minx was launched.
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: True)
+    settings = _settings(tmp_path)
+    result = executors._apply_patch_call(
+        _patch_item("create_file", "notes/todo.txt", "+hello\n+"), settings
+    )
+    assert result["status"] == "completed"
+    assert (settings.out_dir / "notes" / "todo.txt").read_text() == "hello\n"
 
 
 def test_patch_delete_removes_file(monkeypatch, tmp_path):
@@ -470,7 +503,7 @@ def test_caller_is_echoed_verbatim_on_every_output_that_carries_one(monkeypatch,
 
     call = _shell_item(["echo hi"])
     call.caller = _PROGRAM
-    assert executors._execute(call, Settings())["caller"] == _PROGRAM
+    assert executors._execute(call, _settings(tmp_path))["caller"] == _PROGRAM
 
     fn = SimpleNamespace(type="function_call", call_id="c1", name="get_local_time",
                          arguments='{"timezone": null}', caller=_PROGRAM)
@@ -489,10 +522,10 @@ def test_caller_is_echoed_verbatim_on_every_output_that_carries_one(monkeypatch,
     assert executors._execute(custom, Settings())["caller"] == _PROGRAM
 
 
-def test_a_direct_call_carries_no_caller(monkeypatch):
+def test_a_direct_call_carries_no_caller(monkeypatch, tmp_path):
     monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
     monkeypatch.setattr(ui, "confirm", lambda *a, **k: False)
-    result = executors._execute(_shell_item(["echo hi"]), Settings())
+    result = executors._execute(_shell_item(["echo hi"]), _settings(tmp_path))
     assert "caller" not in result
     fn = SimpleNamespace(type="function_call", call_id="c1", name="get_local_time",
                          arguments='{"timezone": null}')

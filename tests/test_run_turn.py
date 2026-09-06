@@ -228,6 +228,14 @@ def test_news_guidance_rides_the_tool_not_the_prompt():
     assert "grouped by theme" in tool["description"]
 
 
+def test_instructions_name_the_output_folder_as_the_working_directory():
+    # The model must know where its files land; the path is fixed for the
+    # session, so it rides the cached prefix without breaking it.
+    settings = Settings()
+    text = engine.build_request(settings, StatelessState(), [])["instructions"]
+    assert f"Your working directory is {settings.out_dir}" in text
+
+
 def test_default_instructions_carry_all_39_reasoning_modules():
     text = engine.build_request(Settings(), StatelessState(), [])["instructions"]
     assert "1. How could I devise an experiment to help solve that problem?" in text

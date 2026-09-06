@@ -269,6 +269,7 @@ def _shell_call(item, settings: Settings) -> dict:
         )
         deadline = time.monotonic() + budget if budget is not None else None
         interrupted = False
+        settings.out_dir.mkdir(parents=True, exist_ok=True)  # the commands run in it
         for cmd in commands:
             if interrupted:
                 entries.append(
@@ -284,7 +285,9 @@ def _shell_call(item, settings: Settings) -> dict:
                 entries.append({"stdout": "", "stderr": "", "outcome": {"type": "timeout"}})
                 continue
             # the API defines max_output_length per command, not as a shared pool
-            stdout, stderr, outcome, interrupted = _run_live(cmd, remaining, max_len)
+            stdout, stderr, outcome, interrupted = _run_live(
+                cmd, remaining, max_len, settings.out_dir
+            )
             stdout, stderr = _truncate_pair(stdout, stderr, max_len)
             entries.append({"stdout": stdout, "stderr": stderr, "outcome": outcome})
 
@@ -367,9 +370,12 @@ class _Stream:
 
 
 def _run_live(
-    cmd: str, timeout_s: float | None, capture_limit: int | None = None
+    cmd: str,
+    timeout_s: float | None,
+    capture_limit: int | None = None,
+    cwd: Path | None = None,
 ) -> tuple[str, str, dict, bool]:
-    """Runs one command, teeing output to the terminal while capturing it.
+    """Runs one command in cwd, teeing output to the terminal while capturing it.
 
     Reading is driven by the command's lifetime, never by end-of-pipe. A
     grandchild that inherits the pipe (`cmd &`, or a setsid escape the
@@ -388,6 +394,7 @@ def _run_live(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=True,  # its own process group, so _kill reaps children too
+        cwd=cwd,
     )
     out = _Stream(proc.stdout, capture_limit)
     err = _Stream(proc.stderr, capture_limit)
@@ -485,7 +492,9 @@ def _write_atomic(path: Path, text: str) -> None:
 
 def _apply_patch_call(item, settings: Settings) -> dict:
     op = item.operation
-    path = Path(op.path)
+    path = Path(op.path).expanduser()
+    if not path.is_absolute():
+        path = settings.out_dir / path  # generated files land in the output folder
     title = f"apply_patch {op.type} {op.path}"
     ui.show_block(getattr(op, "diff", "") or "(no diff: delete)", title)
 

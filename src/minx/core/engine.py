@@ -80,6 +80,12 @@ def build_request(settings: Settings, state, input_items: list[dict]) -> dict:
         instructions += (
             " When a reusable capability is missing, build it with create_tool."
         )
+    instructions += (
+        f" Your working directory is {settings.out_dir}: shell commands, Python, "
+        "user tools, and patches run there and relative paths resolve against "
+        "it, so everything you create or download lands there. Use an absolute "
+        "path only for a file that lives elsewhere."
+    )
     if settings.memory_digest:
         instructions += (
             "\n\n# Memory digest (persistent facts about the user)\n"

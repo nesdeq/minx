@@ -18,7 +18,9 @@ from minx.settings import Settings
 def harness(tmp_path, monkeypatch):
     """Neutralises everything main() reaches outside the process."""
     monkeypatch.setenv("HOME", str(tmp_path))
-    seen = SimpleNamespace(turns=[], flushes=0, listeners=[], loops=0, tools_dir=None)
+    seen = SimpleNamespace(
+        turns=[], flushes=0, listeners=[], loops=0, tools_dir=None, workdir=None
+    )
 
     client = SimpleNamespace(models=SimpleNamespace(retrieve=lambda model: None))
     monkeypatch.setattr(cli, "OpenAI", lambda: client)
@@ -34,6 +36,9 @@ def harness(tmp_path, monkeypatch):
     monkeypatch.setattr(
         cli.usertools, "configure",
         lambda directory, auto=False: setattr(seen, "tools_dir", directory),
+    )
+    monkeypatch.setattr(
+        cli.builtin_tools, "configure", lambda workdir: setattr(seen, "workdir", workdir)
     )
     monkeypatch.setattr(cli, "_init_readline", lambda settings: None)
     monkeypatch.setattr(cli, "_save_history", lambda path: None)
@@ -118,6 +123,12 @@ def test_repl_path_banners_loops_and_reports_the_session(harness, capsys):
 def test_usertools_directory_lives_under_the_memory_dir(harness, tmp_path):
     cli.main(["--memory-dir", str(tmp_path / "store"), "--prompt", "hi"])
     assert harness.tools_dir == tmp_path / "store" / "tools"
+
+
+def test_tools_run_in_the_sessions_output_folder(harness, tmp_path):
+    cli.main(["--out-dir", str(tmp_path / "day"), "--prompt", "hi"])
+    repl, _ = harness.turns[0]
+    assert harness.workdir == repl.settings.out_dir == tmp_path / "day"
 
 
 def test_no_usertools_skips_the_registry_entirely(harness):

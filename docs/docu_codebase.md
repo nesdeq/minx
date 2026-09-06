@@ -82,9 +82,15 @@ sit above it and never import each other.
 `~/.minx/` holds everything durable: the Qdrant store and SQLite history
 (memory), `tools/` (user tools), `history` (readline), and `output/`, whose
 `<yyyymmdd>` folder for the session's start day receives images, downloads,
-job logs, and JSONL wire logs. Startup symlinks `~/Offline/MINX` to that
-output root. `--memory-dir` moves the lot; `--out-dir` overrides the day
-folder alone.
+job logs, JSONL wire logs, and replies saved with `/save`. That folder is also
+the working directory of every subprocess minx starts (shell commands,
+background jobs, `run_python`, user tools) and the root that relative paths
+resolve against in `read_file`, `list_dir`, and `apply_patch`, so anything a
+script writes or downloads lands there; `build_request` names the path in the
+instructions so the model knows it. `builtin_tools.configure(out_dir)` at
+startup copies the path for the handlers that never see `Settings`. Startup
+symlinks `~/Offline/MINX` to the output root. `--memory-dir` moves the lot;
+`--out-dir` overrides the day folder alone.
 
 ## 3. The life of a turn
 
@@ -213,6 +219,10 @@ failure-vs-empty display distinction.
   tool creation included.
 - **Ephemeral output**: bulk the model reads once and summarizes sets
   `EPHEMERAL = True` so history is not flooded.
+- **Files land in the output folder**: a subprocess runs with
+  `cwd=settings.out_dir` (`builtin_tools.workdir()` where no `Settings` is at
+  hand) and a relative path goes through `builtin_tools.resolve_path`. A tool
+  that writes or downloads does it there; nothing invents another location.
 - **The caller round-trip**: a call the hosted programmatic runtime produced
   carries `caller = {type: program, caller_id}`, and its output must echo that
   back unchanged or the program never resumes. `executors._with_caller` does it
@@ -447,7 +457,10 @@ Also run `.venv/bin/python -m ruff check src tests` and
 - **New function tool**: section 4 checklist.
 - **New slash command**: handler in commands.py (`def _name(repl, arg)`),
   entry in `_COMMANDS`, line in `HELP`, validation that warns and leaves
-  state untouched, test in test_commands.py.
+  state untouched, test in test_commands.py. `/save` is the model for a
+  command that makes its own API call: a strict `json_schema` format so the
+  answer is never prose, usage added to `SessionUsage`, and a fallback that
+  warns and still delivers when the call fails.
 - **New CLI flag**: parse_args + build_settings in cli.py, field in
   Settings, test in test_cli.py. If it changes the request shape, prove
   byte-stability in test_cache_stability.py.

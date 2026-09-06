@@ -46,7 +46,7 @@ from minx.settings import (
     price_for,
     window_for,
 )
-from minx.tools import jobs, usertools
+from minx.tools import builtin_tools, jobs, usertools
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -309,6 +309,7 @@ def main(argv: list[str] | None = None) -> None:
     # core saves and forgets push the fresh digest straight into the prompt
     memory.set_digest_listener(lambda text: setattr(settings, "memory_digest", text))
     settings.memory_digest = memory.digest()
+    builtin_tools.configure(settings.out_dir)  # scripts run there; relative paths resolve there
     if settings.usertools:
         usertools.configure(settings.memory_dir / "tools", settings.auto)
 

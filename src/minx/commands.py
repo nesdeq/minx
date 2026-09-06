@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import datetime as dt
+import json
+import re
 import shlex
+import stat
 from pathlib import Path
 
 from openai import APIError
@@ -47,6 +51,25 @@ _COUNT_KEYS = (
     "tools",
 )
 
+# The naming call for /save: a structured reply so the stem is never prose.
+_FILENAME_INSTRUCTIONS = (
+    "Name the document you are given. Reply with a filename stem only: a few "
+    "lowercase ASCII words joined by hyphens, no extension, no path, specific "
+    "to the document's subject so it stands out in a folder of many."
+)
+_FILENAME_FORMAT = {
+    "type": "json_schema",
+    "name": "filename",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "properties": {"stem": {"type": "string"}},
+        "required": ["stem"],
+        "additionalProperties": False,
+    },
+}
+_SLUG_RE = re.compile(r"[^a-z0-9]+")
+
 HELP = """\
 /help                       this text
 /exit, /quit                leave (Ctrl+D works too)
@@ -81,7 +104,11 @@ HELP = """\
 /usage                      session totals
 /id                         state, response ids, cache key
 /json [on|off]              JSONL request/response logging
-/save <path>                write the transcript to a file
+/save [name]                write the last reply to the output folder as
+                            <title>.md, titled by the model; a name puts it
+                            where you say
+/save all                   write the whole transcript to the output folder as
+                            transcript-<stamp>.md, readable by you alone
 """
 
 
@@ -482,14 +509,72 @@ def _json(repl, arg: str):
     ui.info(f"JSON logging: {'on' if repl.settings.log_json else 'off'}")
 
 
-def _save(repl, arg: str):
-    if not arg:
-        ui.warn("usage: /save <path>")
+def _name_reply(repl, reply: str) -> str:
+    """Filename stem the model picks for the reply; a failed call warns and
+    yields a timestamp stem, so the save itself never depends on the API."""
+    try:
+        response = repl.client.responses.create(
+            model=repl.settings.model,
+            instructions=_FILENAME_INSTRUCTIONS,
+            input=reply,
+            text={"format": _FILENAME_FORMAT},
+            store=False,
+        )
+        repl.usage.add(response.usage, repl.settings.model, 0, 0)
+        raw = json.loads(response.output_text)["stem"]
+        stem = _SLUG_RE.sub("-", raw.lower().removesuffix(".md")).strip("-")
+    except (APIError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        ui.warn(f"could not name the reply ({exc}); using a timestamp")
+        stem = ""
+    return stem or f"reply-{_stamp()}"
+
+
+def _unclaimed(path: Path) -> Path:
+    """The path itself, or its first numbered sibling when it is already taken."""
+    candidate, n = path, 1
+    while candidate.exists():
+        n += 1
+        candidate = path.with_name(f"{path.stem}-{n}{path.suffix}")
+    return candidate
+
+
+def _stamp() -> str:
+    return dt.datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
+
+
+def _save_transcript(repl) -> None:
+    """The whole session as markdown, under a stamped name nobody else can read."""
+    if not repl.transcript:
+        ui.warn("no transcript to save yet")
         return
-    path = Path(arg).expanduser()
-    lines = [f"{who}: {text}\n\n" for who, text in repl.transcript]
-    path.write_text("".join(lines), encoding="utf-8")
+    path = _unclaimed(repl.settings.out_dir / f"transcript-{_stamp()}.md")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # a full unredacted record, like the wire log: owner-only from the first byte
+    path.touch(mode=stat.S_IRUSR | stat.S_IWUSR, exist_ok=False)
+    path.write_text(
+        "".join(f"## {who}\n\n{text.rstrip()}\n\n" for who, text in repl.transcript),
+        encoding="utf-8",
+    )
     ui.status(f"transcript saved to {path}")
+
+
+def _save(repl, arg: str):
+    if arg == "all":
+        _save_transcript(repl)
+        return
+    reply = next((text for who, text in reversed(repl.transcript) if who == "minx"), None)
+    if reply is None:
+        ui.warn("no reply to save yet")
+        return
+    if arg:
+        path = Path(arg).expanduser()
+        if not path.is_absolute():
+            path = repl.settings.out_dir / path
+    else:
+        path = _unclaimed(repl.settings.out_dir / f"{_name_reply(repl, reply)}.md")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(reply if reply.endswith("\n") else reply + "\n", encoding="utf-8")
+    ui.status(f"last reply saved to {path}")
 
 
 _COMMANDS = {

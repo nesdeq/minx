@@ -53,7 +53,7 @@ FUNCTION_DEFINITIONS: list[dict] = [
         "parameters": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "Absolute or cwd-relative path."},
+                "path": {"type": "string", "description": "Absolute path, or relative to the output folder."},
                 "start_line": {
                     "type": ["integer", "null"],
                     "description": "1-based first line to include; null starts at the top.",
@@ -75,7 +75,7 @@ FUNCTION_DEFINITIONS: list[dict] = [
         "parameters": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "Absolute or cwd-relative path."},
+                "path": {"type": "string", "description": "Absolute path, or relative to the output folder."},
             },
             "required": ["path"],
             "additionalProperties": False,
@@ -126,10 +126,34 @@ PYTHON_TOOL_DEFINITION: dict = {
     "description": (
         "Run a Python script on the user's machine and get back stdout, stderr and "
         "the exit code. Send raw Python source as the tool input, no markdown fences. "
+        "It runs in the output folder, so relative paths land there. "
         "The user must approve every run, and runs it to completion; they can "
         "interrupt it themselves. Use the shell tool for work you want backgrounded."
     ),
 }
+
+_workdir: Path | None = None
+
+
+def configure(workdir: Path) -> None:
+    """Sets the output folder relative paths resolve against and scripts run in."""
+    global _workdir
+    _workdir = workdir
+
+
+def workdir() -> Path | None:
+    """The output folder scripts run in, created on demand; None when unconfigured."""
+    if _workdir is not None:
+        _workdir.mkdir(parents=True, exist_ok=True)
+    return _workdir
+
+
+def resolve_path(raw: str) -> Path:
+    """An absolute path stands; a relative one resolves against the output folder."""
+    path = Path(raw).expanduser()
+    if path.is_absolute() or _workdir is None:
+        return path
+    return _workdir / path
 
 
 def _get_local_time(args: dict) -> str:
@@ -139,7 +163,7 @@ def _get_local_time(args: dict) -> str:
 
 
 def _read_file(args: dict) -> str:
-    text = Path(args["path"]).expanduser().read_text(encoding="utf-8")
+    text = resolve_path(args["path"]).read_text(encoding="utf-8")
     start, end = args.get("start_line"), args.get("end_line")
     if start is None and end is None:
         return text
@@ -152,7 +176,7 @@ def _read_file(args: dict) -> str:
 
 
 def _list_dir(args: dict) -> str:
-    entries = sorted(Path(args["path"]).expanduser().iterdir())
+    entries = sorted(resolve_path(args["path"]).iterdir())
     return "\n".join(e.name + ("/" if e.is_dir() else "") for e in entries) or "(empty)"
 
 
@@ -275,7 +299,11 @@ def run_python(code: str) -> str:
     """
     try:
         proc = subprocess.run(
-            [sys.executable, "-c", code], capture_output=True, text=True, check=False
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=workdir(),  # whatever the script writes lands in the output folder
         )
     except (OSError, ValueError) as exc:
         return f"error: the script could not be run: {type(exc).__name__}: {exc}"

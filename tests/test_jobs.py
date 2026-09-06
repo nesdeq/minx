@@ -26,6 +26,14 @@ def test_job_runs_detached_and_logs(tmp_path, monkeypatch):
     assert "exit 0" in jobs.describe(job)
 
 
+def test_job_runs_in_the_output_folder(tmp_path, monkeypatch):
+    # A backgrounded download lands in the day's folder, not wherever minx was launched.
+    monkeypatch.setattr(ui, "status", lambda msg: None)
+    job = jobs.start(["touch marker"], tmp_path)
+    _wait(job)
+    assert (tmp_path / "marker").exists()
+
+
 def test_check_job_reports_and_caps(tmp_path, monkeypatch):
     monkeypatch.setattr(ui, "status", lambda msg: None)
     job = jobs.start(["echo hello-marker"], tmp_path)

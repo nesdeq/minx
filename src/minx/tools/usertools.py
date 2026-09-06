@@ -57,8 +57,9 @@ CREATE_TOOL_DEFINITION: dict = {
                 "type": "string",
                 "description": (
                     "Python source defining run(args: dict) -> str. Runs in a "
-                    "fresh subprocess under minx's interpreter, so the standard "
-                    "library and minx's installed dependencies are importable; "
+                    "fresh subprocess under minx's interpreter, inside the output "
+                    "folder, so the standard library and minx's installed "
+                    "dependencies are importable and relative paths land there; "
                     "prefer the standard library so the tool stays portable. "
                     "The return value is shown to you."
                 ),
@@ -325,6 +326,7 @@ def run(name: str, arguments: str) -> str:
             capture_output=True,
             text=True,
             check=False,  # the caller reports the exit code to the model
+            cwd=builtin_tools.workdir(),  # a tool's files land in the output folder
         )
     except (OSError, ValueError) as exc:
         return f"error: tool {name!r} could not be run: {type(exc).__name__}: {exc}"

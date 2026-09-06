@@ -2,7 +2,12 @@
 validator that accepts a bad value corrupts the request shape for the rest of
 the session. Bad input must warn and leave settings untouched."""
 
+import json
+import stat
 from types import SimpleNamespace
+
+import httpx2
+from openai import APIError
 
 from minx import commands, memory
 from minx.core.conversation import SessionUsage, StatelessState
@@ -71,6 +76,7 @@ def test_unknown_home_directory_is_reported_not_raised(capsys):
     # Path.expanduser raises RuntimeError for an unknown ~user, which is in none
     # of the usual except clauses; a typo must not end the session.
     repl = _repl()
+    repl.transcript = [("minx", "a reply")]  # so /save reaches the path
     for line in ("/attach ~nosuchuser123456xyz/x.png", "/save ~nosuchuser123456xyz/t.txt"):
         assert commands.handle(repl, line) is True
     assert "✗" in capsys.readouterr().out
@@ -346,12 +352,114 @@ def test_compact_empty_history_short_circuits(capsys):
     assert "history is empty" in capsys.readouterr().out
 
 
-def test_save_writes_transcript(tmp_path):
+class _NamingClient:
+    """Scripts the /save naming call: records the request, answers a stem."""
+
+    def __init__(self, stem="Rust Borrow Checker!", raw=None, error=None):
+        self.sent: dict = {}
+        holder = self
+        answer = json.dumps({"stem": stem}) if raw is None else raw
+
+        class _Responses:
+            @staticmethod
+            def create(**kwargs):
+                holder.sent = kwargs
+                if error is not None:
+                    raise error
+                return SimpleNamespace(output_text=answer, usage=None)
+
+        self.responses = _Responses
+
+
+def _saving_repl(tmp_path, client=None):
     repl = _repl()
-    repl.transcript = [("you", "hi"), ("minx", "hello")]
-    target = tmp_path / "t.txt"
-    commands.handle(repl, f"/save {target}")
-    assert target.read_text() == "you: hi\n\nminx: hello\n\n"
+    repl.settings.out_dir = tmp_path / "out"
+    repl.client = client or _NamingClient()
+    repl.transcript = [("you", "q1"), ("minx", "first"), ("you", "q2"), ("minx", "the last reply")]
+    return repl
+
+
+def test_save_bare_writes_only_the_last_reply_under_a_model_chosen_name(tmp_path, capsys):
+    repl = _saving_repl(tmp_path)
+    commands.handle(repl, "/save")
+    target = tmp_path / "out" / "rust-borrow-checker.md"
+    assert target.read_text() == "the last reply\n"  # not the transcript, not "first"
+    assert str(target) in capsys.readouterr().out
+    sent = repl.client.sent
+    assert sent["input"] == "the last reply" and sent["store"] is False
+    assert sent["model"] == repl.settings.model
+    assert sent["text"]["format"]["type"] == "json_schema" and sent["text"]["format"]["strict"]
+    assert repl.usage.calls == 1  # the naming call counts toward the session
+
+
+def test_save_numbers_a_name_already_taken(tmp_path):
+    repl = _saving_repl(tmp_path)
+    commands.handle(repl, "/save")
+    commands.handle(repl, "/save")
+    commands.handle(repl, "/save")
+    names = sorted(p.name for p in (tmp_path / "out").iterdir())
+    assert names == ["rust-borrow-checker-2.md", "rust-borrow-checker-3.md", "rust-borrow-checker.md"]
+
+
+def test_save_named_writes_where_told_and_never_asks_the_model(tmp_path):
+    repl = _saving_repl(tmp_path)
+    commands.handle(repl, "/save notes.md")  # relative: under the output folder
+    assert (tmp_path / "out" / "notes.md").read_text() == "the last reply\n"
+    elsewhere = tmp_path / "elsewhere" / "keep.md"
+    commands.handle(repl, f"/save {elsewhere}")  # absolute: taken as given
+    assert elsewhere.read_text() == "the last reply\n"
+    assert repl.client.sent == {}  # no naming call for a named save
+
+
+def test_save_with_no_reply_yet_warns(tmp_path, capsys):
+    repl = _saving_repl(tmp_path)
+    repl.transcript = [("you", "hi")]
+    commands.handle(repl, "/save")
+    assert "no reply to save" in capsys.readouterr().out
+    assert not (tmp_path / "out").exists()
+
+
+def test_save_falls_back_to_a_timestamp_when_naming_fails(tmp_path, capsys):
+    request = httpx2.Request("POST", "https://api.openai.com/v1/responses")
+    for client in (
+        _NamingClient(error=APIError("boom", request, body=None)),
+        _NamingClient(raw="not json at all"),
+    ):
+        repl = _saving_repl(tmp_path, client)
+        commands.handle(repl, "/save")
+        assert "could not name the reply" in capsys.readouterr().out
+    saved = sorted((tmp_path / "out").glob("reply-*.md"))
+    assert saved and all(p.read_text() == "the last reply\n" for p in saved)
+
+
+def test_save_all_writes_the_whole_transcript_stamped_and_private(tmp_path, capsys):
+    repl = _saving_repl(tmp_path)
+    commands.handle(repl, "/save all")
+    saved = list((tmp_path / "out").glob("transcript-*.md"))
+    assert len(saved) == 1
+    body = saved[0].read_text()
+    assert body == "## you\n\nq1\n\n## minx\n\nfirst\n\n## you\n\nq2\n\n## minx\n\nthe last reply\n\n"
+    mode = saved[0].stat().st_mode & 0o777
+    assert mode & stat.S_IRUSR and not mode & (stat.S_IRWXG | stat.S_IRWXO)  # owner only
+    assert repl.client.sent == {}  # the transcript is never sent for naming
+    assert str(saved[0]) in capsys.readouterr().out
+    commands.handle(repl, "/save all")  # a second save inside the same second
+    assert len(list((tmp_path / "out").glob("transcript-*.md"))) == 2
+
+
+def test_save_all_with_no_transcript_warns(tmp_path, capsys):
+    repl = _saving_repl(tmp_path)
+    repl.transcript = []
+    commands.handle(repl, "/save all")
+    assert "no transcript to save" in capsys.readouterr().out
+    assert not (tmp_path / "out").exists()
+
+
+def test_save_keeps_a_reply_that_already_ends_in_a_newline(tmp_path):
+    repl = _saving_repl(tmp_path)
+    repl.transcript = [("minx", "done\n")]
+    commands.handle(repl, "/save exact.md")
+    assert (tmp_path / "out" / "exact.md").read_text() == "done\n"
 
 
 def test_json_toggle_and_id(capsys):

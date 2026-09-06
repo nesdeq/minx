@@ -1,4 +1,7 @@
-"""read_file bounds and the calc evaluator's arithmetic-only sandbox."""
+"""read_file bounds, output-folder path resolution, and the calc evaluator's
+arithmetic-only sandbox."""
+
+from pathlib import Path
 
 import pytest
 
@@ -18,6 +21,37 @@ def test_read_file_zero_and_negative_start_clamp_to_top(tmp_path):
     assert _read(tmp_path, -3, 2) == "L1\nL2\n"       # negative does not index from end
     assert _read(tmp_path, 2, "null") == "L2\nL3\nL4\nL5\n"
     assert _read(tmp_path, 2, -1) == "L2\nL3\nL4\nL5\n"  # negative end clamps to EOF
+
+
+def test_relative_paths_resolve_against_the_output_folder(tmp_path, monkeypatch):
+    # The model's shell runs in the output folder, so a relative path here must
+    # name the same file it would there; an absolute path is left alone.
+    monkeypatch.setattr(bt, "_workdir", tmp_path / "out")
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "f.txt").write_text("inside\n")
+    elsewhere = tmp_path / "elsewhere.txt"
+    elsewhere.write_text("outside\n")
+    assert bt.call_function(
+        "read_file", '{"path": "f.txt", "start_line": null, "end_line": null}'
+    ) == "inside\n"
+    assert bt.call_function(
+        "read_file", f'{{"path": "{elsewhere}", "start_line": null, "end_line": null}}'
+    ) == "outside\n"
+    assert bt.call_function("list_dir", '{"path": "."}') == "f.txt"
+
+
+def test_unconfigured_workdir_leaves_relative_paths_to_the_process(monkeypatch):
+    monkeypatch.setattr(bt, "_workdir", None)
+    assert bt.resolve_path("x/y.txt") == Path("x/y.txt")
+    assert bt.workdir() is None
+
+
+def test_run_python_writes_into_the_output_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(bt, "_workdir", tmp_path / "out")
+    assert not (tmp_path / "out").exists()  # created for the run
+    out = bt.run_python("open('made.txt', 'w').write('x')")
+    assert "exit_code: 0" in out
+    assert (tmp_path / "out" / "made.txt").read_text() == "x"
 
 
 def test_read_file_missing_returns_error():
