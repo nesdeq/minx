@@ -1,0 +1,140 @@
+"""Markdown to Pango markup, block signatures, and language names."""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+
+from minx.gtk import markup
+
+
+def first_inline(text: str, monospace: str = "Geist Mono") -> str:
+    [paragraph] = markup.parse(text)
+    return markup.inline(paragraph.children[0], monospace)
+
+
+def test_inline_styles():
+    assert first_inline("**b** *i* _u_ ~~s~~ `c<d>`") == (
+        '<b>b</b> <i>i</i> <i>u</i> <s>s</s> '
+        '<span font_family="Geist Mono" background="#8080802e">c&lt;d&gt;</span>'
+    )
+
+
+def test_code_in_nested_styles_and_links_uses_the_family_escaped():
+    assert first_inline('**`a`** [`b`](https://x)', 'Mono "Q" & Co') == (
+        '<b><span font_family="Mono &quot;Q&quot; &amp; Co" background="#8080802e">a</span></b> '
+        '<a href="https://x"><span font_family="Mono &quot;Q&quot; &amp; Co" background="#8080802e">b</span></a>'
+    )
+
+
+def test_text_and_raw_html_are_escaped():
+    assert first_inline('a & <b>"x"</b>') == "a &amp; &lt;b&gt;&quot;x&quot;&lt;/b&gt;"
+
+
+def test_single_newlines_stay_line_breaks():
+    assert first_inline("one\ntwo  \nthree") == "one\ntwo\nthree"
+
+
+def test_safe_links_are_links():
+    assert first_inline('[a "b"](https://x.y/?q=1&r=2)') == (
+        '<a href="https://x.y/?q=1&amp;r=2">a &quot;b&quot;</a>'
+    )
+
+
+@pytest.mark.parametrize("url", ["ftp://x", "relative/path", "irc://x"])
+def test_other_link_schemes_render_as_their_label(url):
+    assert first_inline(f"[label]({url})") == "label"
+
+
+@pytest.mark.parametrize("url", ["javascript:alert(1)", "file:///etc/passwd", "vbscript:x", "data:text/html,x"])
+def test_dangerous_targets_never_become_links(url):
+    assert "<a" not in first_inline(f"[label]({url})")
+
+
+def test_an_empty_link_label_shows_its_target():
+    assert first_inline("[](mailto:a@b.c)") == '<a href="mailto:a@b.c">mailto:a@b.c</a>'
+
+
+def test_images_render_as_their_alt_text():
+    assert first_inline("![a cat](https://img/cat.png)") == '<a href="https://img/cat.png">a cat</a>'
+
+
+def test_safe_href_refuses_non_strings_and_bad_urls():
+    assert markup.safe_href(None) is None
+    assert markup.safe_href("http://[::1") is None
+
+
+def test_signatures_track_content():
+    first = [markup.signature(node) for node in markup.parse("# t\n\npara one")]
+    again = [markup.signature(node) for node in markup.parse("# t\n\npara one")]
+    grown = [markup.signature(node) for node in markup.parse("# t\n\npara one two")]
+    assert first == again
+    assert first[0] == grown[0]
+    assert first[1] != grown[1]
+
+
+def test_signatures_see_a_paragraph_turn_into_a_table():
+    before = markup.parse("| a | b |")
+    after = markup.parse("| a | b |\n|---|--:|\n| 1 | 2 |")
+    assert before[0].type == "paragraph"
+    assert after[0].type == "table"
+    assert markup.signature(before[0]) != markup.signature(after[0])
+
+
+def test_ordered_list_numbering():
+    [plain] = markup.parse("1. a\n1. b")
+    [started] = markup.parse("7) a\n8) b")
+    assert markup.ordered_start(plain) == 1
+    assert markup.ordered_start(started) == 7
+    assert [item.markup for item in started.children] == [")", ")"]
+
+
+def test_cell_alignment():
+    [table] = markup.parse("| l | c | r | d |\n|:--|:-:|--:|---|\n| 1 | 2 | 3 | 4 |")
+    header = table.children[0].children[0]
+    assert [markup.cell_xalign(cell) for cell in header.children] == [0.0, 0.5, 1.0, 0.0]
+
+
+@pytest.mark.parametrize(
+    ("info", "language"),
+    [("py", "python3"), ("Python extra", "python3"), ("bash", "sh"), ("rust", "rust"), ("", "")],
+)
+def test_fence_languages(info, language):
+    assert markup.fence_language(info) == language
+
+
+@pytest.mark.parametrize(
+    ("title", "language"),
+    [
+        ("python", "python3"),
+        ("shell", "sh"),
+        ("apply_patch update_file a.py", "diff"),
+        ("create_tool: create weather", "python3"),
+        ("MCP docs -> search", "json"),
+        ("job 3 (exit 0, 2s)", None),
+    ],
+)
+def test_block_languages(title, language):
+    assert markup.block_language(title) == language
+
+
+MARKUP_CASES = [
+    "**bold *nested* `code`** [x](https://a?b=<c>&d='e') ~~s~~ <i>raw</i>",
+    "*unclosed **mixed_ \\* \\_ &amp; &#x27; " + chr(0x202E),
+    "| a | **b** |\n|---|---|\n| `|` | [l](https://x) |",
+]
+
+
+@pytest.mark.parametrize("text", MARKUP_CASES)
+def test_markup_parses_in_pango(text):
+    gi = pytest.importorskip("gi")
+    gi.require_version("Pango", "1.0")
+    from gi.repository import Pango
+
+    for node in markup.parse(text):
+        for inline in (n for n in node.walk() if n.type == "inline"):
+            text = markup.inline(inline, 'Mono "Q" & Co')
+            # links are GtkLabel's own markup; the label hands Pango spans in their place
+            spans = re.sub(r'<a href="[^"]*">', "<span>", text).replace("</a>", "</span>")
+            Pango.parse_markup(spans, -1, "\0")

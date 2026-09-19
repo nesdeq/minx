@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "minx"
 dynamic = ["version"]
-description = "Gold-standard OpenAI Responses API chat harness for the terminal"
+description = "Gold-standard OpenAI Responses API chat harness, in a GTK4 window or the terminal"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -19,6 +19,9 @@ dependencies = [
     # extras: fastembed for BM25 keyword search; nlp: spaCy for entity linking
     # (the en_core_web_sm model is a separate download, see README setup)
     "mem0ai[extras,nlp]>=2.0.19",
+    # the window renders replies with it; 4.2.0 is what that renderer is verified against.
+    # PyGObject and the GTK stack come from the system, see README setup
+    "markdown-it-py>=4.2",
 ]
 
 [project.optional-dependencies]
@@ -26,13 +29,22 @@ dependencies = [
 dev = ["pytest==9.1.*", "ruff==0.16.*", "mypy==2.3.*"]
 
 [project.scripts]
-minx = "minx.cli:main"
+minx = "minx.launch:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"minx.gtk" = ["style.css", "icons/hicolor/*/apps/*.svg"]
+
 [tool.setuptools.dynamic]
 version = {attr = "minx.__version__"}
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+filterwarnings = [
+    "ignore::DeprecationWarning:gi\\.",  # PyGObject's own internals, not calls made here
+]
 
 [tool.ruff]
 target-version = "py310"
@@ -69,6 +81,11 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
+"src/minx/gtk/*" = [
+    "S101",     # asserts state the type checker cannot see through gi's objects
+    "PLR0913",  # the panel and the row helpers take one argument per control
+    "TRY301",   # a query answers its own failures as data, so the raise stays where the check is
+]
 "tests/*" = [
     "S101",  # asserts are what a test is
     "S311",  # fuzzing wants a fast PRNG, not a cryptographic one
@@ -77,3 +94,6 @@ ignore = [
 [tool.mypy]
 # pragmatic: duck-typed SDK objects and stubless deps (feedparser, mem0)
 ignore_missing_imports = true
+# gi ships no stubs, so every widget is Any and what is left to check is our own
+# annotations against untyped objects; ruff covers the window instead
+exclude = "^src/minx/gtk/"

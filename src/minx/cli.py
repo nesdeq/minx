@@ -58,6 +58,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "generation, local shell, apply_patch, code interpreter, file search, "
         "remote MCP, and stateless (store=false) threading with mem0 memory.",
     )
+    p.add_argument("--cli", action="store_true",
+                   help="run in this terminal instead of opening the GTK window")
     p.add_argument("--model", help=f"model id (default {DEFAULT_MODEL})")
     p.add_argument("--prompt", help="one-shot prompt: run a single turn and exit")
     p.add_argument("--system",

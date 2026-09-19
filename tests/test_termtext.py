@@ -1,0 +1,92 @@
+"""Command output filtering: escapes, carriage returns, controls, chunk invariance."""
+
+from __future__ import annotations
+
+import random
+
+import pytest
+
+from minx.gtk.termtext import TermFilter, TermText
+
+
+def render(chunks: list[str]) -> str:
+    """The text a view shows after the chunks."""
+    lines = [""]
+
+    def insert(text: str) -> None:
+        for index, piece in enumerate(text.split("\n")):
+            if index:
+                lines.append("")
+            lines[-1] += piece
+
+    def clear_line() -> None:
+        lines[-1] = ""
+
+    term = TermText(insert, clear_line)
+    for chunk in chunks:
+        term.feed(chunk)
+    term.finish()
+    return "\n".join(lines)
+
+
+SAMPLE = (
+    "\x1b[1;31mred\x1b[0m plain\r\n"
+    "\x1b]0;title\x07\x1b]8;;https://x\x1b\\link\x1b]8;;\x1b\\ done\n"
+    "10%\r50%\r100%\n"
+    "\x1b(Bcharset\x1b7saved\x1b8\n"
+    "tab\there\x00\x07\x9b" + chr(0x202E) + "tail"
+)
+EXPECTED = "red plain\nlink done\n100%\ncharsetsaved\ntab\theretail"
+
+
+def test_escapes_and_controls_are_dropped():
+    assert render([SAMPLE]) == EXPECTED
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_any_chunking_renders_alike(seed):
+    rng = random.Random(seed)
+    cuts = sorted(rng.sample(range(1, len(SAMPLE)), rng.randint(1, len(SAMPLE) // 2)))
+    chunks = [SAMPLE[a:b] for a, b in zip([0, *cuts], [*cuts, len(SAMPLE)], strict=True)]
+    assert render(chunks) == EXPECTED
+
+
+def test_a_split_escape_is_held_until_it_completes():
+    term = TermFilter()
+    assert term.feed("a\x1b[3") == [("text", "a")]
+    assert term.feed("1mb") == [("text", "b")]
+
+
+def test_a_terminator_split_off_holds_its_whole_string_command():
+    term = TermFilter()
+    assert term.feed("a\x1b]8;;https://x\x1b") == [("text", "a")]
+    assert term.feed("\\link\x1b[0m\x1b") == [("text", "link")]
+    assert term.feed("7") == []
+
+
+def test_an_unterminated_string_command_is_released_as_text_at_the_end():
+    term = TermFilter()
+    assert term.feed("x\x1b]0;never ends") == [("text", "x")]
+    assert term.finish() == [("text", "]0;never ends")]
+
+
+def test_osc_introducer_is_not_mistaken_for_a_short_escape():
+    assert TermFilter().feed("\x1b]0;t") == []
+
+
+def test_carriage_return_rewrites_the_line():
+    assert render(["downloading 1%\rdownloading 99%\rdone"]) == "done"
+
+
+def test_crlf_split_across_chunks_is_a_newline():
+    assert render(["line\r", "\nnext"]) == "line\nnext"
+
+
+def test_a_bare_return_before_a_newline_keeps_the_line():
+    assert render(["kept\r\n"]) == "kept\n"
+    assert render(["kept\r", "\n"]) == "kept\n"
+
+
+def test_joiners_survive():
+    coder = chr(0x1F469) + chr(0x200D) + chr(0x1F4BB)
+    assert render([coder]) == coder

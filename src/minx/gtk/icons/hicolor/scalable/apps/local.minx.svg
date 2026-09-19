@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="face" x1="0" y1="14" x2="0" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#c061cb"/>
+      <stop offset="1" stop-color="#9141ac"/>
+    </linearGradient>
+    <linearGradient id="side" x1="10" y1="0" x2="118" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#613583"/>
+      <stop offset="0.5" stop-color="#813d9c"/>
+      <stop offset="1" stop-color="#613583"/>
+    </linearGradient>
+  </defs>
+  <path transform="translate(0 8)" fill="url(#side)" stroke="url(#side)" stroke-width="4" stroke-linejoin="round"
+        d="M30 18H98A18 18 0 0 1 116 36V76A18 18 0 0 1 98 94H56L30 110L36 94H30A18 18 0 0 1 12 76V36A18 18 0 0 1 30 18Z"/>
+  <path fill="url(#face)" stroke="url(#face)" stroke-width="4" stroke-linejoin="round"
+        d="M30 18H98A18 18 0 0 1 116 36V76A18 18 0 0 1 98 94H56L30 110L36 94H30A18 18 0 0 1 12 76V36A18 18 0 0 1 30 18Z"/>
+  <path d="M30 19H98" fill="none" stroke="#ffffff" stroke-opacity="0.3" stroke-width="2" stroke-linecap="round"/>
+  <g transform="translate(0 2)" opacity="0.35">
+    <path d="M38 42L56 56L38 70" fill="none" stroke="#613583" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="66" y="64" width="28" height="10" rx="5" fill="#613583"/>
+  </g>
+  <path d="M38 42L56 56L38 70" fill="none" stroke="#ffffff" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="66" y="64" width="28" height="10" rx="5" fill="#ffffff"/>
+</svg>

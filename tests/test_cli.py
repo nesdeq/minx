@@ -24,6 +24,16 @@ def test_defaults_match_settings_dataclass():
     assert s.effort == d.effort and s.auto_compact_threshold == d.auto_compact_threshold
 
 
+def test_cli_is_a_mode_switch_no_setting_reads():
+    # the launcher dispatches on it; the parser carries it so --help lists it
+    # and the CLI swallows it instead of failing on an unknown flag
+    args = cli.parse_args(["--cli", "--effort", "low"])
+    assert args.cli is True and args.effort == "low"
+    assert cli.parse_args([]).cli is False
+    plain, switched = _settings([]), _settings(["--cli"])
+    assert switched.model == plain.model and switched.enabled_tools == plain.enabled_tools
+
+
 def test_core_flags_map():
     s = _settings([
         "--model", "gpt-5.4", "--effort", "high", "--verbosity", "medium",

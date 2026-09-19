@@ -1,4 +1,4 @@
-from minx.cli import main
+from minx.launch import main
 
 if __name__ == "__main__":
     main()

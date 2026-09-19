@@ -9,8 +9,9 @@ canon is section 4; the memory design is section 5. References:
 
 ## 1. What minx is, and the decisions that shape it
 
-minx is a terminal chat harness driving the OpenAI Responses API
-(`gpt-5.6-luna` default) with streaming, tools, and persistent memory. It is
+minx is a chat harness driving the OpenAI Responses API (`gpt-5.6-luna`
+default) with streaming, tools, and persistent memory, in a GTK4 window by
+default and in the terminal under `--cli`. It is
 deliberately a direct `client.responses` consumer, not an Agents SDK app:
 one model call plus app-owned logic is the whole loop, and the SDK's good
 patterns (approval gates, error strings back to the model,
@@ -47,6 +48,7 @@ Five decisions define the architecture; every module serves at least one:
 
 ```
 src/minx/
+├── launch.py        the minx command: the window, or the terminal REPL under --cli
 ├── cli.py           argv -> Settings, startup checks, memory init, REPL loop
 ├── commands.py      /slash commands: session control without leaving the REPL
 ├── settings.py      Settings dataclass, parameter vocabularies, price/window tables
@@ -66,9 +68,24 @@ src/minx/
 │   ├── apply_patch.py   V4A diff engine
 │   ├── jobs.py          backgrounded shell jobs (detached, logged, reaped)
 │   └── news.py          fetch_news over curated RSS feeds (the !news bangs)
-└── memory/
-    ├── __init__.py      facade: lock, tool entry points, digest listener, retention
-    └── backends.py      Mem0Memory: tiered entries on embedded Qdrant
+├── memory/
+│   ├── __init__.py      facade: lock, tool entry points, digest listener, retention
+│   └── backends.py      Mem0Memory: tiered entries on embedded Qdrant
+└── gtk/
+    ├── app.py           the Adwaita application, actions, accelerators
+    ├── window.py        session lifecycle, event routing, close and restart
+    ├── backend.py       spawns the minx child, reads its events and stderr
+    ├── bridge.py        runs inside that child: ui binding, gates, REPL input
+    ├── chat.py          conversation rows and scroll-follow
+    ├── composer.py      message box, input history, attachment chips
+    ├── settings.py      the sidebar; every control runs one slash command
+    ├── dialogs.py       memory, jobs, system prompt, stderr, save, shortcuts, about
+    ├── widgets.py       shared labels, rows, code and terminal views
+    ├── markdown.py      markdown blocks as widgets, incremental while streaming
+    ├── markup.py        markdown to Pango markup and block signatures (pure)
+    ├── termtext.py      command output filter: escapes, carriage returns (pure)
+    ├── zoom.py          text zoom over GNOME's own text scaling
+    └── layout.py        the sizes chosen for the window
 ```
 
 The import graph is acyclic and has two poles. `settings.py` imports nothing
@@ -78,6 +95,18 @@ all terminal output funnels through one module. `core/content.py` and
 `core/engine.py` is the hub: it reaches events, conversation, toolkit, stores,
 executors and memory, and none of them reach back. `cli.py` and `commands.py`
 sit above it and never import each other.
+
+`launch.py` is the whole of the variant choice: `--cli` sends argv to
+`cli.main`, anything else to `gtk/app.py`, and both parse it with the same
+`cli.parse_args`. `gtk/` imports the harness; nothing in the harness imports
+`gtk/`. The window then runs minx in a child process of the same interpreter:
+`gtk/backend.py` spawns `gtk/bridge.py`, which rebinds `ui`'s output and gate
+functions to JSON lines on a pipe and hands `cli` an `input()` that reads GUI
+lines, so startup, argv parsing, command dispatch, exit codes and Ctrl+C all
+stay in minx and the window is never a second implementation of the harness.
+The price is that the bridge reaches into internals (`cli._init_readline`,
+`commands._COMMANDS`, `executors._run_live`, `engine.build_request`,
+`events.render_stream`); `tests/test_bridge.py` pins every one of them.
 
 `~/.minx/` holds everything durable: the Qdrant store and SQLite history
 (memory), `tools/` (user tools), `history` (readline), and `output/`, whose
@@ -442,6 +471,10 @@ any change must keep:
   typed at the prompt (a bad command, a dying turn, Ctrl+C) ends the session.
 - **The wire log** (`test_wire_log.py`): an MCP bearer token is redacted from
   the log and never from the live request, and the file is owner-only.
+- **The window** (`test_bridge.py`, `test_backend.py`, `test_widgets.py`,
+  `test_zoom.py`, `test_markup.py`, `test_termtext.py`): the bridge's rebinding
+  of minx internals and its protocol, the spawn and its failure modes, and the
+  widgets on a real display. The display-bound files skip where there is none.
 
 Known gaps, so nobody reads the suite as wider than it is: `Mem0Memory.__init__`
 and `close()` are uncovered, because the tests build the backend through
@@ -450,7 +483,9 @@ dict, the env vars set before the import, the warmup search, and the client
 shutdown) is only ever exercised live.
 
 Also run `.venv/bin/python -m ruff check src tests` and
-`.venv/bin/python -m mypy src/minx`; both are clean and must stay so.
+`.venv/bin/python -m mypy src/minx`; both are clean and must stay so. mypy
+skips `src/minx/gtk`: gi ships no stubs, so every widget is `Any` and what is
+left to check is our annotations against untyped objects.
 
 ## 9. Recipes
 
@@ -500,6 +535,12 @@ Also run `.venv/bin/python -m ruff check src tests` and
   displaced-rival warning the REPL prints.
 - `StreamContext` is rebuilt per API call, not per turn, so a turn that runs
   several tool rounds prints its source list once per round.
+- The bridge rebinds harness internals by name, so renaming `_run_live`,
+  `_init_readline` or a `_COMMANDS` key breaks the window while every harness
+  test still passes; `test_bridge.py` is the tripwire.
+- The window needs the venv to see the system PyGObject, so it is built with
+  `--system-site-packages`; a venv without it makes `import gi` fail and the
+  installer rebuilds it.
 
 ## 11. API coverage
 

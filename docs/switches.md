@@ -1,8 +1,9 @@
-# minx CLI switches
+# minx switches
 
-39 switches plus `-h/--help`. Every setting has exactly one spelling: no short
-aliases, no negated twins, and prefix abbreviation is off, so each switch is
-typed in full and means only itself.
+40 switches plus `-h/--help`, the same set in the window and in the terminal.
+Every setting has exactly one spelling: no short aliases, no negated twins, and
+prefix abbreviation is off, so each switch is typed in full and means only
+itself.
 
 **Live** names the slash command that changes the same setting mid-session.
 Blank means the switch is settable only at launch.
@@ -11,8 +12,9 @@ Blank means the switch is settable only at launch.
 
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
+| `--cli` | flag | the window | Runs in the terminal instead of opening the GTK window. Only the bare token switches variants, so `--prompt=--cli` is still a prompt. | |
 | `--model` | model id | `gpt-5.6-luna` | Model for the session. An id absent from the price and window tables still runs, with cost estimation and auto-compact off, both announced at startup. | `/model` |
-| `--prompt` | text | (REPL) | Runs one turn, flushes memory, exits. No banner, no REPL. | |
+| `--prompt` | text | (REPL) | Under `--cli`: runs one turn, flushes memory, exits, with no banner and no REPL. In the window: becomes the first message, and the window stays open. | |
 | `--system` | text | built-in instructions | Replaces the system instructions. For a file, pass `"$(cat path)"`. | `/system` |
 
 ## Reasoning and sampling
@@ -77,7 +79,7 @@ hosted runtime, and gpt-5.6 or later).
 | `--memory-user` | id | OS user | mem0 `user_id`. | |
 | `--stats` | flag | off | Per-turn token and cost line. | `/stats` |
 | `--log-json` | flag | off | Logs requests and responses as JSONL under the output folder. | `/json` |
-| `--no-color` | flag | color on a tty | Drops ANSI color and width-aware wrapping. | |
+| `--no-color` | flag | color on a tty | Drops ANSI color and width-aware wrapping. Inert in the window, which renders replies itself. | |
 
 ## Approval
 
@@ -88,10 +90,10 @@ hosted runtime, and gpt-5.6 or later).
 
 ## Launch-only versus live
 
-28 of the 39 switches also have a slash command, since a one-shot `--prompt`
-run has no REPL to type into. The 11 that exist only here, because they shape
+28 of the 40 switches also have a slash command, since a one-shot `--prompt`
+run has no REPL to type into. The 12 that exist only here, because they shape
 startup or the process itself:
 
-`--prompt`, `--allow-domain`, `--block-domain`, `--ci-memory`, `--out-dir`,
-`--memory-dir`, `--memory-user`, `--no-usertools`, `--yes`, `--auto`,
-`--no-color`.
+`--cli`, `--prompt`, `--allow-domain`, `--block-domain`, `--ci-memory`,
+`--out-dir`, `--memory-dir`, `--memory-user`, `--no-usertools`, `--yes`,
+`--auto`, `--no-color`.

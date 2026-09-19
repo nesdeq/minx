@@ -1,0 +1,90 @@
+.chat {
+  padding: 18px 12px;
+}
+
+.user-bubble,
+.command-bubble {
+  border-radius: 12px;
+  padding: 6px 12px;
+}
+
+.user-bubble {
+  background-color: color-mix(in srgb, var(--accent-bg-color) 22%, transparent);
+}
+
+.command-bubble {
+  background-color: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.md-quote {
+  border-left: 3px solid color-mix(in srgb, currentColor 30%, transparent);
+  padding-left: 12px;
+  opacity: 0.8;
+}
+
+.list-marker {
+  opacity: 0.7;
+}
+
+.code-header {
+  padding: 3px 6px 3px 12px;
+}
+
+.code-view,
+.term-view {
+  padding: 3px 12px 12px 12px;
+}
+
+.term-view,
+.term-view > text {
+  background: none;
+}
+
+.shell-card .term-view {
+  font-size: smaller;
+}
+
+.line-warn {
+  color: var(--warning-color);
+}
+
+.line-error {
+  color: var(--error-color);
+}
+
+.approval {
+  padding: 6px 12px;
+  border-radius: 12px;
+  background-color: color-mix(in srgb, var(--warning-bg-color) 18%, transparent);
+}
+
+.attachment-chip {
+  border-radius: 999px;
+  padding: 0 0 0 9px;
+  background-color: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.composer {
+  padding: 6px 12px 12px 12px;
+}
+
+.composer-input {
+  padding: 9px 12px;
+  background: none;
+}
+
+.composer-placeholder {
+  margin: 9px 12px;  /* the input's padding, so the hint sits where typing starts */
+}
+
+.jump-button {
+  margin: 18px;
+}
+
+.dialog-page {
+  padding: 12px;
+}
+
+.prompt-view {
+  padding: 12px;
+}

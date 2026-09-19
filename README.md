@@ -1,156 +1,106 @@
 # minx
 
-OpenAI Responses API chat harness, CLI only. Default model: `gpt-5.6-luna`.
-Every switch, by category: [docs/switches.md](docs/switches.md).
-Codebase and design guide: [docs/docu_codebase.md](docs/docu_codebase.md).
-OpenAI API reference: [docs/docu_openai.md](docs/docu_openai.md). mem0
-library analysis: [docs/docu_mem0.md](docs/docu_mem0.md).
+one conversation, endlessly. open it, type, read. talk at length about one
+thing, ask for the weather, get a rundown on the news, go back to the complex
+thing twenty messages up. no "new chat", no picking a mode for the problem, no
+friction. adhd compatible.
 
-## Setup
+it runs on the openai responses api, default `gpt-5.6-luna`, because a cheap
+frontier model with a 1m token window is all a day of ordinary conversation
+needs: $0.20 per million input tokens, $0.02 cached, $1.20 out. it has a real
+shell on your machine, python, file editing, web search, image generation,
+persistent memory, and it writes its own tools when something is missing.
+
+bare `minx` opens a gtk4 window. `minx --cli` is the same minx in the terminal:
+same switches, same slash commands, same approval gates.
+
+![minx](docs/screenshot.png)
+
+## install
+
+linux with gnome or another libadwaita desktop, [uv](https://docs.astral.sh/uv/),
+and the system python (3.10 or later) with pygobject, gtk 4, libadwaita 1.8 or
+later and gtksourceview 5. on arch and cachyos:
 
 ```sh
-python -m venv .venv
-.venv/bin/pip install -e .
-.venv/bin/python -m spacy download en_core_web_sm   # entity linking model
-export OPENAI_API_KEY=sk-...
+sudo pacman -S git uv python python-gobject gtk4 libadwaita gtksourceview5
+./install.sh
 ```
 
-Or `./install.sh`: uv-based, and it puts a `minx` launcher in `~/.local/bin`.
+the installer checks that stack, builds `.venv` on the system python with
+`--system-site-packages` (where pygobject lives), installs minx editable, pulls
+the spacy model memory needs, and writes `~/.local/bin/minx`, an app entry and
+the icons. run it again to update, `./install.sh --uninstall` to take the
+launcher, the entry and the icons back out.
 
-## Run
+minx reads `OPENAI_API_KEY` from the environment. a terminal inherits your
+shell's, but an app started from the app grid never reads your shell startup
+files, so put the key where the desktop session sees it: one line
+`OPENAI_API_KEY=sk-...` in `~/.config/environment.d/openai.conf`, `chmod 600`,
+log out and back in.
+
+## use
 
 ```sh
-.venv/bin/minx                       # REPL
-.venv/bin/minx --prompt "question"   # one-shot
-.venv/bin/minx --help                # all flags
+minx                              # the window
+minx --cli                        # the terminal
+minx --cli --prompt "question"    # one turn, then exit
+minx --help                       # all 40 switches
 ```
 
-## Layout
+every switch works in both variants, and 28 of them have a slash command that
+changes the same setting mid-session: `/model`, `/effort`, `/tool`, `/set`,
+`/memory`, `/compact`, `/usage`, `/save`, and the rest under `/help`. the full
+table is in [docs/switches.md](docs/switches.md).
 
-```
-src/minx/
-├── cli.py, commands.py, settings.py, ui.py    entry, REPL commands, config, terminal
-├── core/     engine, conversation, events, markdown, toolkit, stores, content
-├── tools/    executors, builtin_tools, usertools, apply_patch, jobs, news
-└── memory/   facade + mem0 backend (single store, tiered entries)
-tests/        pytest suite (offline parts)
-docs/         codebase guide, API reference, memory design
-```
+in the window: enter sends, shift+enter breaks a line, escape is ctrl+c, f9
+opens the settings sidebar, ctrl+o attaches a file and so does dropping one on
+the chat. approval gates sit under the thing they are asking about. the window
+is not a second implementation, it runs minx's own code in a child process and
+talks to it over a pipe, so every command, gate and interrupt is the code the
+terminal runs; replies arrive as markdown and become real widgets.
 
-## Architecture invariants
+## what it does
 
-- **Stateless only.** Every call sends `store: false` with the full item
-  history (reasoning items round-trip as OpenAI-encrypted blobs). Nothing
-  retrievable is stored at OpenAI.
-- **Memory is mem0+auto, ride or die.** One embedded-Qdrant store under
-  `~/.minx/`, always on, auto-extraction always on. There is no off switch,
-  no file backend, no fallback: when the store cannot open (a second minx
-  holds it), startup fails with an error, exactly like a bad API key.
+the model gets a real shell on your machine, approved call by call, and `b` at
+the gate sends the command to the background as a detached job it can ask about
+later. it gets python, apply_patch for file edits, web search with the sources
+printed under the reply, image generation, a few small function tools (time,
+read a file, list a directory, arithmetic), and curated rss behind `!news`,
+`!games` and `!finance`. when a capability is missing it writes the tool
+itself: you read the code, approve it once, and it lives in `~/.minx/tools`
+and is callable from then on. code interpreter, file search over vector stores,
+remote mcp servers and programmatic tool calling are wired too, off until you
+turn them on.
 
-## Features
+memory is mem0 on an embedded qdrant store under `~/.minx`, always on, no off
+switch and no fallback. durable facts about you are the core tier and ride the
+instructions of every request, so the model knows them without looking; the
+rest sits in an archive it searches when your message touches something it
+might already have context on. after every turn a background thread extracts
+what you actually stated and files it as `auto`, marked unverified wherever it
+shows up. a correction deletes the fact it corrects instead of sitting next to
+it. you drive the same store with `/memory list|search|add|core|forget` or the
+memory dialog. it takes one writer at a time, so a window and a terminal minx
+cannot share it; give one of them `--memory-dir`.
 
-| Feature | Default | Control |
-|---|---|---|
-| Streaming (text, reasoning, tool status) | on; reasoning summaries hidden | `--reasoning`, `/reasoning on` |
-| Prompt caching (`prompt_cache_key`, `24h` retention, stats) | on | `/set cache_retention` |
-| Stateless threading (`store=false`, encrypted reasoning passback) | always | (no switch) |
-| Auto-compact: history compacts at 80% of the context window + overflow recovery | on | `--auto-compact`, `/set auto_compact` |
-| Function tools (strict): get_local_time, read_file, list_dir, calc | on | `/tool functions` |
-| Model-created tools: `create_tool`, persisted in `~/.minx/tools/` | on (creation prompts unless `--auto`) | `--no-usertools`, `/tool rm <name>` |
-| Custom tool: `run_python` (approval-gated) | on | `/tool python` |
-| Web search + citations + sources | on | `--web-context`, `--allow-domain`, `--block-domain` |
-| RSS news bangs: `!news` `!games` `!finance` -> `fetch_news` (curated feeds) | on | `/tool news` |
-| Image gen (edits, input images) -> the day's output folder | on | `--image-*`, `/image`, `/attach` |
-| Local shell (approval-gated, live output, `b` backgrounds the call, timeout_ms, max_output_length) | on | `/tool shell`, `--auto`, `/jobs`, `check_job` |
-| apply_patch (V4A engine, approval-gated) | on | `/tool apply_patch` |
-| Code interpreter (auto container, artifact download) | off | `--tool code_interpreter`, `--ci-memory` |
-| Programmatic tool calling: a hosted JS runtime drives minx's own tools in loops and parallel (gpt-5.6+) | off | `--tool programmatic_tool_calling` |
-| File search (vector stores) | off | `/files add <path>`, `/files store <id>` |
-| Remote MCP + approval flow | off | `--mcp 'label=url[;auth=T][;approve=never]'`, `/mcp` |
-| Reasoning effort / verbosity / summaries | effort `high`, verbosity `low`, summaries hidden | `--effort`, `--verbosity`, `--summary` |
-| Cost + token accounting | per-turn line off; session totals on | `--stats`, `/stats`, `/usage`, `/tokens`, `/compact` |
-| Memory: core digest (in instructions) + tiered mem0 archive + tools | always on | `/memory`, `/remember`, `--memory-dir`, `--memory-user` |
-| Memory auto-extraction (mem0, post-turn, background, tier `auto`) | always on | (no switch) |
-| Save the last reply to the output folder as `<title>.md`, titled by the model, or the whole transcript owner-only under a timestamp | on | `/save [name]`, `/save all` |
-| JSONL wire log | off | `--log-json`, `/json on` |
-| Auto-approve side effects | off | `--yes` |
-| Answer every gate unasked: shell calls to the background, everything else approved | off | `--auto` |
+every call is stateless: `store: false`, the whole conversation resent,
+reasoning items travelling back encrypted, nothing retrievable left at openai.
+the durable prefix is byte-identical across turns so the prompt cache hits at a
+tenth of the price, and history compacts itself at 80% of the window, or on the
+400 when a single turn overruns it. `/stats` prints tokens and dollars per
+turn, `/usage` the session.
 
-## Memory in one paragraph
+everything minx produces lands in `~/.minx/output/<yyyymmdd>/`: images,
+downloads, job logs, wire logs, replies saved with `/save`. that folder is also
+the working directory of every shell command, python run, user tool and patch,
+so whatever they write lands there too, and `~/Offline/MINX` points at the
+root.
 
-One mem0 store; every entry carries a tier. `core` entries form the digest
-that rides the instructions of every request, so the model always knows the
-durable facts without searching; `saved` entries are explicit archive saves;
-`auto` entries are post-turn extractions, marked as machine-inferred in every
-search result. The model's `save_memory(content, core, replaces)` adds the fact, then deletes
-the entries matching `replaces`, so a corrected fact removes its contradiction
-instead of coexisting with it, and a core save pushes the fresh digest into the
-very next request. `search_memory` failures surface as
-failures (one retry, then a visible error), never as "0 hits"; an empty query
-lists the newest entries. Humans operate the store via `/memory
-list|search|add|core|forget|reload` and `/remember`.
+## the rest
 
-## Slash commands
-
-`/help /exit /quit /new /model /effort /verbosity /summary /reasoning /system
-/tools /tool /image /mcp /files /attach /memory /remember /set /jobs /tokens
-/compact /stats /usage /id /json /save`
-
-## Constraints
-
-- `shell` + `code_interpreter`: rejected by the API in one request; minx auto-swaps.
-- `temperature` / `top_p`: honored only at reasoning effort `none` (gpt-5.1+).
-- file_search store creation needs the `vector_store.write` key scope.
-- Web search: $10 / 1k calls. Containers: billed per minute, 5-minute minimum.
-- Tool toggles change the prompt prefix: cache restarts next call. A core
-  memory save does the same, by design (the digest must be current).
-- Excluded: `computer_use` (needs display driver), `tool_search` (gpt-5.4+).
-- Memory lives in `~/.minx/` (embedded Qdrant + SQLite history). The store is
-  single-writer: a second concurrent minx on the same memory dir fails at
-  startup.
-- Everything minx produces lands in `~/.minx/output/<yyyymmdd>/`, the folder
-  for the day the session started: images, container downloads, job logs, JSONL
-  wire logs, and saved replies. It is also the working directory of every shell
-  command, background job, Python run, user tool, and patch, and relative paths
-  in `read_file`, `list_dir`, and `apply_patch` resolve against it, so whatever
-  a script writes or downloads lands there too. The instructions name the path,
-  so the model reaches elsewhere only by an absolute path. Startup points
-  `~/Offline/MINX` at `~/.minx/output`, creating the symlink when nothing holds
-  that path. `--out-dir` overrides the scheme.
-- `/save` writes only the last reply, as `<title>.md` in that folder; the title
-  comes from a structured-output call on the reply's content, a taken name gets
-  a numbered sibling, and a failed call falls back to a timestamp. `/save
-  <name>` skips the call and writes where you say, relative to the folder.
-  `/save all` writes the whole transcript as `transcript-<stamp>.md`, owner-only
-  like the wire log, since it is a full unredacted record of the session.
-
-## Limits
-
-minx defines two numbers of its own. Everything else that bounds a run is
-either the caller's, a published API figure, or derived from the data.
-
-| Limit | Value | At the limit |
-|---|---|---|
-| Stall notice (`Settings.stall_notice_seconds`) | 5 s | `--stall-notice`, `/set stall_notice`, 0 disables |
-| Auto-compact (`Settings.auto_compact_threshold`) | 0.8 of the context window | `--auto-compact`, `/set auto_compact`, 0 disables |
-
-**Set by the caller, honored not invented.** Shell `timeout_ms` and
-`max_output_length` (per command, per the API contract), `check_job`
-`max_output_length`, `search_memory` `max_results`. A shell command's captured
-output is bounded only by the `max_output_length` the model asked for; with
-none set it gets everything, and the terminal tee is always whole.
-
-**Published API figures**, carrying their source in a comment: model prices and
-context windows (`settings.py`, verified 2026-08-30), the `>272K` long-context
-pricing tier, the `1.25x` cache-write rate on gpt-5.6, `$10/1k` web searches,
-50 MB per document and 512 MB of image payload (`content.py`), the
-128-character function-name bound (`usertools.py`), and
-text-embedding-3-small's 1536 dimensions.
-
-**Derived, not chosen.** A memory listing pages at the collection's own point
-count, so it is complete rather than capped. `calc`, `run_python` and user tools
-run to completion under a subprocess and end on Ctrl+C. Memory writes are waited
-out rather than deadlined; Ctrl+C abandons them. A shell command's output is
-read until the command exits, not until its pipe closes. Feeds get one thread
-each, bounded by httpx2's own timeout and redirect limit, and are requested
-uncompressed so a small response cannot inflate without bound.
+the design, module by module, is in
+[docs/docu_codebase.md](docs/docu_codebase.md); the api surface it drives in
+[docs/docu_openai.md](docs/docu_openai.md); the memory library in
+[docs/docu_mem0.md](docs/docu_mem0.md). `pytest tests/` is offline and needs no
+key, `ruff check src tests` and `mypy src/minx` are clean and stay that way.
