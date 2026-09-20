@@ -260,7 +260,7 @@ class SettingsPanel(Adw.PreferencesPage):
         stores_actions = self._group("")
         upload = Adw.ButtonRow(title="Upload a File", start_icon_name="document-send-symbolic")
         upload.connect("activated", lambda _row: self._choose_file(
-            lambda path: self.run(f"/gtk-files-add {path}")))
+            lambda path: self.run(f"/ui-files-add {path}")))
         stores_actions.add(upload)
         stores_actions.add(ValueRow(self, "Attach a Store by ID", lambda text: f"/files store {text}" if text else None))
 

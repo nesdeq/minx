@@ -10,8 +10,8 @@ canon is section 4; the memory design is section 5. References:
 ## 1. What minx is, and the decisions that shape it
 
 minx is a chat harness driving the OpenAI Responses API (`gpt-5.6-luna`
-default) with streaming, tools, and persistent memory, in a GTK4 window by
-default and in the terminal under `--cli`. It is
+default) with streaming, tools, and persistent memory, in a window by default
+(GTK4 on Linux, SwiftUI on macOS) and in the terminal under `--cli`. It is
 deliberately a direct `client.responses` consumer, not an Agents SDK app:
 one model call plus app-owned logic is the whole loop, and the SDK's good
 patterns (approval gates, error strings back to the model,
@@ -48,7 +48,9 @@ Five decisions define the architecture; every module serves at least one:
 
 ```
 src/minx/
-├── launch.py        the minx command: the window, or the terminal REPL under --cli
+├── launch.py        the minx command: this platform's window, or the terminal REPL under --cli
+├── macos.py         the macOS handoff: argv to the SwiftUI app, naming this install's interpreter
+├── bridge.py        runs in a window's minx child: ui binding, gates, REPL input
 ├── cli.py           argv -> Settings, startup checks, memory init, REPL loop
 ├── commands.py      /slash commands: session control without leaving the REPL
 ├── settings.py      Settings dataclass, parameter vocabularies, price/window tables
@@ -75,7 +77,6 @@ src/minx/
     ├── app.py           the Adwaita application, actions, accelerators
     ├── window.py        session lifecycle, event routing, close and restart
     ├── backend.py       spawns the minx child, reads its events and stderr
-    ├── bridge.py        runs inside that child: ui binding, gates, REPL input
     ├── chat.py          conversation rows and scroll-follow
     ├── composer.py      message box, input history, attachment chips
     ├── settings.py      the sidebar; every control runs one slash command
@@ -86,6 +87,13 @@ src/minx/
     ├── termtext.py      command output filter: escapes, carriage returns (pure)
     ├── zoom.py          text zoom over GNOME's own text scaling
     └── layout.py        the sizes chosen for the window
+
+macos/                   the SwiftUI window: a SwiftPM package with no dependencies
+├── Sources/MinxKit/     pure: the protocol, the spawn, markdown blocks, the terminal filter, the commands
+├── Sources/Minx/        the app: session and event routing, chat, composer, settings, dialogs
+├── Sources/MinxIcon/    the app icon, drawn rather than shipped
+├── Sources/MinxSelfTest/ the checks, as an executable (XCTest ships with Xcode, which minx does not need)
+└── Fonts/               Raleway (OFL-1.1), bundled so the window reads the same on any Mac
 ```
 
 The import graph is acyclic and has two poles. `settings.py` imports nothing
@@ -97,14 +105,21 @@ executors and memory, and none of them reach back. `cli.py` and `commands.py`
 sit above it and never import each other.
 
 `launch.py` is the whole of the variant choice: `--cli` sends argv to
-`cli.main`, anything else to `gtk/app.py`, and both parse it with the same
-`cli.parse_args`. `gtk/` imports the harness; nothing in the harness imports
-`gtk/`. The window then runs minx in a child process of the same interpreter:
-`gtk/backend.py` spawns `gtk/bridge.py`, which rebinds `ui`'s output and gate
-functions to JSON lines on a pipe and hands `cli` an `input()` that reads GUI
-lines, so startup, argv parsing, command dispatch, exit codes and Ctrl+C all
-stay in minx and the window is never a second implementation of the harness.
-The price is that the bridge reaches into internals (`cli._init_readline`,
+`cli.main`, anything else to this platform's window, and every variant parses
+argv with the same `cli.parse_args`. On Linux the window is `gtk/app.py`, in
+this same interpreter. On macOS it is a separate binary, so `macos.py` execs
+`~/Applications/Minx.app` with `MINX_PYTHON` naming the interpreter it must run
+minx with (a Dock launch has no shell to inherit one from, and falls back to
+what install.sh recorded in the app's defaults).
+
+Either window then runs minx in a child process and speaks one protocol to it:
+`bridge.py` rebinds `ui`'s output and gate functions to JSON lines on a pipe and
+hands `cli` an `input()` that reads GUI lines, so startup, argv parsing, command
+dispatch, exit codes and Ctrl+C all stay in minx and no window is a second
+implementation of the harness. The protocol rides two pipes of its own, never
+stdin or stdout, because a shell command minx runs inherits those. `gtk/` and
+`macos/` import the harness; nothing in the harness imports either. The price is
+that the bridge reaches into internals (`cli._init_readline`,
 `commands._COMMANDS`, `executors._run_live`, `engine.build_request`,
 `events.render_stream`); `tests/test_bridge.py` pins every one of them.
 
@@ -471,10 +486,12 @@ any change must keep:
   typed at the prompt (a bad command, a dying turn, Ctrl+C) ends the session.
 - **The wire log** (`test_wire_log.py`): an MCP bearer token is redacted from
   the log and never from the live request, and the file is owner-only.
-- **The window** (`test_bridge.py`, `test_backend.py`, `test_widgets.py`,
-  `test_zoom.py`, `test_markup.py`, `test_termtext.py`): the bridge's rebinding
-  of minx internals and its protocol, the spawn and its failure modes, and the
-  widgets on a real display. The display-bound files skip where there is none.
+- **The windows** (`test_bridge.py`, `test_backend.py`, `test_widgets.py`,
+  `test_zoom.py`, `test_markup.py`, `test_termtext.py`, `test_launch.py`,
+  `test_macos.py`): the bridge's rebinding of minx internals and its protocol,
+  the spawn and its failure modes, the widgets on a real display, and which
+  variant a given argv and platform picks. The display-bound files skip where
+  there is none.
 
 Known gaps, so nobody reads the suite as wider than it is: `Mem0Memory.__init__`
 and `close()` are uncovered, because the tests build the backend through
@@ -486,6 +503,14 @@ Also run `.venv/bin/python -m ruff check src tests` and
 `.venv/bin/python -m mypy src/minx`; both are clean and must stay so. mypy
 skips `src/minx/gtk`: gi ships no stubs, so every widget is `Any` and what is
 left to check is our annotations against untyped objects.
+
+The macOS window carries its own checks, since none of it is Python:
+`swift run minx-selftest .venv/bin/python` covers the protocol, the markdown
+blocks, the terminal filter and the command quoting, then boots the real bridge
+through the real spawn and reads its hello, the way `test_backend.py` does on
+Linux. install.sh runs it before assembling the app. It is an executable rather
+than an XCTest bundle because XCTest ships with Xcode, and the Command Line
+Tools are all minx asks for.
 
 ## 9. Recipes
 
@@ -536,11 +561,17 @@ left to check is our annotations against untyped objects.
 - `StreamContext` is rebuilt per API call, not per turn, so a turn that runs
   several tool rounds prints its source list once per round.
 - The bridge rebinds harness internals by name, so renaming `_run_live`,
-  `_init_readline` or a `_COMMANDS` key breaks the window while every harness
+  `_init_readline` or a `_COMMANDS` key breaks both windows while every harness
   test still passes; `test_bridge.py` is the tripwire.
-- The window needs the venv to see the system PyGObject, so it is built with
-  `--system-site-packages`; a venv without it makes `import gi` fail and the
-  installer rebuilds it.
+- The GTK window needs the venv to see the system PyGObject, so on Linux it is
+  built with `--system-site-packages`; a venv without it makes `import gi` fail
+  and the installer rebuilds it. The macOS venv needs none of that.
+- SwiftUI's `@State` is a macro in the current SDK and its plugin ships only
+  with Xcode, so the window holds view state in `@StateObject` over the small
+  `Local` box instead; everything else builds with the Command Line Tools.
+- The macOS app takes an exclusive lock on
+  `~/Library/Application Support/minx/instance.lock`, so a second launch raises
+  the first window rather than failing later on the single-writer memory store.
 
 ## 11. API coverage
 

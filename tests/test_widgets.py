@@ -525,7 +525,7 @@ def test_settings_follow_state_and_run_commands():
         "/tool shell off",
         "/set temperature off",
         "/image fidelity high",
-        "/gtk-files-add /docs/a b.pdf",
+        "/ui-files-add /docs/a b.pdf",
     ]
 
     ran.clear()

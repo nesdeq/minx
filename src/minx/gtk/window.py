@@ -116,7 +116,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.composer.connect("send", self._send)
         self.composer.connect("stop", lambda _composer: self._stop())
         self.composer.connect("attach", lambda _composer: self.activate_action("win.attach", None))
-        self.composer.connect("detach", lambda _composer, index: self.run_command(f"/gtk-detach {index}"))
+        self.composer.connect("detach", lambda _composer, index: self.run_command(f"/ui-detach {index}"))
         chat_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         chat_page.append(self.scroller)
         chat_page.append(Adw.Clamp(maximum_size=layout.COLUMN_WIDTH, child=self.composer))

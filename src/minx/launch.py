@@ -1,6 +1,6 @@
-"""The minx command: the GTK window, or the terminal REPL under --cli.
+"""The minx command: this platform's window, or the terminal REPL under --cli.
 
-Both variants take the same switches, so argv passes through untouched; --cli is
+Every variant takes the same switches, so argv passes through untouched; --cli is
 a flag of minx's own parser, which is what puts it in --help and lets the CLI
 swallow it. Only the bare token counts, so --prompt=--cli still means the text.
 """
@@ -19,7 +19,10 @@ def main(argv: list[str] | None = None) -> None:
 
         cli.main(args)
         return
-    from minx.gtk.app import main as window
+    if sys.platform == "darwin":
+        from minx.macos import main as window
+    else:
+        from minx.gtk.app import main as window
 
     raise SystemExit(window(args))
 

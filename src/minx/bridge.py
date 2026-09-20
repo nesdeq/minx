@@ -1,4 +1,4 @@
-"""The minx half of the window: minx's own CLI and REPL in a child process, ui bound to JSON lines."""
+"""The minx half of every window: minx's own CLI and REPL in a child process, ui bound to JSON lines."""
 
 from __future__ import annotations
 
@@ -406,7 +406,7 @@ class Session:
         return run
 
     def detach(self, repl, arg: str):
-        """/gtk-detach <index|all>: drops queued attachments."""
+        """/ui-detach <index|all>: drops queued attachments."""
         if arg == "all":
             repl.attachments = []
             self.attachment_names.clear()
@@ -421,9 +421,9 @@ class Session:
 
     @staticmethod
     def files_add(repl, arg: str):
-        """/gtk-files-add <path>: /files add for a path that may hold spaces."""
+        """/ui-files-add <path>: /files add for a path that may hold spaces."""
         if not arg:
-            ui.warn("usage: /gtk-files-add <path>")
+            ui.warn("usage: /ui-files-add <path>")
             return
         stores.add_file(repl.client, repl.settings, arg)
 
@@ -496,8 +496,8 @@ class Session:
         cli._init_readline = self.init_readline(cli._init_readline)
         cli.input = self.input  # type: ignore[attr-defined]
         commands._COMMANDS["attach"] = self.attach(commands._COMMANDS["attach"])
-        commands._COMMANDS["gtk-detach"] = self.detach
-        commands._COMMANDS["gtk-files-add"] = self.files_add
+        commands._COMMANDS["ui-detach"] = self.detach
+        commands._COMMANDS["ui-files-add"] = self.files_add
 
 
 def hello() -> dict:

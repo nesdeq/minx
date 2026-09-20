@@ -1,0 +1,352 @@
+import AppKit
+import Darwin
+import MinxKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+@main
+struct MinxApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @StateObject private var session = Session(arguments: Array(CommandLine.arguments.dropFirst()))
+    @AppStorage("textScale") private var textScale = 1.0
+    @StateObject private var sheet = Local<Sheet?>(nil)
+    @StateObject private var attaching = Local(false)
+
+    var body: some Scene {
+        WindowGroup {
+            ContentView(sheet: $sheet.value, attaching: $attaching.value)
+                .environmentObject(session)
+                .environment(\.fonts, Fonts(scale: textScale))
+                .frame(minWidth: 520, minHeight: 400)
+                .onAppear {
+                    delegate.adopt(session)
+                    session.start()
+                }
+        }
+        .defaultSize(Layout.window)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("New Thread") { session.run(Command.newThread, origin: .menu) }
+                    .keyboardShortcut("n")
+                    .disabled(!session.idle)
+                Button("Attach a File…") { attaching.value = true }
+                    .keyboardShortcut("o")
+                    .disabled(!session.idle)
+            }
+            CommandGroup(replacing: .saveItem) {
+                Button("Save Last Reply…") { sheet.value = .save }.disabled(!session.idle)
+                Button("Save Transcript") {
+                    session.run(Command.saveTranscript, origin: .menu)
+                }
+                .disabled(!session.idle)
+            }
+            CommandMenu("minx") {
+                Button("Compact History") { session.run(Command.compact, origin: .menu) }
+                Button("Count Input Tokens") { session.run(Command.tokens, origin: .menu) }
+                Divider()
+                Button("Memory") { sheet.value = .memory }
+                Button("Background Jobs") { sheet.value = .jobs }
+                Button("System Prompt") { sheet.value = .prompt }
+                Divider()
+                Button("Session Usage") { session.run(Command.usage, origin: .menu) }
+                Button("Thread Info") { session.run(Command.threadInfo, origin: .menu) }
+                Button("minx Commands") { session.run(Command.help, origin: .menu) }
+                Button("minx Stderr") { sheet.value = .diagnostics }
+                Divider()
+                Button("Stop") { session.stop() }
+                    .keyboardShortcut(.escape, modifiers: [])
+                    .disabled(!session.busy)
+            }
+            CommandGroup(after: .toolbar) {
+                Button("Zoom In") { textScale = Zoom.snap(textScale + Zoom.step) }
+                    .keyboardShortcut("+")
+                    .disabled(textScale >= Zoom.maximum)
+                Button("Zoom Out") { textScale = Zoom.snap(textScale - Zoom.step) }
+                    .keyboardShortcut("-")
+                    .disabled(textScale <= Zoom.minimum)
+                Button("Actual Size") { textScale = 1.0 }.keyboardShortcut("0")
+            }
+            CommandGroup(replacing: .help) {
+                Button("Keyboard Shortcuts") { sheet.value = .shortcuts }
+                Button("About Minx") { sheet.value = .about }
+            }
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var session: Session?
+    private var lock: Int32 = -1
+    private var terminating = false
+    static let activate = Notification.Name("local.minx.activate")
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // a write to a pipe whose reader is gone is an error here, never a signal
+        signal(SIGPIPE, SIG_IGN)
+        NSApp.setActivationPolicy(.regular)
+        guard claim() else {
+            // the store takes one writer, so a second window is never what was meant
+            FileHandle.standardError.write(Data(
+                "minx is already running: its window comes forward and these switches are ignored\n"
+                    .utf8))
+            DistributedNotificationCenter.default().postNotificationName(
+                Self.activate, object: nil, deliverImmediately: true)
+            exit(0)
+        }
+        DistributedNotificationCenter.default().addObserver(
+            forName: Self.activate, object: nil, queue: .main
+        ) { _ in
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.windows.first?.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    @MainActor
+    func adopt(_ session: Session) {
+        guard self.session == nil else { return }
+        self.session = session
+        session.onFinished = { [weak self] in
+            guard let self else { return }
+            if terminating {
+                NSApp.reply(toApplicationShouldTerminate: true)
+            } else {
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    /// Quitting is minx's shutdown: the app waits while it flushes memory and exits.
+    @MainActor
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let session, session.running else { return .terminateNow }
+        if session.busy, !session.confirmedQuit {
+            session.confirmQuit = true
+            return .terminateCancel
+        }
+        terminating = true
+        session.shutDown()
+        return .terminateLater
+    }
+
+    /// One window per machine, because one memory store takes one writer.
+    private func claim() -> Bool {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory,
+                                               in: .userDomainMask).first
+        guard let directory = support?.appendingPathComponent("minx") else { return true }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let path = directory.appendingPathComponent("instance.lock").path
+        let descriptor = open(path, O_CREAT | O_RDWR, 0o644)
+        guard descriptor >= 0 else { return true }  // nowhere to lock: let the session decide
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            close(descriptor)
+            return false
+        }
+        lock = descriptor
+        return true
+    }
+}
+
+struct ContentView: View {
+    @EnvironmentObject private var session: Session
+    @Environment(\.fonts) private var fonts
+    @Binding var sheet: Sheet?
+    @Binding var attaching: Bool
+    @StateObject private var showSettings = Local(false)
+    @StateObject private var choosing = Local(false)
+    @StateObject private var key = Local("")
+    @FocusState private var retry: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let banner = session.banner {
+                HStack {
+                    Text(banner).font(fonts.caption)
+                    Spacer()
+                    Button("Restart") { session.restart() }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(.orange.opacity(0.18))
+            }
+            // the leading edge, where the GTK window keeps the same panel
+            HStack(spacing: 0) {
+                if showSettings.value {
+                    SettingsPanel()
+                        .frame(width: Layout.sidebarWidth)
+                    Divider()
+                }
+                page
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Button {
+                    withAnimation { showSettings.value.toggle() }
+                } label: {
+                    Image(systemName: "sidebar.leading")
+                }
+                .help("Settings (⌘,)")
+                .keyboardShortcut(",")
+            }
+            ToolbarItem {
+                if session.busy {
+                    ProgressView().controlSize(.small).help("minx is working")
+                }
+            }
+        }
+        .navigationTitle("Minx")  // the title bar carries it; a second one in the toolbar repeats it
+        .navigationSubtitle(session.state.started ? session.state.headline : "")
+        .fileImporter(isPresented: $attaching, allowedContentTypes: [.item],
+                      allowsMultipleSelection: true) { picked in
+            if case let .success(files) = picked { session.attach(files.map(\.path)) }
+        }
+        .sheet(item: $sheet) { which in
+            switch which {
+            case .memory: MemoryDialog().environmentObject(session)
+            case .jobs: JobsDialog().environmentObject(session)
+            case .prompt: SystemPromptDialog().environmentObject(session)
+            case .diagnostics: DiagnosticsDialog().environmentObject(session)
+            case .save: SaveReplyDialog().environmentObject(session)
+            case .shortcuts: ShortcutsDialog()
+            case .about: AboutDialog().environmentObject(session)
+            }
+        }
+        .sheet(isPresented: $session.needsKey) { apiKey }
+        .alert("Stop and quit?", isPresented: $session.confirmQuit) {
+            Button("Cancel", role: .cancel) {}
+            Button("Quit", role: .destructive) {
+                session.confirmedQuit = true
+                NSApp.terminate(nil)
+            }
+        } message: {
+            Text("minx is still working. Quitting stops it first.")
+        }
+        .overlay(alignment: .bottom) {
+            if let toast = session.toast {
+                Text(toast.text)
+                    .font(fonts.caption)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.thickMaterial, in: Capsule())
+                    .padding(.bottom, 90)
+                    .transition(.opacity)
+                    .task(id: toast.id) {
+                        try? await Task.sleep(for: .seconds(3))
+                        session.toast = nil
+                    }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var page: some View {
+        switch session.phase {
+        case .starting:
+            VStack(spacing: 12) {
+                ProgressView()
+                Text("Starting minx").font(.headline)
+                Text("Checking the model and opening the memory store")
+                    .font(fonts.caption).foregroundStyle(.secondary)
+            }
+        case .chat:
+            VStack(spacing: 0) {
+                ChatView(onShowStderr: { sheet = .diagnostics })
+                Divider()
+                Composer(onAttach: { attaching = true })
+            }
+            .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+                load(providers)
+                return true
+            }
+        case let .failed(text):
+            VStack(spacing: 14) {
+                Image(systemName: "exclamationmark.triangle").font(.largeTitle)
+                Text("minx Did Not Start").font(.title3).bold()
+                ScrollView {
+                    Text(text)
+                        .font(fonts.smallMono)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                }
+                .frame(maxHeight: 260)
+                .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                HStack {
+                    Button("Choose Interpreter…") { choosing.value = true }
+                    Button("Try Again") { session.start() }
+                        .keyboardShortcut(.defaultAction)
+                        .focused($retry)
+                }
+            }
+            .frame(maxWidth: Layout.columnWidth)
+            .padding(24)
+            // the button takes the focus, so the message is not selected whole instead
+            .defaultFocus($retry, true)
+            .fileImporter(isPresented: $choosing.value, allowedContentTypes: [.unixExecutable]) {
+                picked in
+                guard case let .success(file) = picked else { return }
+                Install.rememberPython(file.path)
+                session.start()
+            }
+        case .closing:
+            VStack(spacing: 12) {
+                ProgressView()
+                Text("Closing minx").font(.headline)
+                Text(session.closingNote).font(fonts.caption).foregroundStyle(.secondary)
+                Button("Abandon Memory Writes", role: .destructive) {
+                    session.abandonMemoryWrites()
+                }
+            }
+        }
+    }
+
+    private var apiKey: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("OpenAI API Key").font(.headline)
+            Text("minx reads OPENAI_API_KEY from its environment. A window opened from the Dock "
+                + "inherits no shell, so the key is kept in your Keychain and handed to minx.")
+                .font(.caption).foregroundStyle(.secondary)
+            SecureField("sk-...", text: $key.value)
+                .onSubmit { store() }
+            HStack {
+                Spacer()
+                Button("Quit") { NSApp.terminate(nil) }
+                Button("Save", action: store)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(key.value.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(18)
+        .frame(width: 460)
+    }
+
+    private func store() {
+        let value = key.value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return }
+        key.value = ""
+        session.store(key: value)
+    }
+
+    private func load(_ providers: [NSItemProvider]) {
+        var paths: [String] = []
+        let group = DispatchGroup()
+        for provider in providers {
+            group.enter()
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                if let url, url.isFileURL { paths.append(url.path) }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) {
+            guard !paths.isEmpty else { return }
+            session.attach(paths.sorted())
+        }
+    }
+}

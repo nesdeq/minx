@@ -12,7 +12,7 @@ Blank means the switch is settable only at launch.
 
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
-| `--cli` | flag | the window | Runs in the terminal instead of opening the GTK window. Only the bare token switches variants, so `--prompt=--cli` is still a prompt. | |
+| `--cli` | flag | the window | Runs in the terminal instead of opening this platform's window (GTK4 on Linux, SwiftUI on macOS). Only the bare token switches variants, so `--prompt=--cli` is still a prompt. | |
 | `--model` | model id | `gpt-5.6-luna` | Model for the session. An id absent from the price and window tables still runs, with cost estimation and auto-compact off, both announced at startup. | `/model` |
 | `--prompt` | text | (REPL) | Under `--cli`: runs one turn, flushes memory, exits, with no banner and no REPL. In the window: becomes the first message, and the window stays open. | |
 | `--system` | text | built-in instructions | Replaces the system instructions. For a file, pass `"$(cat path)"`. | `/system` |

@@ -11,10 +11,9 @@ import types
 
 import pytest
 
-from minx import cli, commands, settings, ui
+from minx import bridge, cli, commands, settings, ui
 from minx.core import conversation, engine, events
 from minx.core import markdown as minx_markdown
-from minx.gtk import bridge
 from minx.tools import builtin_tools, executors, jobs
 
 BOUND_UI = (
@@ -330,12 +329,12 @@ def test_attachments_are_named_and_detachable(session, tmp_path):
     commands.handle(repl, f"/attach {tmp_path / 'missing.txt'}")
     commands.handle(repl, f"/attach {tmp_path / 'c.png'}")
     assert session.snapshot()["attachments"] == [str(tmp_path / "a b.txt"), str(tmp_path / "c.png")]
-    commands.handle(repl, "/gtk-detach 0")
+    commands.handle(repl, "/ui-detach 0")
     assert [part["type"] for part in repl.attachments] == ["input_image"]
     assert session.snapshot()["attachments"] == [str(tmp_path / "c.png")]
-    commands.handle(repl, "/gtk-detach 5")
-    commands.handle(repl, "/gtk-detach -1")
-    commands.handle(repl, "/gtk-detach x")
+    commands.handle(repl, "/ui-detach 5")
+    commands.handle(repl, "/ui-detach -1")
+    commands.handle(repl, "/ui-detach x")
     assert len(repl.attachments) == 1
     texts = [f["text"] for f in session.channel.of("out")]
     assert texts[-3:] == [
@@ -344,7 +343,7 @@ def test_attachments_are_named_and_detachable(session, tmp_path):
     repl.attachments = []  # what the REPL does when the message goes out
     assert session.snapshot()["attachments"] == []
     commands.handle(repl, f"/attach {tmp_path / 'c.png'}")
-    commands.handle(repl, "/gtk-detach all")
+    commands.handle(repl, "/ui-detach all")
     assert repl.attachments == []
     assert session.snapshot()["attachments"] == []
 
@@ -353,10 +352,10 @@ def test_files_add_takes_the_whole_path(session, monkeypatch):
     repl = make_repl()
     seen: list[str] = []
     monkeypatch.setattr(bridge.stores, "add_file", lambda _client, _settings, path: seen.append(path))
-    commands.handle(repl, "/gtk-files-add docs/a file.pdf")
-    commands.handle(repl, "/gtk-files-add")
+    commands.handle(repl, "/ui-files-add docs/a file.pdf")
+    commands.handle(repl, "/ui-files-add")
     assert seen == ["docs/a file.pdf"]
-    assert session.channel.of("out")[-1] == {"kind": "warn", "text": "usage: /gtk-files-add <path>"}
+    assert session.channel.of("out")[-1] == {"kind": "warn", "text": "usage: /ui-files-add <path>"}
 
 
 def test_stream_events_tag_dim_text_and_announce_images(session):

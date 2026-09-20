@@ -21,7 +21,7 @@ from gi.repository import Gio, GioUnix, GLib, GObject  # noqa: E402
 import minx  # noqa: E402
 
 # -c puts the working directory first on sys.path; the bootstrap swaps in this package's root instead
-BOOT = "import sys; sys.path[0] = sys.argv.pop(1); from minx.gtk.bridge import main; main()"
+BOOT = "import sys; sys.path[0] = sys.argv.pop(1); from minx.bridge import main; main()"
 SOURCE_ROOT = str(Path(minx.__file__).resolve().parent.parent)
 
 

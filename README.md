@@ -11,33 +11,53 @@ needs: $0.20 per million input tokens, $0.02 cached, $1.20 out. it has a real
 shell on your machine, python, file editing, web search, image generation,
 persistent memory, and it writes its own tools when something is missing.
 
-bare `minx` opens a gtk4 window. `minx --cli` is the same minx in the terminal:
-same switches, same slash commands, same approval gates.
-
-![minx](docs/screenshot.png)
+bare `minx` opens a window: gtk4 on linux, swiftui on macos. `minx --cli` is the
+same minx in the terminal: same switches, same slash commands, same approval
+gates. both windows run minx's own code in a child process and talk to it over a
+pipe, so neither is a second implementation of the harness.
 
 ## install
 
-linux with gnome or another libadwaita desktop, [uv](https://docs.astral.sh/uv/),
-and the system python (3.10 or later) with pygobject, gtk 4, libadwaita 1.8 or
-later and gtksourceview 5. on arch and cachyos:
+`./install.sh` on either platform. it builds `.venv`, installs minx editable,
+pulls the spacy model memory needs, writes `~/.local/bin/minx`, and builds this
+platform's window. run it again to update, `./install.sh --uninstall` to take
+the launcher and the app back out.
+
+**linux** wants gnome or another libadwaita desktop,
+[uv](https://docs.astral.sh/uv/), and the system python (3.10 or later) with
+pygobject, gtk 4, libadwaita 1.8 or later and gtksourceview 5. on arch and
+cachyos:
 
 ```sh
 sudo pacman -S git uv python python-gobject gtk4 libadwaita gtksourceview5
 ./install.sh
 ```
 
-the installer checks that stack, builds `.venv` on the system python with
-`--system-site-packages` (where pygobject lives), installs minx editable, pulls
-the spacy model memory needs, and writes `~/.local/bin/minx`, an app entry and
-the icons. run it again to update, `./install.sh --uninstall` to take the
-launcher, the entry and the icons back out.
+the venv is built on the system python with `--system-site-packages`, since
+that is where pygobject lives. the installer writes an app entry and the icons
+alongside the launcher.
 
-minx reads `OPENAI_API_KEY` from the environment. a terminal inherits your
-shell's, but an app started from the app grid never reads your shell startup
-files, so put the key where the desktop session sees it: one line
-`OPENAI_API_KEY=sk-...` in `~/.config/environment.d/openai.conf`, `chmod 600`,
-log out and back in.
+**macos** wants 14 or later, [uv](https://docs.astral.sh/uv/), and the swift
+toolchain from the command line tools (`xcode-select --install`). xcode itself
+is not needed.
+
+```sh
+./install.sh
+```
+
+nothing in the window comes from the system here, so the venv is a plain one on
+any python 3.10 or later, or one uv fetches. the installer builds the swiftui
+app, runs its own checks against your venv, and puts `Minx.app` in
+`~/Applications`.
+
+## the api key
+
+minx reads `OPENAI_API_KEY` from its environment, so a terminal launch inherits
+your shell's. a window started from the desktop inherits nothing.
+
+on macos the window asks once and keeps the key in the keychain. on linux put it
+where the desktop session sees it: one line `OPENAI_API_KEY=sk-...` in
+`~/.config/environment.d/openai.conf`, `chmod 600`, log out and back in.
 
 ## use
 
@@ -48,17 +68,19 @@ minx --cli --prompt "question"    # one turn, then exit
 minx --help                       # all 40 switches
 ```
 
-every switch works in both variants, and 28 of them have a slash command that
+every switch works in every variant, and 28 of them have a slash command that
 changes the same setting mid-session: `/model`, `/effort`, `/tool`, `/set`,
 `/memory`, `/compact`, `/usage`, `/save`, and the rest under `/help`. the full
 table is in [docs/switches.md](docs/switches.md).
 
-in the window: enter sends, shift+enter breaks a line, escape is ctrl+c, f9
-opens the settings sidebar, ctrl+o attaches a file and so does dropping one on
-the chat. approval gates sit under the thing they are asking about. the window
-is not a second implementation, it runs minx's own code in a child process and
-talks to it over a pipe, so every command, gate and interrupt is the code the
-terminal runs; replies arrive as markdown and become real widgets.
+in the window: return sends, shift+return breaks a line (option+return does too
+on macos), escape stops the turn, up and down walk what you typed before, and
+dropping a file on the chat attaches it. approval gates sit under the thing they are asking about. replies arrive as
+markdown and become real widgets. the settings sidebar is f9 on linux and ⌘, on
+macos; every control in it runs one of minx's own slash commands.
+
+one window at a time: the memory store takes a single writer, so a second
+instance is refused and the running one comes forward.
 
 ## what it does
 
@@ -103,4 +125,7 @@ the design, module by module, is in
 [docs/docu_codebase.md](docs/docu_codebase.md); the api surface it drives in
 [docs/docu_openai.md](docs/docu_openai.md); the memory library in
 [docs/docu_mem0.md](docs/docu_mem0.md). `pytest tests/` is offline and needs no
-key, `ruff check src tests` and `mypy src/minx` are clean and stay that way.
+key, `ruff check src tests` and `mypy src/minx` are clean and stay that way. the
+macos window is its own swift package under `macos/`, and
+`swift run minx-selftest .venv/bin/python` checks it the same way, offline but
+for the one check that boots the real bridge.
