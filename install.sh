@@ -21,7 +21,13 @@ SYMBOLIC_ICON="$ICON_DIR/symbolic/apps/$APP_ID-symbolic.svg"
 
 # macOS: the SwiftUI window is its own binary and runs minx from the venv
 SWIFT_DIR="$PROJECT_DIR/macos"
-BUNDLE="$HOME/Applications/$APP_NAME.app"
+APP_DIR="${MINX_APP_DIR:-$HOME/Applications}"
+BUNDLE="$APP_DIR/$APP_NAME.app"
+if [ "$APP_DIR" = "/Applications" ]; then
+    OTHER_BUNDLE="$HOME/Applications/$APP_NAME.app"
+else
+    OTHER_BUNDLE="/Applications/$APP_NAME.app"
+fi
 # what uv fetches when no python here is new enough for minx
 FALLBACK_PYTHON="3.12"
 
@@ -57,6 +63,9 @@ if [ "${1:-}" = "--uninstall" ]; then
             rm -rf "$BUNDLE"
             defaults delete "$APP_ID" 2>/dev/null || true
             echo "removed the launcher and $BUNDLE; the venv at $VENV stays until you delete it"
+            if [ -d "$OTHER_BUNDLE" ]; then
+                echo "note: a copy of the app is still at $OTHER_BUNDLE"
+            fi
             ;;
     esac
     exit 0
@@ -159,6 +168,8 @@ EOF
         echo "$CHECKS" | tail -n 1
 
         VERSION=$("$VENV/bin/python" -c "import minx; print(minx.__version__)")
+        mkdir -p "$APP_DIR"
+        [ -w "$APP_DIR" ] || fail "$APP_DIR is not writable; set MINX_APP_DIR to a folder you own"
         rm -rf "$BUNDLE"
         mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources"
         cp "$BUILT/$APP_NAME" "$BUNDLE/Contents/MacOS/$APP_NAME"

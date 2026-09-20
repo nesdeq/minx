@@ -11,26 +11,50 @@ import pytest
 from minx import macos
 
 
-def test_the_bundle_is_the_default_and_the_env_overrides_it(monkeypatch, tmp_path):
+def _install(folder: Path) -> Path:
+    app = folder / macos.BUNDLE
+    app.parent.mkdir(parents=True, exist_ok=True)
+    app.write_text("#!/bin/sh\n")
+    app.chmod(0o755)
+    return app
+
+
+def test_it_looks_in_both_applications_folders(monkeypatch):
     monkeypatch.delenv(macos.APP_ENV, raising=False)
-    assert macos.binary() == macos.BUNDLE
-    monkeypatch.setenv(macos.APP_ENV, str(tmp_path / "Other.app" / "Contents" / "MacOS" / "Minx"))
-    assert macos.binary() == tmp_path / "Other.app" / "Contents" / "MacOS" / "Minx"
+    assert macos.bundles() == (
+        Path.home() / "Applications" / macos.BUNDLE,
+        Path("/Applications") / macos.BUNDLE,
+    )
+
+
+def test_the_env_names_the_app_outright(monkeypatch):
     monkeypatch.setenv(macos.APP_ENV, "~/elsewhere/Minx")
-    assert macos.binary() == Path.home() / "elsewhere" / "Minx"
+    assert macos.bundles() == (Path.home() / "elsewhere" / "Minx",)
 
 
-def test_a_missing_app_reports_where_it_looked(monkeypatch, tmp_path, capsys):
-    monkeypatch.setenv(macos.APP_ENV, str(tmp_path / "absent"))
+def test_the_users_own_folder_wins_and_the_shared_one_is_found_too(monkeypatch, tmp_path):
+    monkeypatch.delenv(macos.APP_ENV, raising=False)
+    mine, shared = tmp_path / "home", tmp_path / "system"
+    monkeypatch.setattr(macos, "ROOTS", (mine, shared))
+    assert macos.binary() is None  # nothing installed in either
+    everyones = _install(shared)
+    assert macos.binary() == everyones  # a copy for everyone is found
+    own = _install(mine)
+    assert macos.binary() == own  # and the user's own comes first
+
+
+def test_a_missing_app_reports_everywhere_it_looked(monkeypatch, tmp_path, capsys):
+    monkeypatch.delenv(macos.APP_ENV, raising=False)
+    monkeypatch.setattr(macos, "ROOTS", (tmp_path / "home", tmp_path / "system"))
     assert macos.main([]) == 1
     error = capsys.readouterr().err
-    assert str(tmp_path / "absent") in error and "install.sh" in error
+    assert str(tmp_path / "home" / macos.BUNDLE) in error
+    assert str(tmp_path / "system" / macos.BUNDLE) in error
+    assert "install.sh" in error
 
 
 def test_the_app_is_handed_argv_and_this_installs_interpreter(monkeypatch, tmp_path):
-    app = tmp_path / "Minx"
-    app.write_text("#!/bin/sh\n")
-    app.chmod(0o755)
+    app = _install(tmp_path)
     monkeypatch.setenv(macos.APP_ENV, str(app))
     monkeypatch.setenv("PATH", "/usr/bin")  # the rest of the environment carries through
     seen: dict = {}
@@ -54,10 +78,7 @@ def test_help_prints_the_switches_instead_of_opening_the_app(monkeypatch, capsys
 
 
 def test_a_failed_exec_is_reported_not_raised(monkeypatch, tmp_path, capsys):
-    app = tmp_path / "Minx"
-    app.write_text("")
-    app.chmod(0o755)
-    monkeypatch.setenv(macos.APP_ENV, str(app))
+    monkeypatch.setenv(macos.APP_ENV, str(_install(tmp_path)))
 
     def boom(*args):
         raise OSError("Exec format error")
