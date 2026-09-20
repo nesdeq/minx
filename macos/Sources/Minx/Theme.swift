@@ -13,7 +13,7 @@ enum Layout {
     static let dialogWidth = 680.0
     static let dialogHeight = 620.0
 
-    /// How much of the screen's height a fresh window may take before it reads as a takeover.
+    /// The share of the screen's height a fresh window takes.
     static let windowShare = 0.7
 
     /// The window minx asks for the first time, sized to leave the screen room.
@@ -25,7 +25,7 @@ enum Layout {
     }
 }
 
-/// GNOME Console's font scale range and step, as minx already uses for the GTK window.
+/// The text zoom range and step, and snapping to it.
 enum Zoom {
     static let minimum = 0.5
     static let maximum = 4.0
@@ -36,11 +36,9 @@ enum Zoom {
     }
 }
 
-/// Raleway at the size the system's own text styles report, times the window's
-/// zoom: the display settings decide the base and ⌘± moves it from there. Code
-/// and command output keep a monospaced face, where columns have to line up.
+/// Raleway at the size the system's text styles report, times the window's zoom.
 struct Fonts {
-    /// Bundled in the app (Fonts/, OFL-1.1), so the window reads the same on any Mac.
+    /// Bundled with the app, so the window reads the same on any Mac.
     static let family = "Raleway"
 
     var scale = 1.0
@@ -64,8 +62,7 @@ struct Fonts {
         .custom(Self.family, fixedSize: points(style))
     }
 
-    /// The system's size for a text style at this zoom; AppKit reports what the
-    /// display settings say, so nothing here is a hardcoded point size.
+    /// The system's size for a text style, at this zoom.
     func points(_ style: NSFont.TextStyle) -> Double {
         NSFont.preferredFont(forTextStyle: style).pointSize * scale
     }

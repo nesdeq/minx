@@ -2,8 +2,6 @@ import MinxKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The settings sidebar: every control runs one of minx's own commands, then
-/// shows the state minx reports back. Nothing here keeps a setting of its own.
 /// What the sidebar's own forms hold until they are sent as a command.
 @MainActor
 final class SettingsDraft: ObservableObject {
@@ -16,9 +14,11 @@ final class SettingsDraft: ObservableObject {
     @Published var uploading = false
 }
 
+/// The settings sidebar: every control runs one of minx's commands and shows what it reports back.
 struct SettingsPanel: View {
     @EnvironmentObject private var session: Session
     @Environment(\.openURL) private var openURL
+    @Environment(\.fonts) private var fonts
     @StateObject private var draft = SettingsDraft()
 
     private var state: StateSnapshot { session.state }
@@ -72,7 +72,7 @@ struct SettingsPanel: View {
             Text("Model")
         } footer: {
             Text("Prices and context windows verified \(hello.modelDataVerified)")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(fonts.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -110,7 +110,7 @@ struct SettingsPanel: View {
             Text("Sampling")
         } footer: {
             Text("Honored only at effort none; an empty value clears it")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(fonts.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -153,7 +153,7 @@ struct SettingsPanel: View {
                 }) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(key)
-                        Text(note(key)).font(.caption).foregroundStyle(.secondary)
+                        Text(note(key)).font(fonts.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -161,7 +161,7 @@ struct SettingsPanel: View {
             Text("Tools")
         } footer: {
             Text("Toggling a group changes the prompt prefix; the cache restarts next call")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(fonts.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -221,7 +221,7 @@ struct SettingsPanel: View {
                         Text(server.label)
                         Text("\(server.url) (approval \(server.requireApproval)"
                             + (server.authorized ? ", token set)" : ")"))
-                            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                            .font(fonts.caption).foregroundStyle(.secondary).textSelection(.enabled)
                     }
                     Spacer()
                     Button(role: .destructive) {
@@ -259,7 +259,7 @@ struct SettingsPanel: View {
             Text("MCP Servers")
         } footer: {
             Text("Remote servers the mcp tool group reaches")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(fonts.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -285,7 +285,7 @@ struct SettingsPanel: View {
             Text("Vector Stores")
         } footer: {
             Text("Stores the file_search tool group searches")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(fonts.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -305,14 +305,14 @@ struct SettingsPanel: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Per-Turn Stats")
                     Text("token and cost line after every response")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(fonts.caption).foregroundStyle(.secondary)
                 }
             }
             Toggle(isOn: bind(state.logJson) { session.run(Command.json($0)) }) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("JSON Wire Log")
                     Text(state.logPath ?? "requests and responses as JSONL in the output folder")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(fonts.caption).foregroundStyle(.secondary)
                 }
             }
         }
@@ -334,14 +334,14 @@ struct SettingsPanel: View {
             Text("Session")
         } footer: {
             Text("Fixed at launch by minx's switches")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(fonts.caption).foregroundStyle(.secondary)
         }
     }
 
     // -- helpers ------------------------------------------------------------
 
     private func bind(_ value: Bool, _ send: @escaping (Bool) -> Void) -> Binding<Bool> {
-        Binding(get: { value }, set: send)  // no state of its own, so no echo to guard against
+        Binding(get: { value }, set: send)
     }
 
     private func named(_ values: [String]) -> [Option] {
@@ -465,13 +465,14 @@ struct ValueRow: View {
 }
 
 struct InfoRow: View {
+    @Environment(\.fonts) private var fonts
     let title: String
     let value: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(title)
-            Text(value).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            Text(value).font(fonts.caption).foregroundStyle(.secondary).textSelection(.enabled)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

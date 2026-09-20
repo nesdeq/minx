@@ -74,7 +74,6 @@ func markdownChecks(_ t: Tester) {
     }
 
     t.test("a block that grows keeps the blocks before it") {
-        // what makes streaming cheap: only the tail changes, so earlier views stand
         let first = Markdown.blocks("# Title\n\npara one")
         let grown = Markdown.blocks("# Title\n\npara one two")
         t.equal(first[0], grown[0])

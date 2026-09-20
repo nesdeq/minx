@@ -1,12 +1,10 @@
 import Foundation
 import MinxKit
 
-/// The real boot path: this install's python, the bridge, the fds, the events.
-/// Runs only when an interpreter is named, so the checks stay offline by default.
+/// The real boot path, run only when an interpreter is named.
 func spawnChecks(_ t: Tester, python: String) {
     t.test("the bootstrap runs the bridge in this install") {
-        // --help makes minx print its switches and exit, so the whole boot is
-        // exercised (the fd wiring, the bridge import, hello, cli.main) without a key
+        // --help exercises the whole boot and needs no API key
         var events: [MinxEvent] = []
         var diagnostics = ""
         var code: Int32 = -1
@@ -41,8 +39,7 @@ func spawnChecks(_ t: Tester, python: String) {
     }
 
     t.test("the child holds the protocol fds alone, and EOF winds it down") {
-        // a child that inherited the write end of its own request pipe would never
-        // see EOF, and would outlive the window that started it
+        // an inherited write end of its own request pipe would hide EOF from the child
         let fake = """
             import json, os, sys
             fds = sorted(int(n) for n in os.listdir('/dev/fd') if n.isdigit())

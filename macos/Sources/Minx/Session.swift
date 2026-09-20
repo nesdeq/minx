@@ -58,8 +58,7 @@ final class Session: ObservableObject {
     private var sessionDiagnostics = 0
     private var closing = false
 
-    // the markdown of a reply is re-read from its whole text, so deltas are
-    // gathered and applied on a beat rather than one at a time
+    // deltas gather for this long, since a reply re-renders from its whole text
     private static let flushInterval = 0.04
 
     init(arguments: [String]) {

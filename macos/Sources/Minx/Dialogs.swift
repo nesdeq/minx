@@ -57,6 +57,7 @@ final class MemoryModel: ObservableObject {
 struct MemoryDialog: View {
     @EnvironmentObject private var session: Session
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.fonts) private var fonts
     @StateObject private var model = MemoryModel()
 
     var body: some View {
@@ -107,13 +108,13 @@ struct MemoryDialog: View {
                     }
                 }
             }
-            Text(model.status).font(.caption).foregroundStyle(.secondary)
+            Text(model.status).font(fonts.caption).foregroundStyle(.secondary)
             List(model.entries) { entry in
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(entry.text).textSelection(.enabled)
                         if !entry.meta.isEmpty {
-                            Text(entry.meta).font(.caption).foregroundStyle(.secondary)
+                            Text(entry.meta).font(fonts.caption).foregroundStyle(.secondary)
                         }
                     }
                     Spacer()
@@ -134,7 +135,7 @@ struct MemoryDialog: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Core facts ride every request as the digest.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(fonts.caption).foregroundStyle(.secondary)
                 Text(session.state.memoryDigest ?? "The digest is empty: no core facts yet.")
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -148,7 +149,7 @@ struct MemoryDialog: View {
             TextField("Fact", text: $model.fact)
             Toggle("Core Fact", isOn: $model.core)
             Text("Explicit saves are stored verbatim. A core fact joins the digest at once.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(fonts.caption).foregroundStyle(.secondary)
             Button("Save") {
                 let text = model.fact.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { return }
@@ -205,9 +206,9 @@ struct JobsDialog: View {
                     Spacer()
                     VStack(spacing: 8) {
                         Image(systemName: "terminal").font(.largeTitle)
-                        Text("No Background Jobs").font(.headline)
+                        Text("No Background Jobs").font(fonts.emphasis)
                         Text("Answer a shell approval with Run in Background to start one.")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(fonts.caption).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity)
                     Spacer()
@@ -216,7 +217,7 @@ struct JobsDialog: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Job \(job.id) (\(job.status))")
                             Text(job.commands.joined(separator: "; "))
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(fonts.caption).foregroundStyle(.secondary)
                         }
                         .tag(job.id)
                     }
@@ -225,7 +226,7 @@ struct JobsDialog: View {
                 }
                 if let id = model.opened, let job = model.jobs.first(where: { $0.id == id }) {
                     HStack {
-                        Text("Job \(job.id)").font(.headline)
+                        Text("Job \(job.id)").font(fonts.emphasis)
                         Spacer()
                         Button("Reload") { model.load(session) }
                         Button("Open Log") { openURL(URL(fileURLWithPath: job.log)) }
@@ -242,7 +243,7 @@ struct JobsDialog: View {
         }
         .onAppear {
             model.jobs = session.state.jobs
-            model.refresh(session)  // a job can end after the last snapshot; the bridge knows now
+            model.refresh(session)  // a job can end after the last snapshot
         }
     }
 }
@@ -301,14 +302,15 @@ struct DiagnosticsDialog: View {
 struct SaveReplyDialog: View {
     @EnvironmentObject private var session: Session
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.fonts) private var fonts
     @StateObject private var name = Local("")
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Save Last Reply").font(.headline)
+            Text("Save Last Reply").font(fonts.emphasis)
             Text("Leave the name empty and the model names the file. "
                 + "Either way it lands in the output folder.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(fonts.caption).foregroundStyle(.secondary)
             TextField("name.md (optional)", text: $name.value)
                 .onSubmit(save)
             HStack {
@@ -329,6 +331,7 @@ struct SaveReplyDialog: View {
 
 struct ShortcutsDialog: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.fonts) private var fonts
 
     static let shortcuts = [
         ("Send", "Return"), ("New line", "⇧Return or ⌥Return"), ("Stop minx", "Esc"),
@@ -339,7 +342,7 @@ struct ShortcutsDialog: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Keyboard Shortcuts").font(.headline)
+            Text("Keyboard Shortcuts").font(fonts.emphasis)
             Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 6) {
                 ForEach(Self.shortcuts, id: \.0) { title, keys in
                     GridRow {
@@ -361,16 +364,17 @@ struct ShortcutsDialog: View {
 struct AboutDialog: View {
     @EnvironmentObject private var session: Session
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.fonts) private var fonts
 
     var body: some View {
         VStack(spacing: 10) {
             Image(systemName: "bubble.left.and.text.bubble.right")
                 .font(.largeTitle)
                 .foregroundStyle(.tint)
-            Text("Minx").font(.title2).bold()
+            Text("Minx").font(fonts.heading(2))
             Text("The macOS window of minx \(session.hello.minxVersion), "
                 + "the OpenAI Responses API chat harness.")
-                .font(.caption)
+                .font(fonts.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
@@ -382,6 +386,7 @@ struct AboutDialog: View {
 
 /// A dialog one reading column wide, under a title bar with its own actions.
 struct DialogFrame<Actions: View, Content: View>: View {
+    @Environment(\.fonts) private var fonts
     let title: String
     let dismiss: () -> Void
     @ViewBuilder var actions: Actions
@@ -390,7 +395,7 @@ struct DialogFrame<Actions: View, Content: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text(title).font(.headline)
+                Text(title).font(fonts.emphasis)
                 Spacer()
                 actions
                 Button("Done", action: dismiss).keyboardShortcut(.cancelAction)

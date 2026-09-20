@@ -40,7 +40,7 @@ struct MinxApp: App {
                 }
                 .disabled(!session.idle)
             }
-            CommandMenu("minx") {
+            CommandMenu("Session") {
                 Button("Compact History") { session.run(Command.compact, origin: .menu) }
                 Button("Count Input Tokens") { session.run(Command.tokens, origin: .menu) }
                 Divider()
@@ -81,11 +81,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static let activate = Notification.Name("local.minx.activate")
 
     func applicationWillFinishLaunching(_ notification: Notification) {
-        // a write to a pipe whose reader is gone is an error here, never a signal
-        signal(SIGPIPE, SIG_IGN)
+        signal(SIGPIPE, SIG_IGN)  // a dead reader is an error at the write, not a signal
         NSApp.setActivationPolicy(.regular)
         guard claim() else {
-            // the store takes one writer, so a second window is never what was meant
             FileHandle.standardError.write(Data(
                 "minx is already running: its window comes forward and these switches are ignored\n"
                     .utf8))
@@ -174,7 +172,6 @@ struct ContentView: View {
                 .padding(.vertical, 6)
                 .background(.orange.opacity(0.18))
             }
-            // the leading edge, where the GTK window keeps the same panel
             HStack(spacing: 0) {
                 if showSettings.value {
                     SettingsPanel()
@@ -201,7 +198,7 @@ struct ContentView: View {
                 }
             }
         }
-        .navigationTitle("Minx")  // the title bar carries it; a second one in the toolbar repeats it
+        .navigationTitle("Minx")
         .navigationSubtitle(session.state.started ? session.state.headline : "")
         .fileImporter(isPresented: $attaching, allowedContentTypes: [.item],
                       allowsMultipleSelection: true) { picked in
@@ -251,7 +248,7 @@ struct ContentView: View {
         case .starting:
             VStack(spacing: 12) {
                 ProgressView()
-                Text("Starting minx").font(.headline)
+                Text("Starting minx").font(fonts.emphasis)
                 Text("Checking the model and opening the memory store")
                     .font(fonts.caption).foregroundStyle(.secondary)
             }
@@ -268,7 +265,7 @@ struct ContentView: View {
         case let .failed(text):
             VStack(spacing: 14) {
                 Image(systemName: "exclamationmark.triangle").font(.largeTitle)
-                Text("minx Did Not Start").font(.title3).bold()
+                Text("minx Did Not Start").font(fonts.heading(3))
                 ScrollView {
                     Text(text)
                         .font(fonts.smallMono)
@@ -287,8 +284,7 @@ struct ContentView: View {
             }
             .frame(maxWidth: Layout.columnWidth)
             .padding(24)
-            // the button takes the focus, so the message is not selected whole instead
-            .defaultFocus($retry, true)
+            .defaultFocus($retry, true)  // or the message takes focus and selects itself whole
             .fileImporter(isPresented: $choosing.value, allowedContentTypes: [.unixExecutable]) {
                 picked in
                 guard case let .success(file) = picked else { return }
@@ -298,7 +294,7 @@ struct ContentView: View {
         case .closing:
             VStack(spacing: 12) {
                 ProgressView()
-                Text("Closing minx").font(.headline)
+                Text("Closing minx").font(fonts.emphasis)
                 Text(session.closingNote).font(fonts.caption).foregroundStyle(.secondary)
                 Button("Abandon Memory Writes", role: .destructive) {
                     session.abandonMemoryWrites()
@@ -309,10 +305,10 @@ struct ContentView: View {
 
     private var apiKey: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("OpenAI API Key").font(.headline)
+            Text("OpenAI API Key").font(fonts.emphasis)
             Text("minx reads OPENAI_API_KEY from its environment. A window opened from the Dock "
                 + "inherits no shell, so the key is kept in your Keychain and handed to minx.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(fonts.caption).foregroundStyle(.secondary)
             SecureField("sk-...", text: $key.value)
                 .onSubmit { store() }
             HStack {

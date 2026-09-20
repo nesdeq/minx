@@ -1,7 +1,6 @@
 import Foundation
 
-/// Where this app's minx lives. A shell launch is told; the Dock falls back to
-/// what install.sh recorded, since an app started from Finder inherits no shell.
+/// Where this app's minx lives: a shell launch names it, the Dock takes the stored path.
 enum Install {
     static let pythonEnv = "MINX_PYTHON"
     static let pythonDefault = "pythonPath"

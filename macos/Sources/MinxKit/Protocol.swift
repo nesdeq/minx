@@ -238,7 +238,7 @@ public struct ShellOutcome: Equatable, Sendable {
     }
 }
 
-/// One event from the bridge. Unknown ones decode to nil and are ignored, as on the GTK side.
+/// One event from the bridge; an unknown one decodes to nil and is ignored.
 public enum MinxEvent: Equatable, Sendable {
     case hello(Hello)
     case history([String])

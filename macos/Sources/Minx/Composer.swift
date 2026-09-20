@@ -24,7 +24,6 @@ struct Composer: View {
             if !session.state.attachments.isEmpty {
                 attachments
             }
-            // every control is one input line tall, so the row lines up whatever the draft does
             HStack(alignment: .bottom, spacing: 8) {
                 Button(action: onAttach) {
                     Image(systemName: "paperclip")
@@ -112,9 +111,7 @@ struct Composer: View {
         typing = true
     }
 
-    /// Up and Down walk the lines typed before, the draft coming back at the end.
-    /// Only an untouched field starts a walk, so the arrows stay the field's own
-    /// keys while there is something typed in it.
+    /// Up and Down walk past input, the draft coming back at the end; only an empty field starts.
     private func walk(_ step: Int) -> Bool {
         if input.cursor == nil {
             guard step < 0, input.text.isEmpty, !input.history.isEmpty else { return false }

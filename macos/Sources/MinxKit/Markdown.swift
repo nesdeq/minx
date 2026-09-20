@@ -2,8 +2,7 @@ import Foundation
 
 public enum MDAlign: Equatable, Sendable { case left, center, right }
 
-/// One block of a reply. Blocks are rebuilt from the text as it streams, and only
-/// the ones whose content changed are new, so a growing reply keeps its widgets.
+/// One block of a reply, rebuilt from the whole text as it streams.
 public indirect enum MDBlock: Equatable, Sendable {
     case paragraph(String)
     case heading(level: Int, text: String)
@@ -24,7 +23,7 @@ public enum Markdown {
         return parse(lines)
     }
 
-    /// Inline markdown as an attributed string; targets a click must not open lose their link.
+    /// Inline markdown as an attributed string, with unsafe link targets dropped.
     public static func inline(_ source: String) -> AttributedString {
         var options = AttributedString.MarkdownParsingOptions()
         options.interpretedSyntax = .inlineOnlyPreservingWhitespace
@@ -104,8 +103,7 @@ public enum Markdown {
         String(line.drop(while: { $0 == " " }))
     }
 
-    // fences: the marker line is markup and never becomes content, and an
-    // unclosed fence is a block still streaming, not a broken one
+    /// A fence marker line, which is markup and never becomes content.
     private static func fence(_ line: String) -> (run: Int, character: Character, info: String)? {
         let text = body(line)
         guard let first = text.first, first == "`" || first == "~" else { return nil }

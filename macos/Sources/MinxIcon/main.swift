@@ -1,8 +1,7 @@
 import AppKit
 import Foundation
 
-// The app icon, drawn rather than shipped: the same mark as the GTK icons, so
-// one source of truth for the shape and no binary in the tree.
+// The app icon, drawn from the same mark as the GTK icons.
 
 let canvas = 128.0
 let sizes = [16, 32, 64, 128, 256, 512, 1024]

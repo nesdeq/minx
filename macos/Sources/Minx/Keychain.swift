@@ -1,8 +1,7 @@
 import Foundation
 import Security
 
-/// The API key, kept where macOS keeps secrets. minx itself only ever reads it
-/// out of its environment, so this is the app's answer to a Dock launch.
+/// The API key, kept where macOS keeps secrets.
 enum Keychain {
     static let service = "local.minx"
     static let account = "OPENAI_API_KEY"

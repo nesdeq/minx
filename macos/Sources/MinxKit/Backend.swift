@@ -2,9 +2,6 @@ import Darwin
 import Foundation
 
 /// One minx process: events and stderr in, requests out, SIGINT for Stop.
-///
-/// The protocol rides two pipes of its own rather than stdin and stdout, because
-/// a shell command minx runs inherits those and must never reach the protocol.
 public final class Backend {
     // -I keeps the working directory off sys.path, so nothing there can shadow minx
     public static let boot = "from minx.bridge import main; main()"
@@ -71,9 +68,8 @@ public final class Backend {
             throw Failure.pipes(errno)
         }
 
-        // out of the range the child's own descriptors will occupy, so no dup2 below
-        // is a same-number no-op (which macOS leaves close-on-exec) and every original
-        // can be closed by number afterwards
+        // above the numbers the child is handed, so no dup2 below is a same-number
+        // no-op, which macOS leaves close-on-exec
         request = request.map(lift)
         events = events.map(lift)
         errors = errors.map(lift)
@@ -85,9 +81,7 @@ public final class Backend {
         posix_spawn_file_actions_adddup2(&actions, errors[1], 2)
         posix_spawn_file_actions_adddup2(&actions, request[0], Self.requestFD)
         posix_spawn_file_actions_adddup2(&actions, events[1], Self.eventFD)
-        // the child keeps 0 to 4 and nothing else: a second handle on the write end of
-        // its own request pipe would keep it from ever seeing EOF, and it would outlive
-        // the window that started it
+        // the child keeps 0 to 4 alone: another handle on its request pipe would hide EOF
         for descriptor in request + events + errors {
             posix_spawn_file_actions_addclose(&actions, descriptor)
         }
@@ -179,8 +173,7 @@ public final class Backend {
         }
     }
 
-    /// One reader thread per pipe: a blocking read is what a pipe wants, and the
-    /// bridge's own output is the only thing that ends it.
+    /// One reader thread per pipe; only the bridge's own output ends it.
     private func read(_ descriptor: Int32, part: String, onData: @escaping (Data) -> Void) {
         let thread = Thread { [weak self] in
             var held = Data()
@@ -224,7 +217,7 @@ public final class Backend {
 
     private func report(_ text: String) {
         guard !text.isEmpty else { return }
-        FileHandle.standardError.write(Data(text.utf8))  // a shell launch sees stderr as ever
+        FileHandle.standardError.write(Data(text.utf8))  // a shell launch still sees minx's stderr
         notify.async { self.onDiagnostic?(text) }
     }
 

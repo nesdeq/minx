@@ -2,8 +2,7 @@ import AppKit
 import CoreText
 import Foundation
 
-/// The bundled face. `Font.custom` falls back to the system font without a word,
-/// so a family that stopped resolving would show as nothing but a different look.
+/// The bundled face; a family that stops resolving falls back without a word.
 func fontChecks(_ t: Tester) {
     let fonts = URL(fileURLWithPath: #filePath)  // Sources/MinxSelfTest/FontChecks.swift
         .deletingLastPathComponent()
