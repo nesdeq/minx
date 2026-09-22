@@ -215,7 +215,7 @@ def test_set_rejects_bad_values(capsys):
 
 
 def test_set_warns_when_sampling_is_ignored(capsys):
-    repl = _repl()  # default effort high: temperature will not be sent
+    repl = _repl()  # default effort xhigh: temperature will not be sent
     commands.handle(repl, "/set temperature 0.5")
     assert "honored only at reasoning effort none" in capsys.readouterr().out
 

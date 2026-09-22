@@ -9,7 +9,7 @@ canon is section 4; the memory design is section 5. References:
 
 ## 1. What minx is, and the decisions that shape it
 
-minx is a chat harness driving the OpenAI Responses API (`gpt-5.6-luna`
+minx is a chat harness driving the OpenAI Responses API (`gpt-6-luna`
 default) with streaming, tools, and persistent memory, in a window by default
 (GTK4 on Linux, SwiftUI on macOS) and in the terminal under `--cli`. It is
 deliberately a direct `client.responses` consumer, not an Agents SDK app:
@@ -311,7 +311,7 @@ deadline: the tool runs to completion, and Ctrl+C ends it.
 ## 5. Memory
 
 One mem0 store, always on. Embedded Qdrant under `~/.minx/qdrant`,
-extraction LLM `gpt-5.6-luna` at `reasoning_effort: high`
+extraction LLM `gpt-6-luna` at `reasoning_effort: high`
 (`is_reasoning_model: True` is required twice over: mem0's name heuristic
 matches only o1/o3/gpt-5 and misses this model, and mem0 forwards
 `reasoning_effort` on that branch alone, so dropping the flag would send
@@ -597,7 +597,7 @@ Which OpenAI capabilities minx wires; the API itself is documented in
 | File search + vector stores | wired, off by default | stores.py, `/files` |
 | Remote MCP + approvals | wired, off by default | toolkit.py, executors.py, `/mcp` |
 | Programmatic tool calling (hosted JS runtime driving our tools) | wired, off by default | toolkit.py, executors.py, `/tool programmatic_tool_calling` |
-| Fast mode / scale / ultrafast service tiers | wired; `ultrafast` warns as a narrow value (access-controlled, sol only) | `--service-tier`, `/set service_tier` |
+| Fast mode / scale / ultrafast service tiers | wired; `scale` (rejected on gpt-5.6 and later) and `ultrafast` (access-controlled, sol only) warn as narrow values | `--service-tier`, `/set service_tier` |
 | Multi-agent orchestration (beta) | not wired | docu_openai.md section 3 |
 | input_tokens.count | wired | `/tokens` |
 | responses.compact | wired | `/compact`, auto-compact |

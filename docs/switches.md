@@ -13,7 +13,7 @@ Blank means the switch is settable only at launch.
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
 | `--cli` | flag | the window | Runs in the terminal instead of opening this platform's window (GTK4 on Linux, SwiftUI on macOS). Only the bare token switches variants, so `--prompt=--cli` is still a prompt. | |
-| `--model` | model id | `gpt-5.6-luna` | Model for the session. An id absent from the price and window tables still runs, with cost estimation and auto-compact off, both announced at startup. | `/model` |
+| `--model` | model id | `gpt-6-luna` | Model for the session. An id absent from the price and window tables still runs, with cost estimation and auto-compact off, both announced at startup. | `/model` |
 | `--prompt` | text | (REPL) | Under `--cli`: runs one turn, flushes memory, exits, with no banner and no REPL. In the window: becomes the first message, and the window stays open. | |
 | `--system` | text | built-in instructions | Replaces the system instructions. For a file, pass `"$(cat path)"`. | `/system` |
 
@@ -21,7 +21,7 @@ Blank means the switch is settable only at launch.
 
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
-| `--effort` | `none` `minimal` `low` `medium` `high` `xhigh` `max` | `high` | Reasoning effort. Values with narrower model support warn: `minimal` is gpt-5 only, `xhigh` is gpt-5.2 and later, `max` is gpt-5.6 only. | `/effort` |
+| `--effort` | `none` `minimal` `low` `medium` `high` `xhigh` `max` | `xhigh` | Reasoning effort. Values with narrower model support warn: `none` is rejected by gpt-6-astra, `minimal` is gpt-5 only, `xhigh` is gpt-5.2 and later, `max` is gpt-5.6 and later. | `/effort` |
 | `--verbosity` | `low` `medium` `high` | `low` | Text verbosity. | `/verbosity` |
 | `--summary` | `auto` `concise` `detailed` | `auto` | Reasoning-summary style. Requested only when effort is not `none` and summaries are shown. | `/summary` |
 | `--reasoning` | flag | off | Shows reasoning summaries in the terminal. | `/reasoning` |
@@ -34,7 +34,7 @@ Blank means the switch is settable only at launch.
 
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
-| `--service-tier` | `auto` `default` `flex` `scale` `priority` `fast` `ultrafast` | unset | Serving tier. `fast` is the current name for what `priority` selects; `scale` is separate purchased quota; `ultrafast` is access-controlled and serves gpt-5.6-sol only, and warns. | `/set service_tier` |
+| `--service-tier` | `auto` `default` `flex` `scale` `priority` `fast` `ultrafast` | unset | Serving tier. `fast` is the current name for what `priority` selects; `scale` is separate purchased quota that the Responses API rejects on gpt-5.6 and later, and warns; `ultrafast` is access-controlled and serves gpt-5.6-sol only, and warns. | `/set service_tier` |
 | `--cache-retention` | `in_memory` `24h` | `24h` | Prompt-cache retention window. `in_memory` is rejected by gpt-5.5 and later, and warns. | `/set cache_retention` |
 | `--tool-choice` | `auto` `required` `none` | `auto` | Whether the model must call a tool. | `/set tool_choice` |
 | `--no-parallel-tools` | flag | API default | Sends `parallel_tool_calls: false`. | `/set parallel` |

@@ -15,7 +15,7 @@ EMBEDDING_MODEL_DIMS = 1536
 
 # is_reasoning_model carries the effort: mem0's name heuristic matches only o1/o3/gpt-5 and forwards reasoning_effort there alone
 LLM_CONFIG: dict = {
-    "model": "gpt-5.6-luna",
+    "model": "gpt-6-luna",
     "is_reasoning_model": True,
     "reasoning_effort": "high",
 }

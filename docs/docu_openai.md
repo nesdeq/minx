@@ -1,11 +1,11 @@
-# The OpenAI API, in full (verified 2026-08-31)
+# The OpenAI API, in full (verified 2026-08-31, GPT-6 2026-09-22)
 
 Complete capability reference for the OpenAI platform. Sources:
 developers.openai.com docs and API reference (platform.openai.com 301s
 there), the `openai` 3.6.0 Python SDK source (OpenAPI-generated, read from
 the installed wheel), the `openai-agents` 0.22.0 repo at HEAD, and live probing
 of the production API. Facts observed live are tagged **(live)** and date from
-the 2026-07-31 probe run. What minx wires:
+the 2026-07-31 probe run, or carry their own date. What minx wires:
 [docu_codebase.md](docu_codebase.md) section 11.
 
 ---
@@ -30,13 +30,16 @@ sessions, guardrails, tracing). A chat CLI is the first case.
 
 ---
 
-## 2. Models (July 2026)
+## 2. Models (September 2026)
 
 Prices in USD per 1M tokens: input / cached input / output.
 
 | Model | Context | Max out | Price | reasoning_effort | Cutoff |
 |---|---|---|---|---|---|
-| gpt-5.6-sol (flagship) | 1,050,000 | 128,000 | 4.00 / 0.40 / 20.00 | none..max | 2026-02-16 |
+| gpt-6-astra (flagship) | 1,050,000 | 128,000 | 10.00 / 1.00 / 50.00 | low..max; no none | 2026-04-30 |
+| gpt-6-sol | 1,050,000 | 128,000 | 2.00 / 0.20 / 10.00 | medium default; none..max | 2026-04-20 |
+| gpt-6-luna | 1,050,000 | 128,000 | 0.10 / 0.01 / 0.50 | medium default; none..max | 2026-05-18 |
+| gpt-5.6-sol | 1,050,000 | 128,000 | 4.00 / 0.40 / 20.00 | none..max | 2026-02-16 |
 | gpt-5.6-terra | 1,050,000 | 128,000 | 2.00 / 0.20 / 12.00 | none..max | 2026-02-16 |
 | gpt-5.6-luna | 1,050,000 | 128,000 | 0.20 / 0.02 / 1.20 | none..max | 2026-02-16 |
 | gpt-5.5 | 1,050,000 | 128,000 | 5.00 / 0.50 / 30.00 | medium default; none..xhigh | 2025-12-01 |
@@ -50,13 +53,15 @@ Prices in USD per 1M tokens: input / cached input / output.
 | gpt-5.1 | 400,000 | 128,000 | 1.25 / 0.125 / 10.00 | **none default**; low/medium/high; no minimal/xhigh | 2024-09-30 |
 | gpt-5-pro | | | | high only; Responses-only | |
 
-The gpt-5.6 family carries a fourth rate: cache writes at 1.25x uncached
-input (sol 5.00, terra 2.50, luna 0.25 per 1M). Prompts over 272K input
-tokens bill 2x input and 1.5x output for the whole request on gpt-5.6,
-gpt-5.5, gpt-5.4 and their pro variants. Sol's rates are promotional at least
-through 2026-11-21. Regional processing (a prefixed domain with a
+The gpt-6 and gpt-5.6 families carry a fourth rate: cache writes at 1.25x
+uncached input (gpt-6 astra 12.50, sol 2.50, luna 0.125; gpt-5.6 sol 5.00,
+terra 2.50, luna 0.25 per 1M). Prompts over 272K input tokens bill 2x input
+and cache rates and 1.5x output for the whole request on gpt-6, gpt-5.6,
+gpt-5.5, gpt-5.4 and their pro variants. gpt-5.6-sol's rates are promotional at
+least through 2026-11-21. Regional processing (a prefixed domain with a
 Global-geography project key) adds a 10% uplift on models released from
-2026-03-05.
+2026-03-05. The gpt-6 models take 922,000 input tokens at most, and there is
+no gpt-6 terra. Astra shipped 2026-09-03, sol and luna 2026-09-22.
 
 Also current: gpt-5.3-codex (2026-02-24), gpt-5.6-cyber behind the Daybreak
 Blue and Red access tiers for approved security defenders (2026-08-07), the
@@ -76,6 +81,13 @@ Parameter compatibility rules:
   `current_turn`), so prior turns' reasoning renders into each new sample
   wherever the request carries history. The response echoes the effective
   value.
+- gpt-6 keeps `max`. gpt-6-astra rejects `none` (400 `unsupported_value`),
+  sol and luna take `none` through `max`, and none of them take `minimal`
+  (live 2026-09-22). On gpt-6-sol and gpt-6-luna, Chat Completions allows
+  function calling only at effort `none`; the Responses API has no such limit.
+- `minimal` also refuses `web_search` and `image_generation` in the same
+  request: the 400 names the tools before it reaches the effort value (live
+  2026-09-22).
 - `detail` on an `input_image` part takes `low`, `high`, `auto` or `original`
   (gpt-5.4 and later). On gpt-5.5 and gpt-5.6, `auto` and an omitted `detail`
   both behave as `original`; on gpt-5.4 they behave as `high`.
@@ -121,7 +133,7 @@ Parameter compatibility rules:
 | `prompt_cache_retention` | `in_memory` or `24h`; deprecated on gpt-5.6+ (section 5) |
 | `prompt_cache_options` | gpt-5.6+: `{mode: implicit\|explicit, ttl: 30m}` (section 5) |
 | `safety_identifier` | Hashed end-user id, max 64 chars (abuse attribution) |
-| `service_tier` | `auto` / `default` / `flex` / `scale` / `priority` / `fast` / `ultrafast`. `fast` and `priority` both select Fast mode, and gpt-5.6 and earlier report `priority` back either way. Fast mode carries prompts over 272K tokens on the gpt-5.6 family. Scale Tier is separate purchased quota, billed apart from Fast mode. `ultrafast` is access-controlled, currently gpt-5.6-sol only, and a response served through it reports `service_tier=ultrafast` |
+| `service_tier` | `auto` / `default` / `flex` / `scale` / `priority` / `fast` / `ultrafast`. `fast` and `priority` both select Fast mode, and gpt-5.6 and earlier report `priority` back either way. Fast mode carries prompts over 272K tokens on the gpt-5.6 family. Scale Tier is separate purchased quota, billed apart from Fast mode; the Responses API rejects `scale` on gpt-5.6-luna and gpt-6-luna, listing `auto`, `default`, `fast`, `flex` and `priority` as supported (live 2026-09-22), and points gpt-5.6 and later at Reserved Tier instead. `ultrafast` is access-controlled, currently gpt-5.6-sol only, and a response served through it reports `service_tier=ultrafast` |
 | `multi_agent` | Beta: `{enabled, max_concurrent_subagents (default 3)}`, a root agent spawning subagents in parallel. Needs `responses_multi_agent=v1` in the SDK `betas` argument or the `OpenAI-Beta` header. Typed under `client.beta.responses`, whose create params add exactly `multi_agent` and `betas` over the stable surface. Adds `multi_agent_call`, `multi_agent_call_output` and `agent_message` items, driven by hosted actions (`spawn_agent`, `send_message`, `followup_task`, `wait_agent`, `interrupt_agent`, `list_agents`) the client must NOT answer. gpt-5.6 only; works with `store: false` |
 | `metadata` | 16 pairs, key <= 64 chars, value <= 512 chars |
 | `temperature`, `top_p`, `top_logprobs` | Model-conditional (section 2) |
@@ -363,7 +375,8 @@ cursor, hunks located by fuzzy context match (exact, then rstrip, then
 strip), `*** End of File` for tail-anchored hunks, create_file diffs are
 all-`+` lines. Application is client-side; reply
 `apply_patch_call_output {call_id, status: completed|failed, output?}`,
-exactly one per call_id. Models: gpt-5.5, 5.4, 5.2, 5.1.
+exactly one per call_id. Models: the gpt-6 and gpt-5.6 families, gpt-5.5,
+5.4, 5.2, 5.1.
 
 ### 7.7 Code interpreter
 `{type: code_interpreter, container: "cntr_..." | {type: auto, file_ids?,
@@ -584,7 +597,7 @@ Redis, encrypted, Dapr, MongoDB); guardrails with tripwires; ModelSettings
 stdio/SSE/streamable-HTTP clients with tool filtering; sandbox agents
 (manifests, snapshots, Docker/E2B/Modal/Daytona/... backends); realtime agents
 and voice pipelines; Temporal integration. Default model `gpt-5.6-luna` (env
-OPENAI_DEFAULT_MODEL), the same default minx runs. `agents.testing`,
+OPENAI_DEFAULT_MODEL). `agents.testing`,
 `realtime.testing` and `voice.testing` drive workflows deterministically with
 no provider request.
 

@@ -5,9 +5,9 @@ thing, ask for the weather, get a rundown on the news, go back to the complex
 thing twenty messages up. no "new chat", no picking a mode for the problem, no
 friction. adhd compatible.
 
-it runs on the openai responses api, default `gpt-5.6-luna`, because a cheap
+it runs on the openai responses api, default `gpt-6-luna`, because a cheap
 frontier model with a 1m token window is all a day of ordinary conversation
-needs: $0.20 per million input tokens, $0.02 cached, $1.20 out. it has a real
+needs: $0.10 per million input tokens, $0.01 cached, $0.50 out. it has a real
 shell on your machine, python, file editing, web search, image generation,
 persistent memory, and it writes its own tools when something is missing.
 
