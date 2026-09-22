@@ -81,7 +81,6 @@ class ReasoningRow(Gtk.Expander):
 
     def __init__(self) -> None:
         super().__init__(label="Reasoning", expanded=True)
-        self.add_css_class("reasoning")
         self.view = MarkdownView()
         self.view.add_css_class("dim-label")
         self.set_child(self.view)
@@ -284,7 +283,6 @@ class ChatView(Gtk.Box):
     def reply(self) -> None:
         self.split()
         view = MarkdownView()
-        view.add_css_class("reply")
         self._add("reply", view)
         self._stream = ("reply", view)
 

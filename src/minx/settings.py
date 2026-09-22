@@ -1,8 +1,4 @@
-"""Session settings, parameter vocabularies, and model pricing data.
-
-Vocabulary and pricing values mirror developers.openai.com (API reference,
-model pages, pricing page).
-"""
+"""Session settings, parameter vocabularies, and model pricing, mirroring developers.openai.com."""
 
 from __future__ import annotations
 
@@ -155,8 +151,7 @@ TOOL_KEYS = (
     "mcp",
     "programmatic_tool_calling",
 )
-# Approval gates make local side effects safe to expose; the four left off
-# bill a hosted runtime or need a store, a server, or gpt-5.6.
+# Approval gates make local side effects safe to expose; the four left off bill a hosted runtime or need a store, a server, or gpt-5.6.
 DEFAULT_ENABLED = (
     "functions",
     "python",
@@ -170,8 +165,7 @@ DEFAULT_ENABLED = (
 # the date PRICES/CONTEXT_WINDOWS mirror developers.openai.com; bump on refresh
 MODEL_DATA_VERIFIED = "2026-08-30"
 
-# USD per 1M tokens (input, cached input, cache write, output); None bills at
-# the input rate, which is how a free cache write and an unpublished rate both read.
+# USD per 1M tokens (input, cached input, cache write, output); None bills at the input rate: a free write or an unpublished rate.
 PRICES: dict[str, tuple[float, float | None, float | None, float]] = {
     "gpt-5.1": (1.25, 0.125, None, 10.00),
     "gpt-5.2": (1.75, 0.175, None, 14.00),
@@ -218,8 +212,7 @@ NARROW_VALUES: dict[str, dict[str, str]] = {
 
 
 def narrow_value_note(field: str, value: str | None) -> str | None:
-    """Warning text for a value whose model support is narrower than the
-    vocabulary, or None when the value is universally accepted."""
+    """Warning text for a value narrower models reject, or None when every model accepts it."""
     reason = NARROW_VALUES.get(field, {}).get(value or "")
     return f"{field}={value} {reason}; the request fails where it is not accepted" if reason else None
 
@@ -247,8 +240,7 @@ _SNAPSHOT_SUFFIX = re.compile(r"-\d{4}-\d{2}-\d{2}$")
 def price_for(
     model: str, input_tokens: int = 0
 ) -> tuple[float, float | None, float | None, float] | None:
-    """Per-token pricing lookup that tolerates dated snapshot ids, and returns
-    the long-context tier once a request crosses LONG_CONTEXT_THRESHOLD."""
+    """Pricing that tolerates dated snapshot ids, at the long-context tier once input crosses LONG_CONTEXT_THRESHOLD."""
     base = model if model in PRICES else _SNAPSHOT_SUFFIX.sub("", model)
     if input_tokens > LONG_CONTEXT_THRESHOLD and base in LONG_CONTEXT_PRICES:
         return LONG_CONTEXT_PRICES[base]
@@ -261,9 +253,7 @@ def window_for(model: str) -> int | None:
 
 
 def bounded_float(number: float, low: float, high: float | None, label: str) -> float:
-    """Finite and in range, for every numeric field both a CLI flag and /set can
-    write. A nan bound is worse than a wrong one: every comparison against it is
-    False, so the guards it feeds all fall through instead of disabling anything."""
+    """Finite and in range for a field both a flag and /set write; a nan would make every guard it feeds fall through."""
     if not math.isfinite(number) or number < low or (high is not None and number > high):
         ceiling = f" and {high:g}" if high is not None else ""
         raise ValueError(f"{label} must be a number of at least {low:g}{ceiling}")
@@ -280,8 +270,7 @@ def output_root(memory_dir: Path) -> Path:
 
 
 def dated_out_dir(memory_dir: Path) -> Path:
-    """Today's output folder: images, downloads, job logs, wire logs. The day is
-    the local one, the same clock the job logs and wire logs are stamped by."""
+    """Today's output folder, by the local day, the same clock the job and wire logs are stamped by."""
     return output_root(memory_dir) / dt.datetime.now().astimezone().strftime("%Y%m%d")
 
 
@@ -356,10 +345,7 @@ class Settings:
         return self.effort in (None, "none")
 
     def enable_tool(self, key: str) -> str | None:
-        """Enables a tool group, displacing any group the API refuses to
-        accept alongside it; returns the displaced key (or None) so callers
-        can report the swap. The single enforcement point for the
-        shell/code_interpreter exclusion."""
+        """Enables a group and displaces its API rival, returning the displaced key; the one place the exclusion lives."""
         rival = _TOOL_RIVALS.get(key)
         displaced = None
         if rival and rival in self.enabled_tools:

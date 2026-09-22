@@ -1,11 +1,4 @@
-"""The mem0 memory backend: one embedded-Qdrant store, three entry tiers.
-
-Every entry carries a "tier" in its metadata: "core" (explicit save, always
-loaded into the instructions as the digest), "saved" (explicit save, archive
-only), or "auto" (post-turn extraction; machine-inferred and unverified).
-mem0 2.0 is ADD-only, so supersession is minx's job: save() takes a replaces
-needle that deletes the outdated entries in the same call.
-"""
+"""The mem0 backend: one embedded-Qdrant store whose entries carry a core, saved, or auto tier in their metadata."""
 
 from __future__ import annotations
 
@@ -20,8 +13,7 @@ EMBEDDING_MODEL = "text-embedding-3-small"
 # the vector width text-embedding-3-small emits; the collection must match it
 EMBEDDING_MODEL_DIMS = 1536
 
-# is_reasoning_model carries the effort: mem0's name heuristic matches only
-# o1/o3/gpt-5, and it forwards reasoning_effort on that branch alone.
+# is_reasoning_model carries the effort: mem0's name heuristic matches only o1/o3/gpt-5 and forwards reasoning_effort there alone
 LLM_CONFIG: dict = {
     "model": "gpt-5.6-luna",
     "is_reasoning_model": True,
@@ -93,10 +85,7 @@ class Mem0Memory:
         return int(getattr(info, "points_count", 0) or 0)
 
     def _all(self) -> list[dict]:
-        """Every entry, complete. mem0's get_all pages at top_k with no offset,
-        so the page size is the collection's own point count: an exact upper
-        bound on what a single call can return, rather than a cap that silently
-        hides whatever sits past it."""
+        """Every entry: mem0 pages at top_k with no offset, so the page is the collection's own point count, never a cap."""
         total = self._stored_count()
         if not total:
             return []
@@ -135,13 +124,7 @@ class Mem0Memory:
         return "\n".join(f"- {m.get('memory', '')}" for m in core) or None
 
     def save(self, text: str, core: bool, replaces: str | None = None) -> str:
-        """Adds first, then deletes what it supersedes.
-
-        The order is the atomicity guarantee: mem0 has no transaction, so a
-        failure between the two steps must leave the old fact standing rather
-        than a hole. Deleting first and failing on the add would destroy the
-        user's fact and store nothing in its place.
-        """
+        """Adds first, then deletes what it supersedes, so with no transaction a failure between leaves the old fact, not a hole."""
         text = " ".join(text.split())
         if not text:  # an empty entry would be undeletable noise; refuse it
             return "nothing to save (content was empty)"
@@ -182,8 +165,7 @@ class Mem0Memory:
         return [self._format(m) for m in found.get("results", [])]
 
     def recent(self, max_results: int | None) -> list[str]:
-        """Newest entries first; what an empty search query returns. Only the
-        caller's own cap bounds it, so nothing is hidden by a default."""
+        """Newest entries first, what an empty search returns; only the caller's own cap bounds it."""
         items = sorted(self._all(), key=self._order_key, reverse=True)
         if max_results is not None and max_results > 0:
             items = items[:max_results]
@@ -194,8 +176,7 @@ class Mem0Memory:
         return [f"id:{m.get('id') or ''}  {self._format(m)}" for m in self._all()]
 
     def forget(self, target: str) -> str:
-        """Deletes by explicit form: "id:<prefix>" matches ids, anything else
-        matches memory text; a short text needle can never act as an id."""
+        """Deletes by explicit form: "id:<prefix>" matches ids, anything else matches text, so text never acts as an id."""
         target = target.strip()
         if not target:  # an empty needle is a substring of everything
             return "refusing to forget on an empty query (it would match every memory)"
@@ -225,8 +206,7 @@ class Mem0Memory:
         )
 
     def close(self) -> None:
-        # mem0's close() releases SQLite alone; both Qdrant clients would
-        # otherwise die noisily in GC destructors at interpreter shutdown
+        # mem0's close() releases SQLite alone; both Qdrant clients would otherwise die noisily in GC at shutdown
         self.mem.close()
         for attr in ("vector_store", "_entity_store"):
             client = getattr(getattr(self.mem, attr, None), "client", None)

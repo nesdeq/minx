@@ -1,13 +1,4 @@
-"""Self-extending tools: the model authors new function tools at runtime.
-
-A user tool is one Python file in the tools directory: a TOOL definition dict
-(the schema sent to the API) plus run(args: dict) -> str. minx generates the
-file from an approved create_tool call. Loading parses the file with ast and
-never executes it; execution happens only at call time, in a fresh subprocess
-for crash isolation. Creation prompts even under --yes, since reviewing the
-source is the security boundary against prompt-injected tool creation; only
---auto, a standing answer to every gate, waives it.
-"""
+"""Model-authored tools: one file each, loaded by ast and never executed there, run in a fresh subprocess per call."""
 
 from __future__ import annotations
 
@@ -70,8 +61,7 @@ CREATE_TOOL_DEFINITION: dict = {
     },
 }
 
-# The API's own rule, verified live: ^[a-zA-Z0-9_-]+$ up to 128 characters.
-# The file <name>.py makes NAME_MAX the other bound; the smaller one wins.
+# the API's own rule, verified live: ^[a-zA-Z0-9_-]+$ up to 128; the file <name>.py makes NAME_MAX the other bound
 _NAME_CHARSET = re.compile(r"[a-z][a-z0-9_]*")
 API_FUNCTION_NAME_MAX = 128
 
@@ -144,10 +134,6 @@ def definitions() -> list[dict]:
     return [definition for _, (definition, _) in sorted(_registry.items())]
 
 
-def exists(name: str) -> bool:
-    return name in _registry
-
-
 def handles(name: str) -> bool:
     """True for the tools usertools dispatches: create_tool and any user tool."""
     return name == CREATE_TOOL_DEFINITION["name"] or name in _registry
@@ -176,12 +162,7 @@ def remove(name: str) -> bool:
 
 
 def _strictify(node) -> None:
-    """Recursive strict-mode fixup: closed objects, every property required.
-
-    Recursion is structural (property values, items, $defs, unions), never a
-    blind walk of dict values: a parameter literally named "properties" must
-    not be mistaken for a schema keyword.
-    """
+    """Strict-mode fixup, closed objects and every property required, recursing by structure so a property named "properties" stays one."""
     if isinstance(node, list):
         for value in node:
             _strictify(value)
@@ -241,8 +222,7 @@ def handle_create(arguments: str) -> str:
     except json.JSONDecodeError as exc:
         return f"error: arguments were not valid JSON: {exc}"
     except RecursionError:
-        # json recurses per nesting level with per-interpreter headroom; the
-        # model gets feedback either way
+        # json recurses per nesting level with per-interpreter headroom; the model gets feedback either way
         return "error: arguments are nested too deeply to parse"
 
     name = args.get("name", "")
@@ -284,16 +264,14 @@ def handle_create(arguments: str) -> str:
     }
     action = "update" if name in _registry else "create"
     stamp = dt.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
-    # render before prompting: pprint and json recurse, and a stack blowout
-    # must not land after the user has approved
+    # render before prompting: pprint and json recurse, and a stack blowout must not land after approval
     try:
         body = render_tool_file(definition, code, f"{action}d {stamp}")
         preview = json.dumps(definition, indent=2)
     except RecursionError:
         return "error: parameters_json is nested too deeply to render"
     ui.show_block(preview + "\n\n" + code, f"create_tool: {action} {name}")
-    # --yes stops short of here: reviewing model-authored code is the security
-    # boundary, and --auto is the one answer that covers it
+    # --yes stops short of here: reviewing model-authored code is the security boundary, and only --auto answers it
     if not ui.confirm(f"register tool {name!r}? it will run locally when called", _auto):
         return "user declined to register this tool"
 

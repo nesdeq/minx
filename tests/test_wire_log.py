@@ -1,6 +1,4 @@
-"""The JSONL wire log. It is a full transcript of the session, so the two
-things worth pinning are what it must never spill (an MCP bearer token) and who
-may read it (nobody but the user)."""
+"""The JSONL wire log, a full transcript: an MCP bearer token never reaches it, and nobody but the user may read it."""
 
 import json
 import stat
@@ -62,8 +60,7 @@ def test_mcp_authorization_is_redacted_in_the_log(tmp_path):
 
 
 def test_redaction_never_reaches_the_live_request(tmp_path):
-    # The redaction rebuilds the tools it touches; scribbling into the caller's
-    # dict instead would send "[redacted]" as the real bearer token.
+    # the redaction rebuilds the tools it touches; writing into the caller's dict would send "[redacted]" as the token
     repl = _repl(tmp_path, log_json=True)
     request = _with_mcp(repl)
     engine._log(repl, "request", request)
@@ -91,8 +88,7 @@ def test_records_append_one_json_object_per_line(tmp_path):
 
 
 def test_a_payload_json_cannot_encode_still_lands(tmp_path):
-    # default=str: a stray SDK object must not take the turn down with a
-    # TypeError raised from the logger of all places.
+    # default=str: a stray SDK object must not take the turn down with a TypeError from the logger
     repl = _repl(tmp_path, log_json=True)
     engine._log(repl, "response", {"usage": SimpleNamespace(total_tokens=5)})
     assert "total_tokens=5" in repl.log_path.read_text()

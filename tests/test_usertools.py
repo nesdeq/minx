@@ -33,7 +33,7 @@ def test_configure_loads_rendered_tool(tmp_path):
     )
     usertools.configure(tmp_path)
     try:
-        assert usertools.exists("word_count")
+        assert usertools.handles("word_count")
         assert usertools.definitions() == [_definition()]
         assert usertools.run("word_count", '{"text": "one two three"}') == "3"
     finally:
@@ -117,8 +117,7 @@ def test_strictify_rejects_non_dict_properties():
 
 
 def test_strictify_types_a_node_that_only_declares_properties():
-    # Strict mode requires an explicit type on every node; closing one without
-    # adding it ships a schema the API rejects on every later call.
+    # strict mode requires a type on every node; closing one without it ships a schema the API always rejects
     schema = {"type": "object", "properties": {"inner": {"properties": {"x": {"type": "string"}}}}}
     usertools._strictify(schema)
     inner = schema["properties"]["inner"]
@@ -152,8 +151,7 @@ def test_strictify_rejects_keywords_the_api_refuses():
 
 
 def test_strictify_rejects_properties_under_another_type():
-    # properties on a non-object cannot be closed, so the fixup refuses it
-    # rather than leaving the subtree unwalked with a banned keyword inside.
+    # properties on a non-object cannot be closed, so the fixup refuses it rather than leave a banned keyword unwalked
     import pytest
     with pytest.raises(ValueError):
         usertools._strictify({
@@ -214,7 +212,7 @@ def test_create_tool_refuses_a_schema_that_is_not_strict_legal(tmp_path):
         }))
         assert out.startswith("error:") and "only valid on an object" in out
         assert list(tmp_path.glob("*.py")) == []  # nothing reached disk
-        assert not usertools.exists("poisoned")
+        assert not usertools.handles("poisoned")
     finally:
         empty = tmp_path / "empty"
         empty.mkdir(exist_ok=True)
@@ -222,8 +220,7 @@ def test_create_tool_refuses_a_schema_that_is_not_strict_legal(tmp_path):
 
 
 def test_create_reports_unrenderable_depth_instead_of_crashing(tmp_path):
-    # _strictify's own guard trips near the recursion limit, but pprint gives out
-    # far sooner; unguarded that crashed after the user had already approved.
+    # pprint gives out far sooner than _strictify's recursion guard, and unguarded that would crash after approval
     import json
     usertools.configure(tmp_path)
     deep = {"type": "object", "properties": {}}
@@ -240,16 +237,14 @@ def test_create_reports_unrenderable_depth_instead_of_crashing(tmp_path):
 
 
 def test_strictify_rejects_explicit_null_properties():
-    # An explicit "properties": null is malformed, not "absent": it must get the
-    # same error as any other non-map, not be silently coerced to {}.
+    # an explicit "properties": null is malformed, not absent, and gets the same error as any non-map
     import pytest
     with pytest.raises(ValueError):
         usertools._strictify({"type": "object", "properties": None})
 
 
 def test_render_tool_file_stamp_stays_one_comment_line(tmp_path):
-    # A stamp containing a newline must not break out of its comment line into
-    # live source; the file must still reload cleanly.
+    # a stamp holding a newline must not break out of its comment into live source
     path = tmp_path / "word_count.py"
     path.write_text(
         usertools.render_tool_file(_definition(), CODE, "created\nimport os")
@@ -315,8 +310,7 @@ def test_handle_create_rejects_malformed_and_deep_schema():
     }))
     assert out.startswith("error: invalid parameters_json")
 
-    # Built as text, not json.dumps: the encoder's own recursion headroom varies
-    # by interpreter, and the rejection must come from a guard, not from luck.
+    # built as text: json.dumps's recursion headroom varies by interpreter, and the guard must do the refusing
     depth = 2000
     leaf = '{"type":"object","properties":{}}'
     schema_json = '{"type":"object","properties":{"n":' * depth + leaf + "}}" * depth

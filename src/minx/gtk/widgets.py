@@ -151,7 +151,6 @@ class CodeView(Gtk.Box):
     def __init__(self, text: str, language: str | None, title: str | None) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.add_css_class("card")
-        self.add_css_class("code-card")
         header = Gtk.Box(spacing=6)
         header.add_css_class("code-header")
         caption = Gtk.Label(

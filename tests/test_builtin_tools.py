@@ -1,5 +1,4 @@
-"""read_file bounds, output-folder path resolution, and the calc evaluator's
-arithmetic-only sandbox."""
+"""read_file bounds, output-folder path resolution, and the calc evaluator's arithmetic-only sandbox."""
 
 from pathlib import Path
 
@@ -24,8 +23,7 @@ def test_read_file_zero_and_negative_start_clamp_to_top(tmp_path):
 
 
 def test_relative_paths_resolve_against_the_output_folder(tmp_path, monkeypatch):
-    # The model's shell runs in the output folder, so a relative path here must
-    # name the same file it would there; an absolute path is left alone.
+    # the model's shell runs in the output folder, so a relative path names the same file here; an absolute one stands
     monkeypatch.setattr(bt, "_workdir", tmp_path / "out")
     (tmp_path / "out").mkdir()
     (tmp_path / "out" / "f.txt").write_text("inside\n")
@@ -86,8 +84,7 @@ def test_calc_correctness_and_zero_division():
 
 
 def test_calc_runs_to_completion_with_no_deadline(monkeypatch):
-    # No timeout is passed: arithmetic the user asked for is not cut off at
-    # some span, and Ctrl+C reaches the child through subprocess.run.
+    # no timeout: arithmetic asked for is not cut off, and Ctrl+C reaches the child through subprocess.run
     seen = {}
     real = bt.subprocess.run
 

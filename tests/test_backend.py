@@ -105,8 +105,7 @@ def test_a_missing_interpreter_raises_and_leaks_no_descriptor():
 
 
 def test_the_real_bootstrap_runs_the_bridge_in_this_install(monkeypatch):
-    # --help makes minx print its switches and exit, so the whole boot is
-    # exercised (path fix, bridge import, hello, cli.main) without an API key
+    # --help prints minx's switches and exits, exercising the whole boot (path fix, bridge import, hello, cli.main) keylessly
     _process, seen = run(monkeypatch, ["--help"], lambda _process, _data: None, boot=backend.BOOT)
     assert [event["ev"] for event in seen["events"]] == ["hello"]
     assert "--cli" in "".join(seen["stderr"])

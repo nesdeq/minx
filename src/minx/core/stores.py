@@ -1,5 +1,4 @@
-"""Hosted storage helpers: vector stores for file_search, container file
-downloads for code_interpreter artifacts."""
+"""Hosted storage: vector-store uploads for file_search, container file downloads for code_interpreter."""
 
 from __future__ import annotations
 
@@ -11,8 +10,7 @@ from minx.settings import Settings
 
 
 def add_file(client, settings: Settings, path: str) -> None:
-    """Uploads a file into the session vector store, creating the store first
-    if needed, and enables the file_search tool."""
+    """Uploads a file into the session vector store, creating the store if needed, and turns on file_search."""
     p = Path(path).expanduser()
     if not p.is_file():
         ui.warn(f"not a file: {p}")

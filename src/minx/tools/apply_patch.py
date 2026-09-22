@@ -1,11 +1,4 @@
-"""V4A diff engine for the apply_patch tool.
-
-Implements the diff dialect the apply_patch tool emits, matching the reference
-algorithm in openai-agents-python (src/agents/apply_diff.py, MIT): hunks are
-located by context lines rather than line numbers, "@@ anchor" lines scope the
-search cursor, and context matching is fuzzy in three passes (exact, rstrip,
-strip). "*** End of File" anchors a hunk to the end of the file.
-"""
+"""V4A diff engine matching openai-agents-python's apply_diff.py (MIT): hunks located by context, fuzzed exact, rstrip, strip."""
 
 from __future__ import annotations
 
@@ -33,9 +26,7 @@ def _parse(diff: str) -> list[_Hunk]:
     current: _Hunk | None = None
     for raw in lines:
         if raw.startswith("@@"):
-            # strip the "@@ " marker alone: the anchor keeps its own whitespace
-            # so it matches exactly and separates lines differing only in
-            # indentation. Bare "@@" introduces an anchorless hunk.
+            # strip the "@@ " marker alone, so indentation still tells anchors apart; bare "@@" is anchorless
             rest = raw[2:]
             rest = rest.removeprefix(" ")
             current = _Hunk(anchor=rest or None)
@@ -78,22 +69,11 @@ def _find_block(lines: list[str], block: list[str], start: int) -> int:
 
 
 def _find_anchor(lines: list[str], anchor: str, start: int) -> int | None:
-    """Index of the anchor at or after start; None when the anchor lies behind
-    the cursor because an earlier hunk already consumed it (two hunks reusing
-    one anchor, e.g. '@@ class Foo:' for two edits in the same class). A truly
-    absent anchor is an error.
-
-    Per fuzz level, a match behind the cursor means the anchor was consumed and
-    the hunk is located by its context alone; only when no behind-match exists
-    at that level is a forward occurrence a fresh anchor. Checking behind before
-    scanning forward stops a later recurrence of the same anchor text from being
-    greedily re-consumed past the point an earlier hunk left the cursor.
-
-    Anchors fuzz on exact and strip only, never rstrip: the reference algorithm
-    omits that level, and a file carrying both an rstrip-match and a strip-match
-    would otherwise resolve to a different line than the emitter intended."""
+    """Index of the anchor at or after start, or None when an earlier hunk consumed it; an anchor found nowhere raises."""
+    # exact and strip only, as the reference does: an rstrip pass could land on another line than the emitter meant
     for mode in (0, 2):
         want = _canon(anchor, mode)
+        # behind the cursor first, so a later recurrence is not greedily consumed past where the last hunk stopped
         if any(_canon(line, mode) == want for line in lines[:start]):
             return None
         for i in range(start, len(lines)):
@@ -103,13 +83,7 @@ def _find_anchor(lines: list[str], anchor: str, start: int) -> int | None:
 
 
 def apply_create(diff: str) -> str:
-    """File contents from a create_file diff, where every line is +-prefixed.
-
-    Lines are joined, never terminated: a trailing newline is content the diff
-    encodes as a final bare "+", exactly as the reference algorithm reads it.
-    Appending one unconditionally would give every created file a spurious
-    blank last line.
-    """
+    """A create_file diff's contents, lines joined and never terminated: a trailing newline is the diff's final bare "+"."""
     newline = "\r\n" if "\r\n" in diff else "\n"
     lines = diff.replace("\r\n", "\n").split("\n")
     if lines and lines[-1] == "":
@@ -123,11 +97,7 @@ def apply_create(diff: str) -> str:
 
 
 def apply_update(original: str, diff: str) -> str:
-    """Applies an update_file diff to original and returns the new contents.
-
-    CRLF files are matched in LF and re-emitted in their original newline style,
-    so replacement lines keep the file's line endings rather than turning LF.
-    """
+    """Applies an update_file diff; a CRLF file is matched in LF and comes back in its own line endings."""
     # the file's newline style, falling back to the diff's when it has none
     style_source = original if "\n" in original else diff
     newline = "\r\n" if "\r\n" in style_source else "\n"
@@ -153,8 +123,7 @@ def apply_update(original: str, diff: str) -> str:
         else:
             idx = _find_block(src, old, cursor)
         dest.extend(src[cursor:idx])
-        # kept lines come from the source, never the hunk: a fuzzy match can
-        # differ in whitespace, and a context line keeps the file's exact bytes
+        # kept lines come from the source, never the hunk: a fuzzy match can differ in whitespace
         src_pos = idx
         for kind, text in hunk.lines:
             if kind == " ":

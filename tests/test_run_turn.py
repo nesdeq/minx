@@ -1,6 +1,4 @@
-"""run_turn exit paths: every way a turn can die must leave the thread free of
-unanswered tool calls (rollback) and never advance state on a non-completed
-response."""
+"""run_turn exit paths: every death keeps the turn with no call unanswered, and only a completed response commits."""
 
 from types import SimpleNamespace
 
@@ -172,9 +170,7 @@ def test_midloop_transport_error_keeps_executed_outputs(capsys):
 
 
 def test_stream_failure_catches_the_transport_family_the_sdk_raises():
-    # The SDK wraps in-band SSE errors only, so a mid-stream network failure
-    # surfaces as its transport's own error, and httpx and httpx2 are disjoint
-    # trees: catching the wrong one crashes a turn no scripted test would catch.
+    # the SDK wraps in-band SSE errors only, and httpx and httpx2 are disjoint trees: catching the wrong one crashes a turn
     import openai._streaming
 
     assert openai._streaming.httpx2 is httpx2
@@ -229,8 +225,7 @@ def test_news_guidance_rides_the_tool_not_the_prompt():
 
 
 def test_instructions_name_the_output_folder_as_the_working_directory():
-    # The model must know where its files land; the path is fixed for the
-    # session, so it rides the cached prefix without breaking it.
+    # the model must know where its files land; the path is fixed for the session, so it rides the cached prefix
     settings = Settings()
     text = engine.build_request(settings, StatelessState(), [])["instructions"]
     assert f"Your working directory is {settings.out_dir}" in text

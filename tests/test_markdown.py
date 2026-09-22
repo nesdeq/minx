@@ -58,29 +58,25 @@ def test_quote_prefix():
 
 
 def test_fence_contents_verbatim_under_a_gutter():
-    # The markers and the info string are markup, not content: they scope the
-    # block and never reach the terminal, exactly as `code` drops its backticks.
+    # the markers and info string are markup: they scope the block and never reach the terminal, as `code` drops its backticks
     out = render("```py\n- not a bullet\n**raw**\n```\ndone")
     assert visible(out) == "│ - not a bullet\n│ **raw**\ndone"
     assert ui.DIM in out
 
 
 def test_fence_blank_line_keeps_a_bare_gutter():
-    # A gutter with a trailing space on an empty line would leave the block
-    # ragged; the glyph stands alone instead.
+    # a trailing space on an empty gutter line leaves the block ragged, so the glyph stands alone
     assert visible(render("```\na\n\nb\n```\n")) == "│ a\n│\n│ b\n"
 
 
 def test_indented_fence_renders_as_code():
-    # A fence opens at any indent, so a nested one still frames its body as
-    # code: '- x' stays a literal, never a bullet.
+    # a fence opens at any indent, so a nested one still frames its body: '- x' stays literal, never a bullet
     out = render("1. step\n   ```sh\n   - x\n   ```\n")
     assert visible(out) == "1. step\n   │ - x\n"
 
 
 def test_longer_fence_holds_a_shorter_one():
-    # A four-backtick fence is how a model quotes markdown containing a fence;
-    # closing on the inner one would spill the rest of the block as prose.
+    # a four-backtick fence is how a model quotes markdown holding a fence; closing on the inner one spills prose
     out = render("````md\n```py\nx\n```\n````\ndone")
     assert visible(out) == "│ ```py\n│ x\n│ ```\ndone"
 
@@ -104,8 +100,7 @@ def test_ordered_item_hangs_under_its_text():
 
 
 def test_deeply_nested_bullet_still_renders():
-    # Indent is read as a count, not matched by a bounded pattern, so a third
-    # level does not fall through and render its raw '-'.
+    # indent is a count, not a bounded pattern, so a third level renders its bullet rather than a raw '-'
     assert visible(render("        - deep\n")) == "        • deep\n"
     assert visible(render("+ plus\n")) == "• plus\n"
 
@@ -139,16 +134,14 @@ def test_underscore_italic_combines_with_bold():
 
 
 def test_identifiers_keep_their_underscores():
-    # The reason underscore emphasis was held back: an identifier that lost its
-    # markers would be silently renamed in front of the user.
+    # an identifier that loses its underscores is silently renamed in front of the user
     for text in (
         "snake_case_identifier stays",
         "_leading_underscore stays",
         "trailing_ underscore",
         "_private",
         "a_b and c_d_e",
-        # an underscore inside the opener's own word settles it as a name, so no
-        # closer later on the line can turn the span into emphasis
+        # an underscore inside the opener's own word settles it as a name, whatever closer follows
         "_leading_underscore, __init__, x_.",
         "_a_b_ stays",
     ):
@@ -166,15 +159,13 @@ def test_a_run_of_two_underscores_is_never_a_marker():
 
 
 def test_underscore_without_a_closer_on_its_line_stays_literal():
-    # The opener is only taken once the rest of the line has shown a closer, so
-    # a dangling underscore is text and the line still streams out.
+    # the opener waits for a closer later on the line, so a dangling underscore is text
     assert visible(render("end of line _dangling")) == "end of line _dangling"
     assert visible(render("_one\n_two\n")) == "_one\n_two\n"
 
 
 def test_emphasis_delimiters_never_cross():
-    # Only the delimiter that opened a span may close it; the other spelling is
-    # ordinary text inside it, exactly as before underscores were read at all.
+    # only the delimiter that opened a span may close it; the other spelling is ordinary text inside it
     assert visible(render("*foo_ bar")) == "foo_ bar"
     assert visible(render("_foo* bar_")) == "foo* bar"
     assert visible(render("*star* and _under_ mixed")) == "star and under mixed"
@@ -207,8 +198,7 @@ def test_flush_releases_held_tail():
 
 
 def test_quote_marker_split_across_deltas():
-    # A blockquote '>' arriving as its own chunk must still render as '│',
-    # exactly as when the whole line arrives together (chunk invariance).
+    # a '>' arriving as its own chunk still renders '│', as when the whole line arrives together
     whole = visible(render("> wisdom\n"))
     assert whole == "│ wisdom\n"
     assert visible(render(">", " wisdom\n")) == whole
@@ -304,8 +294,7 @@ def test_wrap_off_leaves_no_hard_breaks():
 
 
 def test_wrap_word_at_edge_emits_no_trailing_space():
-    # A word ending exactly at the width must not be followed by a separator
-    # space that pushes the line one column past the width.
+    # a word ending exactly at the width is not followed by a space that pushes the line past it
     lines = visible(_wrap("ab cd", 2)).split("\n")
     assert lines == ["ab", "cd"]
     assert all(len(line) <= 2 for line in lines)
@@ -374,8 +363,7 @@ _WIDE_TABLE = (
 
 
 def test_table_fits_the_wrap_width():
-    # A table wider than the terminal is hard-wrapped by the terminal itself,
-    # mid-word, which destroys the alignment the columns exist for.
+    # a table wider than the terminal is hard-wrapped mid-word by it, which destroys the alignment
     for line in visible(_wrap(_WIDE_TABLE, 60)).splitlines():
         assert len(line) <= 60, line
 
@@ -397,8 +385,7 @@ def test_an_unbreakable_cell_token_overruns_its_column():
 
 
 def test_style_spanning_a_cell_wrap_reopens_on_the_next_line():
-    # The border between columns resets the terminal, so a continuation that
-    # does not reopen the style would drop it mid-phrase.
+    # the column border resets the terminal, so a continuation must reopen the style or drop it mid-phrase
     out = _wrap("| a | b |\n|---|---|\n| x | **bold text that must wrap here** |\n", 24)
     wrapped = [line for line in out.split("\n") if "bold" in line or "wrap" in line]
     assert len(wrapped) > 1  # the cell really did wrap
@@ -421,8 +408,7 @@ def test_table_chunk_invariant():
 
 
 def test_control_bytes_stripped_before_render():
-    # Neutralized, not beautified: the ESC and BEL bytes vanish, so the
-    # terminal sees "[31m" as harmless literal text.
+    # neutralized, not beautified: ESC and BEL vanish, so the terminal sees "[31m" as literal text
     out = render("safe\x1b[31m text\x07\x00")
     assert "\x1b[31m" not in out and "\x07" not in out and "\x00" not in out
     assert visible(out) == "safe[31m text"
@@ -463,8 +449,7 @@ def test_citation_split_across_deltas_is_invariant():
 
 
 def test_unterminated_citation_releases_the_rest_of_the_message():
-    # An unclosed token makes _decite hold every later chunk; dropping the hold
-    # at flush would silently erase the whole tail of the reply.
+    # an unclosed token holds every later chunk, so dropping the hold at flush would erase the reply's tail
     md = MarkdownStream(color=True)
     out = md.feed("Revenue rose " + _CITE_OPEN + "cite" + _CITE_DELIM + "reuters.com")
     out += md.feed(", beating forecasts.")
@@ -485,8 +470,7 @@ def test_citation_stripped_in_no_color_passthrough():
     md.flush()
 
 
-# Every construct in one document: a line start classifies against a small
-# lookahead, so a split landing inside a marker is where the renderer breaks.
+# every construct in one document: a line start classifies on a small lookahead, so a split inside a marker breaks it first
 _EVERY_CONSTRUCT = (
     "# Title\n"
     "## Section\n"
@@ -533,8 +517,7 @@ def test_every_construct_is_chunk_invariant():
 
 
 def test_every_construct_survives_a_split_at_every_pair_of_marker_edges():
-    # Two boundaries at once: a marker held across one delta must not be
-    # resolved by state a second split already consumed.
+    # two boundaries at once: a marker held across one delta must not resolve by state a second split consumed
     edges = [i for i, ch in enumerate(_EVERY_CONSTRUCT) if ch in "\n`|*_-#>. "]
     reference = _wrap(_EVERY_CONSTRUCT, 28)
     for first in edges:

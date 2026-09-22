@@ -1,5 +1,4 @@
-"""Flag-to-Settings translation: the single point where untrusted argv shapes
-every API call of the session, plus the startup warning for unknown models."""
+"""Flag-to-Settings translation, the one place argv shapes every request, and the startup warning for unknown models."""
 
 import datetime as dt
 import sys
@@ -25,8 +24,7 @@ def test_defaults_match_settings_dataclass():
 
 
 def test_cli_is_a_mode_switch_no_setting_reads():
-    # the launcher dispatches on it; the parser carries it so --help lists it
-    # and the CLI swallows it instead of failing on an unknown flag
+    # the launcher dispatches on it; the parser carries it so --help lists it and the CLI swallows it
     args = cli.parse_args(["--cli", "--effort", "low"])
     assert args.cli is True and args.effort == "low"
     assert cli.parse_args([]).cli is False
@@ -53,8 +51,7 @@ def test_core_flags_map():
 
 
 def test_narrowed_cache_retention_warns(capsys):
-    # in_memory is in the vocabulary but the default model rejects it, so the
-    # request fails at send time rather than falling back to a supported value
+    # in_memory is in the vocabulary but the default model rejects it, so the request would fail at send time
     _settings(["--cache-retention", "in_memory"])
     assert "rejected by gpt-5.5 and later" in capsys.readouterr().out
     _settings(["--cache-retention", "24h"])

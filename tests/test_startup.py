@@ -1,6 +1,4 @@
-"""cli.main's startup sequence: the eager failures and their exit codes, and
-the promise both exit paths make, that memory flushes and jobs are reported
-however the session ends."""
+"""cli.main's startup: the eager failures and their exit codes, and memory flushed and jobs reported however the session ends."""
 
 from types import SimpleNamespace
 
@@ -197,8 +195,7 @@ def test_an_unknown_model_warns_but_still_starts(harness, capsys):
 
 
 def _loop(monkeypatch, script, run_turn=None, prepare=None):
-    """Drives _repl_loop over a scripted stdin; a scripted exception is raised
-    at the prompt instead of returned. Returns (repl, turns, compactions)."""
+    """Drives _repl_loop over scripted stdin, raising a scripted exception at the prompt; returns (repl, turns, compactions)."""
     remaining = list(script)
 
     def fake_input(prompt=""):

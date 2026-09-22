@@ -57,8 +57,7 @@ def test_clean_html_strips_tags_entities_whitespace():
 
 
 def test_clean_html_unescapes_before_stripping():
-    # A double-encoded feed reaches here with its markup still entity-encoded;
-    # stripping first would unescape a live tag straight into the model's context.
+    # a double-encoded feed arrives with its markup entity-encoded; stripping first would unescape a live tag into the context
     cleaned = news._clean_html("Tip: &lt;script&gt;alert(1)&lt;/script&gt; is bad")
     assert cleaned == "Tip: alert(1) is bad"  # tag neutralized, its text kept
     assert "<script>" not in cleaned
@@ -70,8 +69,7 @@ def test_feed_domain_drops_credentials_and_folds_case():
 
 
 def test_public_host_rejects_private_and_non_http_targets():
-    # The feed table is a fixed allowlist, but an allowlisted host can redirect;
-    # every hop is re-checked so it cannot reach loopback or link-local space.
+    # an allowlisted host can redirect, so every hop is re-checked against loopback and link-local space
     assert not news._public_host("http://127.0.0.1/feed")
     assert not news._public_host("http://169.254.169.254/latest/meta-data/")
     assert not news._public_host("http://[::1]/feed")
@@ -80,8 +78,7 @@ def test_public_host_rejects_private_and_non_http_targets():
 
 
 def test_fetch_workers_are_daemon_threads(monkeypatch):
-    # A ThreadPoolExecutor joins every worker it ever started at interpreter
-    # exit, so one stuck feed would hold the process open past the deadline.
+    # a ThreadPoolExecutor joins every worker at interpreter exit, so one stuck feed would hold the process open
     import threading
 
     seen = []
@@ -166,8 +163,7 @@ def test_http_get_rechecks_the_host_on_every_redirect_hop(monkeypatch):
 
 
 def test_http_get_refuses_a_redirect_into_private_space(monkeypatch):
-    # The allowlisted host answers, then points at the cloud metadata endpoint.
-    # A guard that only checked the first url would follow it.
+    # the allowlisted host answers with the cloud metadata endpoint; a guard checking only the first url would follow it
     hops = {"https://a.example/f": {"redirect": "http://169.254.169.254/latest/meta-data/"}}
     requested = _fake_httpx(monkeypatch, hops)
     _fake_dns(monkeypatch, {
@@ -206,8 +202,7 @@ def test_http_get_surfaces_an_error_status(monkeypatch):
 
 
 def test_http_get_asks_for_an_uncompressed_body(monkeypatch):
-    # A hostile host handed a compressed channel can inflate a small response
-    # into an unbounded one; identity encoding is what forecloses that.
+    # a compressed channel lets a hostile host inflate a small response without bound; identity encoding forecloses it
     requested = _fake_httpx(monkeypatch, {"https://a.example/f": {"text": "body"}})
     _fake_dns(monkeypatch, {"a.example": ["93.184.216.34"]})
     news._http_get("https://a.example/f")

@@ -1,6 +1,4 @@
-"""Local-work dispatch: approval gates, live shell execution, truncation
-budget math, atomic patch writes, and MCP approval shapes. This module is the
-security boundary, so decline paths matter as much as success paths."""
+"""Local-work dispatch, the security boundary: gates and their declines, live shell, budgets, atomic patches, MCP shapes."""
 
 import os
 from pathlib import Path
@@ -145,8 +143,7 @@ def test_interrupted_outputs_answer_every_dangling_call_type():
 
 
 def test_interrupted_outputs_pairs_by_type_not_bare_call_id():
-    # An output answers only a call of its own type; a shared call_id across two
-    # call kinds must not let one output silently answer the other.
+    # an output answers only a call of its own type, so a call_id shared across kinds cannot cross-answer
     items = [
         {"type": "function_call", "call_id": "X", "name": "f", "arguments": "{}"},
         {"type": "function_call_output", "call_id": "X", "output": "done"},
@@ -201,8 +198,7 @@ def test_shell_runs_commands_and_reports_exits(monkeypatch, tmp_path):
 
 
 def test_shell_runs_in_the_output_folder(monkeypatch, tmp_path):
-    # Whatever a command writes or downloads by a relative path lands in the
-    # day's output folder, which is created for it when it does not exist yet.
+    # a relative path lands in the day's output folder, which is created when it does not exist yet
     monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
     settings = _settings(tmp_path)
     assert not settings.out_dir.exists()
@@ -230,8 +226,7 @@ def test_shell_deadline_times_out_and_skips_rest(monkeypatch, tmp_path):
 
 
 def test_shell_output_budget_applies_per_command(monkeypatch, tmp_path):
-    # The API defines max_output_length per command, not as one pool shared
-    # across the batch: a later command must not be starved by an earlier one.
+    # max_output_length is per command, not a pool: a later command must not be starved by an earlier one
     monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
     result = executors._shell_call(
         _shell_item(["printf abcdefgh", "printf xyz"], max_output_length=5), _settings(tmp_path)
@@ -243,8 +238,7 @@ def test_shell_output_budget_applies_per_command(monkeypatch, tmp_path):
 
 
 def test_shell_zero_timeout_is_a_bound_not_an_absence(monkeypatch, tmp_path):
-    # 0 means "no time", the way max_output_length=0 means "no output"; a falsy
-    # check would read it as "unset" and run the command unbounded.
+    # 0 means "no time", as max_output_length=0 means "no output"; a falsy check would run it unbounded
     monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
     result = executors._shell_call(_shell_item(["sleep 5"], timeout_ms=0), _settings(tmp_path))
     assert result["output"][0]["outcome"] == {"type": "timeout"}
@@ -288,8 +282,7 @@ def test_shell_auto_background_skips_the_gate(monkeypatch, tmp_path, capsys):
 
 
 def test_capture_is_bounded_by_the_models_own_limit_not_the_tee(monkeypatch, tmp_path):
-    # The only ceiling is max_output_length. With none set the model asked for
-    # everything, so nothing is withheld.
+    # the only ceiling is max_output_length; with none set the model asked for everything
     monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
     cmd = "printf 'aaaaaaaaaaaaaaaaaaaa\\nbbbb\\n'"
     settings = _settings(tmp_path)
@@ -334,8 +327,7 @@ def test_patch_update_applies_and_keeps_permissions(monkeypatch, tmp_path):
 
 
 def test_patch_relative_path_lands_in_the_output_folder(monkeypatch, tmp_path):
-    # A path the model gives without a root is relative to the output folder,
-    # the same place its shell commands run, not to wherever minx was launched.
+    # a rootless path is relative to the output folder, where the shell runs, not to minx's launch directory
     monkeypatch.setattr(ui, "confirm", lambda *a, **k: True)
     settings = _settings(tmp_path)
     result = executors._apply_patch_call(
@@ -398,8 +390,7 @@ def test_patch_failed_replace_leaves_original_and_no_temp(monkeypatch, tmp_path)
 
 
 def test_patch_on_a_non_utf8_file_fails_it_does_not_raise(monkeypatch, tmp_path):
-    # UnicodeDecodeError is a ValueError, not an OSError: uncaught it escapes as
-    # an "unexpected error" and the model is told its patch was interrupted.
+    # UnicodeDecodeError is a ValueError, not an OSError; uncaught, the model would read its patch as interrupted
     monkeypatch.setattr(ui, "confirm", lambda *a, **k: True)
     target = tmp_path / "bin.dat"
     target.write_bytes(b"\xff\xfe\x00\x01binary\x80")
@@ -409,8 +400,7 @@ def test_patch_on_a_non_utf8_file_fails_it_does_not_raise(monkeypatch, tmp_path)
 
 
 def test_write_atomic_drops_setuid_bits(tmp_path):
-    # A patch rewrites contents with model-authored text; the elevated bits that
-    # made the old contents privileged must not carry over to the new ones.
+    # a patch rewrites contents with model-authored text; the bits that made the old contents privileged must not carry over
     target = tmp_path / "helper.sh"
     target.write_text("original\n")
     os.chmod(target, 0o4755)  # noqa: S103  the setuid bit is what this test is about
@@ -420,8 +410,7 @@ def test_write_atomic_drops_setuid_bits(tmp_path):
 
 
 def test_interrupted_outputs_skips_a_call_with_no_id():
-    # The membership test used .get but the stub built with [], so a call item
-    # missing its id raised KeyError instead of being skipped.
+    # a call item missing its id is skipped, never answered with a KeyError
     items = [
         {"type": "function_call", "name": "x", "arguments": "{}"},
         {"type": "mcp_approval_request", "server_label": "lab", "name": "t"},
@@ -515,8 +504,7 @@ def test_caller_is_echoed_verbatim_on_every_output_that_carries_one(monkeypatch,
     patch.caller = _PROGRAM
     assert executors._execute(patch, Settings())["caller"] == _PROGRAM
 
-    # run_python is emitted program-callable, so its output carries one too,
-    # on the live path and in the interrupt stub alike
+    # run_python is emitted program-callable, so its output carries one too, live and in the stub alike
     custom = SimpleNamespace(type="custom_tool_call", call_id="k9",
                              name="run_python", input="print(1)", caller=_PROGRAM)
     assert executors._execute(custom, Settings())["caller"] == _PROGRAM

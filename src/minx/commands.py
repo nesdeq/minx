@@ -478,8 +478,7 @@ def _tokens(repl, arg: str):
     )
     subset = {k: v for k, v in request.items() if k in _COUNT_KEYS}
     if not subset.get("input"):
-        # the endpoint demands input, a chain id or a prompt; stateless has no
-        # chain, so one space stands in for an empty message
+        # the endpoint demands input, a chain id or a prompt; stateless has no chain, so one space stands in
         subset["input"] = " "
     result = repl.client.responses.input_tokens.count(**subset)
     ui.info(f"input tokens for the current prefix: {result.input_tokens:,}")
@@ -510,8 +509,7 @@ def _json(repl, arg: str):
 
 
 def _name_reply(repl, reply: str) -> str:
-    """Filename stem the model picks for the reply; a failed call warns and
-    yields a timestamp stem, so the save itself never depends on the API."""
+    """The model's filename stem for the reply; a failed call warns and falls back to a timestamp."""
     try:
         response = repl.client.responses.create(
             model=repl.settings.model,

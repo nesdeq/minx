@@ -74,8 +74,7 @@ def test_failing_job_exit_code(tmp_path, monkeypatch):
 
 
 def test_failed_spawn_leaves_no_orphan_log(tmp_path, monkeypatch):
-    # The log is opened before Popen; a spawn that raises must not leave a file
-    # behind that no registry entry will ever point at.
+    # the log opens before Popen; a spawn that raises must not leave a file no registry entry points at
     import pytest
 
     def boom(*args, **kwargs):
@@ -88,8 +87,7 @@ def test_failed_spawn_leaves_no_orphan_log(tmp_path, monkeypatch):
 
 
 def test_check_job_says_when_it_truncated(tmp_path, monkeypatch):
-    # Slicing the tail also cuts read_log's own truncation banner, so the model
-    # would see a shortened log with nothing marking it as shortened.
+    # a shortened log must say it was shortened, or the model reads a tail as the whole
     monkeypatch.setattr(ui, "status", lambda msg: None)
     job = jobs.start(["printf 'aaaaaaaaaaaaaaaaaaaa'"], tmp_path)
     _wait(job)
@@ -104,8 +102,7 @@ def test_check_job_says_when_it_truncated(tmp_path, monkeypatch):
 
 
 def test_read_log_returns_the_whole_file(tmp_path):
-    # No cap of its own: check_job applies the model's max_output_length and
-    # /jobs shows the user their own file, so one here would only hide output.
+    # no cap of its own: check_job applies max_output_length and /jobs shows the user their own file
     from types import SimpleNamespace
 
     log = tmp_path / "big.log"

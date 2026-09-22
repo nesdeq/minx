@@ -68,8 +68,7 @@ public final class Backend {
             throw Failure.pipes(errno)
         }
 
-        // above the numbers the child is handed, so no dup2 below is a same-number
-        // no-op, which macOS leaves close-on-exec
+        // above the numbers the child is handed, so no dup2 below is a same-number no-op, which macOS leaves close-on-exec
         request = request.map(lift)
         events = events.map(lift)
         errors = errors.map(lift)

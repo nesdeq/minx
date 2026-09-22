@@ -1,13 +1,4 @@
-"""Curated RSS aggregation behind the fetch_news function tool.
-
-Curated feed tables, parallel
-fetch bounded by each request's own timeout, HTML-cleaned summaries, and
-labelled story blocks under a sources header. The user's !news / !games / !finance
-bang commands route here by instruction (the TOOL description below tells
-the model to call fetch_news), so the harness never parses bangs itself. Feeds
-are a fixed allowlist and the tool takes only category names, so no
-model-controlled URL is ever fetched.
-"""
+"""fetch_news over a fixed allowlist of RSS feeds by category; the bangs route here by the tool description, never by parsing."""
 
 from __future__ import annotations
 
@@ -27,9 +18,7 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
 )
 
-# No deadline, pool size or body cap of our own: httpx2's timeout bounds each
-# request and its max_redirects the hop walk. Asking for an uncompressed body
-# makes a hostile host send every byte it wants us to hold.
+# no bounds of our own, httpx2's timeout and max_redirects are them; identity makes a hostile host send every byte it wants held
 _IDENTITY_ENCODING = {"Accept-Encoding": "identity"}
 
 # Curated feed tables.
@@ -115,20 +104,14 @@ _TAG_RE = re.compile(r"<[^>]+>")
 
 
 def _clean_html(text: str) -> str:
-    """Feed summaries arrive as HTML fragments: unescape entities, strip tags,
-    collapse whitespace to one line.
-
-    Unescaping first is what makes the strip total: a double-encoded feed (a
-    real CMS quirk) reaches here with its markup still entity-encoded, and
-    stripping before unescaping would hand the model a live tag."""
+    """A feed summary as one plain line, unescaped before the tags go so a double-encoded tag cannot survive."""
     if not text:
         return ""
     return " ".join(_TAG_RE.sub(" ", html.unescape(text)).split())
 
 
 def _feed_domain(url: str) -> str:
-    """Readable source name for a feed URL: feedburner feeds go by their path
-    slug, others by their last two host labels."""
+    """Source name for a feed: feedburner by its path slug, the rest by their last two host labels."""
     try:
         parsed = urlparse(url)
         # hostname drops userinfo and lowercases; netloc would leak credentials
@@ -144,10 +127,7 @@ def _feed_domain(url: str) -> str:
 
 
 def _public_host(url: str) -> bool:
-    """True when every address the URL's host resolves to is publicly routable.
-    The feed table is a fixed allowlist, but an allowlisted host can be hijacked
-    or can redirect; without this check that host reaches loopback, RFC1918, and
-    cloud metadata endpoints on minx's behalf."""
+    """True when every address the host resolves to is public, so a hijacked or redirecting feed cannot reach private space."""
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         return False
@@ -162,9 +142,7 @@ def _public_host(url: str) -> bool:
 
 
 def _http_get(url: str) -> str:
-    """One feed body. Redirects are walked by hand (feedburner and rss.* hosts
-    301) so every hop is re-checked against _public_host before the request that
-    would reach it, bounded by httpx2's own redirect limit."""
+    """One feed body, redirects walked by hand so _public_host checks every hop before it is fetched."""
     headers = {"User-Agent": USER_AGENT, **_IDENTITY_ENCODING}
     with httpx2.Client(follow_redirects=False) as client:
         for _ in range(client.max_redirects + 1):
@@ -197,15 +175,7 @@ def _fetch_feed(url: str) -> list[dict]:
 
 
 def _fetch_all(feeds: list[str]) -> tuple[list[dict], int]:
-    """Fetches every feed in parallel; returns (stories in completion order,
-    feeds answered). A feed that fails or times out is dropped and surfaces
-    only in the answered count.
-
-    One daemon thread per feed, joined without a deadline. Every request is
-    already bounded by httpx2's own timeout, so the batch ends when its slowest
-    member does rather than when a guessed span elapses; and a daemon thread,
-    unlike a ThreadPoolExecutor worker, is not joined again at interpreter exit,
-    so a straggler cannot hold the process open."""
+    """Every feed on its own daemon thread, joined without a deadline; returns (stories, feeds answered)."""
     stories: list[dict] = []
     answered = 0
     lock = threading.Lock()
@@ -242,9 +212,7 @@ def _format_story(story: dict) -> str:
 
 
 def fetch_news(categories: list[str]) -> str:
-    """Aggregates every story of the requested categories into labelled story
-    blocks under a sources header; errors return as strings the model can
-    react to."""
+    """Every story of the requested categories in labelled blocks under a sources header; errors return as strings."""
     if not categories:
         return "error: no categories given; expected at least one of news, games, finance"
     unknown = sorted(set(categories) - set(CATEGORY_FEEDS))

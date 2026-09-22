@@ -1,7 +1,4 @@
-"""Prompt-cache byte-stability: within a session the request prefix
-(instructions, tools[], include[]) must be byte-identical across turns, and
-the tools array must follow the fixed TOOL_KEYS order. A regression here is a
-silent ~10x input-cost increase, never an exception."""
+"""Prompt-cache byte stability, whose regression is a silent ~10x cost: an identical prefix across turns, tools in TOOL_KEYS order."""
 
 import json
 from types import SimpleNamespace
@@ -61,7 +58,7 @@ def test_tools_follow_tool_keys_order():
     groups = [_group(t) for t in toolkit.build_tools(s)]
     assert groups == (
         ["functions"] * 5        # the five builtin function tools
-        + ["memory"] * 2         # gated on settings.memory, sits after functions
+        + ["memory"] * 2         # always on, after functions
         + ["usertools"]          # create_tool (no user tools registered)
         + ["python", "news", "web_search", "image_generation",
            "shell", "apply_patch", "file_search", "mcp",
@@ -90,8 +87,7 @@ def test_allowed_callers_ride_only_the_tools_the_api_accepts_them_on():
 
 
 def test_code_interpreter_carries_allowed_callers_when_it_is_the_live_rival():
-    # _full_settings() omits it as shell's API rival, so it falls into neither
-    # list above; flipping the rivalry is the only way to see the field at all.
+    # _full_settings() leaves it off as shell's rival, so flipping the rivalry is the only way to see its field
     s = _full_settings()
     assert s.enable_tool("code_interpreter") == "shell"
     ci = next(t for t in toolkit.build_tools(s) if t["type"] == "code_interpreter")

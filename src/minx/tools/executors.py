@@ -1,9 +1,4 @@
-"""Local work execution: every output item the client must answer, executed
-uniformly and returned as input items for the next request.
-
-Side-effectful items (python, shell, apply_patch, MCP calls) are gated on user
-approval; declines are reported back to the model so it can adapt.
-"""
+"""Local work execution: every item the client answers, gated where it touches the machine, returned as input items."""
 
 from __future__ import annotations
 
@@ -55,12 +50,7 @@ def collect_work(response) -> list:
 
 
 def _with_caller(output: dict, item) -> dict:
-    """Echoes a call's execution context onto its output, unchanged.
-
-    A call the hosted programmatic runtime made carries `caller` naming the
-    program that produced it; the program only resumes when that comes back
-    verbatim. Absent on ordinary direct calls, where nothing is added.
-    """
+    """Echoes a program-made call's caller onto its output verbatim, which the program needs to resume; direct calls get none."""
     caller = getattr(item, "caller", None)
     if caller is None:
         return output
@@ -79,9 +69,7 @@ def _stub_caller(stub: dict, item: dict) -> dict:
 
 
 def interrupted_outputs(items: list[dict]) -> list[dict]:
-    """Synthesized outputs answering every tool call left dangling by an
-    aborted turn; a thread carrying an unanswered call is rejected by the
-    API on the next request."""
+    """Stub outputs for every call an aborted turn left dangling, which the API would reject on the next request."""
     # pair by type too: a call_id shared across kinds must not cross-answer
     answered = {
         (str(i["type"])[: -len("_output")], i.get("call_id"))
@@ -298,13 +286,7 @@ def _shell_call(item, settings: Settings) -> dict:
 
 
 class _Stream:
-    """One of a command's pipes: teed to the terminal live, captured for the model.
-
-    Reads are non-blocking, so nothing here can wait on an end-of-file that a
-    surviving grandchild is holding open. What bounds the captured copy is the
-    model's own max_output_length; when it sets none it wants everything, and
-    inventing a ceiling here would silently withhold output it asked for.
-    """
+    """One pipe of a command, teed live and captured up to the model's own max_output_length, read non-blocking."""
 
     def __init__(self, pipe, capture_limit: int | None) -> None:
         self._pipe = pipe
@@ -325,8 +307,7 @@ class _Stream:
         return count[0]
 
     def read_available(self, limit: int | None = None) -> int:
-        """Consumes up to limit buffered bytes (all of them when None); returns
-        how many were read. Never blocks, so it cannot hang on an open pipe."""
+        """Consumes up to limit buffered bytes (all when None) and returns how many; never blocks on an open pipe."""
         want = self.buffered() if limit is None else limit
         read = 0
         while read < want:
@@ -375,19 +356,7 @@ def _run_live(
     capture_limit: int | None = None,
     cwd: Path | None = None,
 ) -> tuple[str, str, dict, bool]:
-    """Runs one command in cwd, teeing output to the terminal while capturing it.
-
-    Reading is driven by the command's lifetime, never by end-of-pipe. A
-    grandchild that inherits the pipe (`cmd &`, or a setsid escape the
-    process-group kill cannot reach) holds it open after the command exits, so
-    waiting for EOF waits for an event that will not come. Instead the loop
-    selects on both pipes plus a descriptor that becomes readable exactly when
-    wait() returns, then consumes the bytes the kernel still holds and stops:
-    whatever a survivor writes afterwards is not this command's output.
-
-    Ctrl+C kills this command only (returned as interrupted=True); the turn
-    survives and the model sees the partial output plus an interrupt note.
-    """
+    """Runs one command in cwd, teeing and capturing its output until it exits; Ctrl+C kills it alone and returns interrupted."""
     proc = subprocess.Popen(
         cmd,
         shell=True,
@@ -398,6 +367,7 @@ def _run_live(
     )
     out = _Stream(proc.stdout, capture_limit)
     err = _Stream(proc.stderr, capture_limit)
+    # readable once wait() returns: reads follow the command's exit, never EOF, which a grandchild holding the pipe withholds
     exited_r, exited_w = os.pipe()
 
     def _signal_exit() -> None:
@@ -466,11 +436,9 @@ def _truncate_pair(stdout: str, stderr: str, max_len: int | None) -> tuple[str, 
 
 
 def _write_atomic(path: Path, text: str) -> None:
-    """Same-directory temp file plus rename: a crash mid-write never truncates
-    the target; an update keeps its mode, a create gets open()'s default."""
+    """Same-directory temp file plus rename, so a crash never truncates; an update keeps its mode, a create gets open()'s."""
     try:
-        # rwx for the three classes and nothing else: S_IMODE would keep
-        # setuid/setgid/sticky across a rewrite by model-authored text
+        # rwx bits only: S_IMODE would carry setuid, setgid and sticky across a rewrite by model-authored text
         mode = path.stat().st_mode & _PERMISSION_BITS
     except FileNotFoundError:
         umask = os.umask(0)
@@ -512,8 +480,7 @@ def _apply_patch_call(item, settings: Settings) -> dict:
         else:
             return _patch_output(item.call_id, "failed", f"unknown operation {op.type!r}")
     except (OSError, ValueError, apply_patch.PatchError) as exc:
-        # ValueError covers UnicodeDecodeError: a non-UTF-8 target is a failed
-        # patch, not a crash the model reads as an interrupt
+        # ValueError covers UnicodeDecodeError: a non-UTF-8 target is a failed patch, not a crash read as an interrupt
         return _patch_output(item.call_id, "failed", f"{type(exc).__name__}: {exc}")
     ui.status(f"{op.type} applied to {op.path}")
     return _patch_output(item.call_id, "completed", f"{op.type} applied to {op.path}")

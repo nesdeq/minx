@@ -208,27 +208,22 @@ final class Session: ObservableObject {
         case let .dim(kind, text):
             dim(kind: kind, text: text)
         case .split:
-            flush()
-            stream = nil
+            endStream()
         case let .block(title, body):
-            flush()
-            stream = nil
+            endStream()
             append(.block(title: title, body: body, gate: nil))
         case let .confirm(id, prompt, choices):
             confirm(id: id, prompt: prompt, choices: choices)
         case let .confirmEnd(id, value):
             resolve(gate: id, value: value)
         case let .citations(urls, files):
-            flush()
-            stream = nil
+            endStream()
             append(.citations(urls: urls, files: files))
         case let .image(path):
-            flush()
-            stream = nil
+            endStream()
             append(.image(path: path))
         case let .shellStart(command):
-            flush()
-            stream = nil
+            endStream()
             shell = append(.shell(ShellRun(command: command)))
         case let .shellEnd(outcome, interrupted):
             endShell(outcome: outcome, interrupted: interrupted)
@@ -248,8 +243,7 @@ final class Session: ObservableObject {
             toast = Toast(text: text)
             return
         }
-        flush()
-        stream = nil
+        endStream()
         if Row.merged.contains(kind), let last = rows.indices.last,
            case let .line(previous, existing) = rows[last].kind, previous == kind {
             rows[last].kind = .line(kind: kind, text: existing + "\n" + text)
@@ -296,6 +290,12 @@ final class Session: ObservableObject {
         }
     }
 
+    /// Ends the row a stream was growing; the next text starts a new one.
+    private func endStream() {
+        flush()
+        stream = nil
+    }
+
     private func flush() {
         let text = pendingText
         pendingText = ""
@@ -318,8 +318,7 @@ final class Session: ObservableObject {
     }
 
     private func confirm(id: Int, prompt: String, choices: [String]) {
-        flush()
-        stream = nil
+        endStream()
         let gate = Gate(id: id, prompt: prompt, choices: choices)
         if let last = rows.indices.last, case let .block(title, body, existing) = rows[last].kind,
            existing == nil {
@@ -371,8 +370,7 @@ final class Session: ObservableObject {
     }
 
     private func becameIdle(id: Int?, state: StateSnapshot) {
-        flush()
-        stream = nil
+        endStream()
         shell = nil
         self.state = state
         current = nil
@@ -396,8 +394,7 @@ final class Session: ObservableObject {
     }
 
     private func exited(_ code: Int32) {
-        flush()
-        stream = nil
+        endStream()
         shell = nil
         let hadSession = ready
         origins.removeAll()

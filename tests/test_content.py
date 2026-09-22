@@ -1,5 +1,4 @@
-"""Attachment encoding and image persistence, including the hostile-stem
-guard: an API-supplied id must never escape out_dir."""
+"""Attachment encoding and image persistence, including hostile stems that must never escape out_dir."""
 
 import base64
 
@@ -31,8 +30,7 @@ def test_encode_attachment_unknown_type_falls_back_to_octet_stream(tmp_path):
 
 
 def test_image_and_file_inputs_have_their_own_limits(tmp_path, monkeypatch):
-    # The API caps documents at 50 MB and image payload at 512 MB; one blanket
-    # constant refuses images the API would happily take.
+    # the API caps documents at 50 MB and image payload at 512 MB; one blanket limit would refuse images it takes
     monkeypatch.setattr(content, "ATTACHMENT_LIMIT_BYTES", 4)
     monkeypatch.setattr(content, "IMAGE_LIMIT_BYTES", 64)
     img = tmp_path / "pic.png"

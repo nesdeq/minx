@@ -6,11 +6,6 @@ struct MarkdownDocument {
     var text = ""
     var blocks: [MDBlock] = []
 
-    init(_ text: String = "") {
-        guard !text.isEmpty else { return }
-        append(text)
-    }
-
     mutating func append(_ chunk: String) {
         text += chunk
         blocks = Markdown.blocks(text)

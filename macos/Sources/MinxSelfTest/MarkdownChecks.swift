@@ -109,15 +109,9 @@ func markdownChecks(_ t: Tester) {
         t.equal(mail.runs.compactMap(\.link).map(\.absoluteString), ["mailto:a@b.c"])
     }
 
-    t.test("fence languages and block titles") {
+    t.test("fence languages") {
         t.equal(Markdown.language("py"), "python")
         t.equal(Markdown.language("Bash"), "shell")
         t.equal(Markdown.language("rust"), "rust")
-        t.equal(Markdown.blockLanguage("python"), "python")
-        t.equal(Markdown.blockLanguage("shell"), "shell")
-        t.equal(Markdown.blockLanguage("apply_patch update_file a.py"), "diff")
-        t.equal(Markdown.blockLanguage("create_tool: create weather"), "python")
-        t.equal(Markdown.blockLanguage("MCP docs -> search"), "json")
-        t.equal(Markdown.blockLanguage("job 3 (exit 0, 2s)"), "")
     }
 }

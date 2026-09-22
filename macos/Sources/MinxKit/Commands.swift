@@ -18,7 +18,6 @@ public enum Command {
     public static func system(_ text: String) -> String { "/system \(text)" }
     public static func attach(_ path: String) -> String { "/attach \(path)" }
     public static func detach(_ index: Int) -> String { "/ui-detach \(index)" }
-    public static let detachAll = "/ui-detach all"
     public static func addFile(_ path: String) -> String { "/ui-files-add \(path)" }
     public static func addStore(_ id: String) -> String { "/files store \(id)" }
     public static func save(_ name: String) -> String {

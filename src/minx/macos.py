@@ -1,9 +1,4 @@
-"""The macOS window: hands argv to the SwiftUI app, naming the interpreter it must run minx with.
-
-The app is a separate binary, so it cannot read sys.executable off a running
-minx the way the GTK window does. Launched from a shell it is told here;
-launched from the Dock it falls back to what install.sh recorded.
-"""
+"""The macOS window: hands argv to the SwiftUI app, naming the interpreter it must run minx with."""
 
 from __future__ import annotations
 

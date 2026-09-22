@@ -75,7 +75,6 @@ def _list(node: SyntaxTreeNode, monospace: str) -> Gtk.Box:
 
 def _table(node: SyntaxTreeNode, monospace: str) -> Gtk.Grid:
     grid = Gtk.Grid(column_spacing=18, row_spacing=6)
-    grid.add_css_class("md-table")
     rows = [(section.type, row) for section in node.children for row in section.children]
     width = max((len(row.children) for _, row in rows), default=1)
     line = 0
@@ -122,7 +121,6 @@ class MarkdownView(Gtk.Box):
 
     def __init__(self, text: str = "") -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        self.add_css_class("markdown")
         self.add_css_class("document")
         self._text = text
         self._blocks: list[tuple[tuple, _Block]] = []

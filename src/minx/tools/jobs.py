@@ -1,7 +1,4 @@
-"""Background shell jobs: shell calls the user chose to background at the
-approval gate. The job detaches (own session, survives minx exit), its output
-spools to a log under out_dir/jobs/, and a reaper thread announces completion.
-The model reads results via the check_job tool; the user via /jobs."""
+"""Background shell jobs: detached shell calls logged under out_dir/jobs/, reaped by a thread that announces the end."""
 
 from __future__ import annotations
 
@@ -63,8 +60,7 @@ def start(commands: list[str], out_dir: Path) -> Job:
 def _reap(job: Job, log) -> None:
     code = job.proc.wait()
     log.close()
-    # one statement: describe() reads exit_code for status and finished for
-    # elapsed, and must never see one set without the other
+    # one statement: describe() reads both and must never see one set without the other
     job.finished, job.exit_code = time.monotonic(), code
     ui.status(f"job {job.id} finished (exit {code}); /jobs {job.id} for the log")
 
@@ -88,9 +84,7 @@ def describe(job: Job) -> str:
 
 
 def read_log(job: Job) -> str:
-    """The job's log, whole. Callers that want less say so themselves: the
-    model through check_job's max_output_length, the user by reading their own
-    file. Neither is served by this deciding a limit on their behalf."""
+    """The job's whole log; a caller that wants less says so itself, as check_job does with max_output_length."""
     try:
         with job.log_path.open("rb") as fh:
             return fh.read().decode("utf-8", errors="replace")

@@ -353,7 +353,7 @@ struct SettingsPanel: View {
     }
 
     private func cleared(_ values: [String], label: String = "Model default") -> [Option] {
-        [Option(nil, label)] + values.map { Option($0, $0) }
+        [Option(nil, label)] + plain(values)
     }
 
     private func number(_ value: Double?) -> String {

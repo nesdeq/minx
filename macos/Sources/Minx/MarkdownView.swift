@@ -39,7 +39,6 @@ struct CodeCard: View {
     @Environment(\.fonts) private var fonts
     let title: String
     let code: String
-    var small = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -55,7 +54,7 @@ struct CodeCard: View {
             .padding(.vertical, 4)
             ScrollView(.horizontal) {
                 Text(code)
-                    .font(small ? fonts.smallMono : fonts.mono)
+                    .font(fonts.mono)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 10)

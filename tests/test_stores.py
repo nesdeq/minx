@@ -1,5 +1,4 @@
-"""Vector-store upload wiring and container-file downloads (hostile
-filenames, partial failures) against a faked client."""
+"""Vector-store uploads and container-file downloads (hostile filenames, partial failures) against a faked client."""
 
 from types import SimpleNamespace
 

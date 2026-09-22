@@ -1,8 +1,7 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
-// XCTest ships with Xcode, not with the Command Line Tools, so the checks are an
-// executable: `swift run minx-selftest` needs exactly what building the app needs.
+// XCTest ships with Xcode, not the Command Line Tools, so the checks are an executable that needs what the app needs
 let package = Package(
     name: "Minx",
     platforms: [.macOS(.v14)],

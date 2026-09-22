@@ -1,8 +1,4 @@
-"""Assembly of the tools[] and include[] request arrays.
-
-Order is fixed and every dict is built deterministically: prompt caching needs
-a byte-identical prefix across turns, and tool definitions are part of it.
-"""
+"""tools[] and include[] assembly in a fixed order, byte-identical across turns for the prompt cache."""
 
 from __future__ import annotations
 
@@ -12,10 +8,7 @@ from minx.tools import builtin_tools, news, usertools
 
 
 def _program_callable(tool: dict, on: bool) -> dict:
-    """A copy of a tool definition the hosted program may drive, alongside the
-    model's own direct calls. Definitions are module constants, so the caller
-    list is added to a copy and never written into the constant itself. Only the
-    tool types the API accepts it on get it; the rest stay direct-only."""
+    """A copy of the definition the hosted program may drive too; the module constant is never written."""
     return {**tool, "allowed_callers": ["direct", "programmatic"]} if on else tool
 
 

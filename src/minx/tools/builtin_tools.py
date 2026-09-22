@@ -1,9 +1,4 @@
-"""Local tools the model can call: strict function tools plus a freeform
-custom tool that runs Python.
-
-Strict mode requires additionalProperties: false and every property listed in
-required; optional arguments are expressed as nullable types.
-"""
+"""Local tools the model calls: the strict function tools and the freeform run_python."""
 
 from __future__ import annotations
 
@@ -168,8 +163,7 @@ def _read_file(args: dict) -> str:
     if start is None and end is None:
         return text
     lines = text.splitlines(keepends=True)
-    # Clamp to the 1-based contract: a zero or negative bound must not index
-    # from the end of the file the way a bare Python slice would.
+    # clamp to the 1-based contract: a zero or negative bound must not index from the end like a bare slice
     lo = max(1, start) - 1 if start is not None else 0
     hi = end if end is not None and end >= 0 else len(lines)
     return "".join(lines[lo:hi])
@@ -196,8 +190,7 @@ _UNARY_OPS: dict[type[ast.unaryop], Callable[[Any], Any]] = {
 
 
 def _eval_node(node: ast.AST):
-    # bool is an int subclass; exclude it so True/False are not smuggled in as
-    # numbers past the arithmetic-only contract.
+    # bool is an int subclass, excluded so True and False are not numbers here
     if (
         isinstance(node, ast.Constant)
         and isinstance(node.value, (int, float))
@@ -217,8 +210,7 @@ def evaluate_expression(expression: str) -> str:
 
 
 def _calc(args: dict) -> str:
-    # a subprocess keeps Ctrl+C reachable: an unbreakable in-process pow() would
-    # freeze the REPL. The interrupt is the bound, not a guessed deadline.
+    # a subprocess keeps Ctrl+C reachable where an in-process pow() would freeze the REPL; the interrupt is the bound
     try:
         proc = subprocess.run(
             [sys.executable, "-c", _CALC_CHILD, args["expression"]],
@@ -227,8 +219,7 @@ def _calc(args: dict) -> str:
             check=False,  # the caller reports the exit code to the model
         )
     except (OSError, ValueError) as exc:
-        # the expression rides argv: an oversized one or an embedded NUL fails
-        # at spawn, before the evaluator ever sees it
+        # the expression rides argv, so an oversized one or an embedded NUL fails at spawn
         return f"error: expression could not be run: {type(exc).__name__}: {exc}"
     if proc.returncode != 0:
         detail = proc.stderr.strip().splitlines()
@@ -291,12 +282,7 @@ def call_function(name: str, arguments: str) -> str:
 
 
 def run_python(code: str) -> str:
-    """Executes the custom tool's Python payload; approval happens in executors.
-
-    It runs to completion: the user approved this exact script, so cutting it
-    off at some span would only ever kill work they asked for. Ctrl+C reaches
-    the child through subprocess.run and ends it.
-    """
+    """Runs the script executors approved to completion in the output folder; Ctrl+C reaches the child and ends it."""
     try:
         proc = subprocess.run(
             [sys.executable, "-c", code],

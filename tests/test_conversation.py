@@ -1,4 +1,4 @@
-"""Stateless state tests: commit ordering and interrupt rollback."""
+"""Stateless state: commit ordering, image-call dropping, usage tallies, and ephemeral eviction."""
 
 from types import SimpleNamespace
 
@@ -42,8 +42,7 @@ def _img(item_id, result):
 
 
 def test_stateless_drops_image_calls_from_history():
-    # store=false cannot round-trip one: the server 404s it as a stale
-    # reference and 400s on its server-only action field.
+    # store=false cannot round-trip one: the server 404s it as a stale reference and 400s on its action field
     state = StatelessState()
     state.commit(
         [{"role": "user", "content": "draw"}],

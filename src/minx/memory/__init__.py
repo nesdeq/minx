@@ -1,19 +1,4 @@
-"""Persistent memory on a single mem0 store: package facade.
-
-One store, two views. The digest view is every core-tier entry, composed into
-the instructions at session start and pushed through the digest listener the
-moment a core fact changes, so the model never runs a session on stale core
-facts. The archive view is every entry, reachable through the search_memory /
-save_memory tools; save supersedes outdated entries via its replaces needle
-(mem0 2.0 is ADD-only and consolidates nothing itself).
-
-Retention is dual: explicit save_memory calls store verbatim (tier core or
-saved), and a background thread extracts facts from every completed turn
-(tier auto, branded unverified in search results).
-
-A module lock serializes backend access: auto-retention runs on a background
-thread and embedded Qdrant is not safe for concurrent use.
-"""
+"""The memory facade over one mem0 store: the lock, the tool entry points, the digest listener, and retention."""
 
 from __future__ import annotations
 
@@ -22,10 +7,6 @@ from collections.abc import Callable
 
 from minx import ui
 from minx.memory.backends import Mem0Memory, MemoryBackendError
-
-# The lock and flush both wait without a deadline: a guessed span cannot tell
-# slow from wedged. The HTTP call underneath bounds them, and Ctrl+C raises
-# through a blocking acquire and a join alike.
 
 __all__ = [
     "HANDLERS",
@@ -44,6 +25,7 @@ __all__ = [
     "tool_search",
 ]
 
+# embedded Qdrant is not safe against the retention thread; waits have no deadline, the HTTP call bounds them and Ctrl+C breaks them
 _lock = threading.Lock()
 _backend: Mem0Memory | None = None
 _auto_threads: list[threading.Thread] = []
@@ -52,8 +34,7 @@ _last_digest: str | None = None
 
 
 def configure(settings) -> None:
-    """Builds the mem0 backend; raises MemoryBackendError on any failure.
-    Memory is not optional: the caller treats a raise as fatal to startup."""
+    """Builds the mem0 backend; any failure raises MemoryBackendError, which the caller treats as fatal to startup."""
     global _backend, _last_digest
     _last_digest = None
     try:
@@ -72,16 +53,13 @@ def get() -> Mem0Memory | None:
 
 
 def set_digest_listener(listener: Callable[[str | None], None] | None) -> None:
-    """Registers the callback that receives the digest after every change to
-    the store (main thread only; auto-retention never fires it)."""
+    """Registers the callback that receives the digest after every save and forget; auto-retention never fires it."""
     global _digest_listener
     _digest_listener = listener
 
 
 def digest() -> str | None:
-    """Current core digest, refreshing the module cache; a failed read leaves
-    the last known digest standing rather than silently blanking the
-    instructions."""
+    """The current core digest; a failed read keeps the last one rather than blanking the instructions."""
     global _last_digest
     if _backend is None:
         return None
@@ -94,8 +72,7 @@ def digest() -> str | None:
 
 
 def _refresh_digest_locked() -> None:
-    """Recomputes the digest under the already-held lock; an identical result
-    leaves the instruction bytes (and the prompt cache) untouched."""
+    """Recomputes the digest under the held lock; an identical result keeps the instruction bytes and the prompt cache."""
     global _last_digest
     if _backend is None:
         return
@@ -123,8 +100,7 @@ def tool_search(query: str, max_results: int | None) -> str:
                 try:
                     results = _backend.search(query, max_results)
                 except Exception:
-                    # one retry: the query embedding rides a network call, and a
-                    # transient failure must not read as an empty archive
+                    # one retry: the query embedding rides a network call, and a transient failure must not read as an empty archive
                     results = _backend.search(query, max_results)
     except Exception as exc:
         return f"error: memory search failed: {type(exc).__name__}: {exc}"
@@ -193,12 +169,7 @@ def _auto_worker(user_text: str, assistant_text: str) -> None:
 
 
 def flush() -> None:
-    """Waits out the outstanding auto-retention writes, then closes the backend.
-
-    The wait is unbounded on purpose. Each write terminates because the HTTP
-    call under it does, and if one truly wedges, Ctrl+C breaks the join and
-    abandons it (the threads are daemons, so they die with the process).
-    """
+    """Waits out the pending auto-retention writes without a deadline (Ctrl+C abandons them), then closes the backend."""
     pending = [t for t in _auto_threads if t.is_alive()]
     if pending:
         ui.status(f"flushing {len(pending)} memory write(s), Ctrl+C to abandon...")

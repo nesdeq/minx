@@ -178,16 +178,7 @@ class Session:
         return value
 
     def print_citations(self, citations: list[dict]) -> None:
-        urls: dict[str, str] = {}
-        files: dict[str, str] = {}
-        for c in citations:
-            kind = c.get("type")
-            if kind == "url_citation" and c.get("url"):
-                url = ui.strip_controls(str(c["url"]))
-                urls.setdefault(url, ui.strip_controls(str(c.get("title") or url)))
-            elif kind in ("file_citation", "container_file_citation"):
-                fid = ui.strip_controls(str(c.get("file_id", "")))
-                files.setdefault(fid, ui.strip_controls(str(c.get("filename") or fid)))
+        urls, files = ui.cited(citations)
         if urls or files:
             self.channel.emit(
                 "citations",

@@ -1,48 +1,4 @@
-"""Incremental markdown-to-ANSI rendering for streamed responses.
-
-Basic constructs, chosen for terminal readability while preserving
-token-level streaming: **bold**, *italic* or _italic_, `code`, [label](url) rendered as
-the label alone (the url is dropped, since web sources are listed separately),
-# headers (the top two levels colored, so a reply's sections stay distinct
-from its subsections), - bullets, 1. ordered items (the number kept), > quotes,
-``` fences (markers and info string dropped, every body line under a dim │
-gutter, contents verbatim), and | tables (rows buffer until the block ends,
-then render as aligned columns sized to their content: bold header, dim rule
-and borders; cells split on raw '|'). A marker is markup, not content: it
-scopes the line and is never echoed, the same way `code` drops its backticks.
-Inline styles reset at every newline so a missed closing marker can never bleed
-across lines. Input is stripped of control bytes (terminal-injection guard,
-ui.strip_controls) in every mode; with colors disabled the stream otherwise
-passes through untouched.
-
-A line's leading spaces are its indent, stripped before the prefix above is
-matched and re-emitted in front of the rendered marker, so a construct nested
-at any depth still renders.
-
-Given a wrap width, long lines are word-wrapped and continuation lines hang
-under a bullet's or item number's content, under a heading's or plain line's own
-indent, and under a quote's gutter, which runs the height of the block; code
-fences are never wrapped. A table is fitted, not wrapped as a whole: the widest
-columns shrink until the row fits, their cells wrap inside the column they were
-given, and a row stands as tall as its tallest cell. A token with no break in it
-(a bare URL) overruns the width rather than being split, so it stays one thing
-the terminal can linkify. The wrapped output depends only on the text, not on
-how it is split into feed() chunks.
-
-feed() may hold back a small ambiguous tail (an unfinished line prefix, a
-trailing marker or link split across deltas, a fence's marker line, a table's
-rows until the block ends, an underscore whose line has not yet shown a
-closer, or the final word when wrapping); flush() releases it and resets.
-
-Underscore emphasis is read under stricter rules than the asterisk's, because
-identifiers carry underscores and eating one renames the thing in front of the
-user. A lone underscore opens only where CommonMark's flanking rules allow it
-AND the rest of the line holds a closer; an underscore still inside the
-opener's own word settles it as a name outright, so _leading_underscore keeps
-its marker whatever follows on the line; and a run of two or more (__init__) is
-never a marker at all. The delimiter that opened a span is the only one that
-may close it, so the two spellings never cross.
-"""
+"""Incremental markdown-to-ANSI rendering for streamed replies; the output never depends on how deltas split the text."""
 
 from __future__ import annotations
 
@@ -54,9 +10,7 @@ _FENCE = "```"
 _GUTTER = "│ "  # the left rule a fenced block and a quote both hang from
 _BULLET = "• "
 
-# CommonMark's longest line prefix (a nine-digit ordered marker) plus the one
-# char that lets a full window disprove one: at exactly the marker's length a
-# complete marker and a still-growing one fill it alike.
+# CommonMark's longest line prefix (a nine-digit ordered marker) plus one char, since at that length a complete and a growing marker look alike
 _PREFIX_WINDOW = len("123456789. ") + 1
 
 _HEADER_RE = re.compile(r"^(#{1,6}) ")
@@ -80,8 +34,7 @@ _CITE_MARKS = re.compile(r"[-]")  # open, close, and the source separator 
 
 
 def _split_row(line: str) -> list[str]:
-    """Cells of one |-row: outer pipes dropped, split on raw '|' (escaped and
-    code-span pipes are not special-cased; models do not emit them)."""
+    """Cells of one |-row, outer pipes dropped, split on raw '|' (models emit no escaped or code-span pipes)."""
     stripped = line.strip()
     stripped = stripped.removeprefix("|")
     stripped = stripped.removesuffix("|")
@@ -105,9 +58,7 @@ def _visible_len(text: str) -> int:
 
 
 def _ansi_state(text: str) -> str:
-    """The styling still in effect after text: every code it emitted, with a
-    reset clearing what came before. A wrapped cell reopens this on each
-    continuation line, since the border between columns resets the terminal."""
+    """The styling still in effect after text, which a wrapped cell reopens on each line since the column border resets it."""
     state: list[str] = []
     for seq in _ANSI_RE.findall(text):
         if seq == ui.RESET:
@@ -117,14 +68,12 @@ def _ansi_state(text: str) -> str:
     return "".join(state)
 
 def _is_punct(ch: str) -> bool:
-    """Flanking's punctuation class: neither alphanumeric nor space, and "" (the
-    end of the text) is neither."""
+    """Flanking's punctuation class: neither alphanumeric nor space; "" (the end of the text) is neither."""
     return bool(ch) and not ch.isalnum() and not ch.isspace()
 
 
 def _flanking(prev: str, nxt: str) -> tuple[bool, bool]:
-    """CommonMark's (left, right) flanking pair for one delimiter. "" on either
-    side means the text ends there, which counts as whitespace."""
+    """CommonMark's (left, right) flanking pair for one delimiter; "" on either side is the text's end, read as whitespace."""
     left = bool(nxt) and not nxt.isspace() and (
         not _is_punct(nxt) or not prev or prev.isspace() or _is_punct(prev)
     )
@@ -146,8 +95,7 @@ class MarkdownStream:
         self.width = width if (width and width > 0) else None
         self._buf = ""
         self._line_start = True
-        # fences: the opener's backtick count (a longer run holds shorter ones)
-        # and its indent, which the block re-anchors at
+        # fences: the opener's backtick count (a longer run holds shorter ones) and its indent, which the block re-anchors at
         self._fence = False
         self._fence_len = 0
         self._fence_indent = 0
@@ -166,8 +114,7 @@ class MarkdownStream:
         self._table: list[str] | None = None
         # citation capture: a split \ue200…\ue201 token held until it closes
         self._cite_hold = ""
-        # wrapping: visible column, this line's continuation indent, and the
-        # unplaced trailing word (raw text, visible width)
+        # wrapping: visible column, this line's continuation indent, and the unplaced trailing word (raw text, visible width)
         self._col = 0
         self._hang = ""
         self._word = ""
@@ -200,9 +147,7 @@ class MarkdownStream:
         return "".join(out)
 
     def _release_cite_hold(self) -> str:
-        """An unclosed citation span is text, not a token: strip the delimiters
-        and keep the words. Holding it silently would swallow every later chunk
-        of the message, since _decite prepends the hold to each one."""
+        """An unclosed citation span is text: its delimiters go and its words stay, or every later chunk would be held too."""
         held = self._cite_hold
         self._cite_hold = ""
         return _CITE_MARKS.sub("", held)
@@ -229,8 +174,7 @@ class MarkdownStream:
         return "".join(out)
 
     def _any_style(self) -> bool:
-        # _fence is absent: its gutter resets itself and fenced code carries no
-        # styling, so a fence leaves nothing to close at line end
+        # _fence is absent: its gutter resets itself and fenced code carries no style to close at line end
         return bool(
             self._bold
             or self._italic
@@ -284,8 +228,7 @@ class MarkdownStream:
             out.append(" ")
             return
         self._flush_word(out)
-        # past the hang indent and strictly inside the width: at the edge the
-        # next word wraps anyway, so the space would only trail off the line
+        # past the hang indent and strictly inside the width: at the edge the next word wraps anyway
         if len(self._hang) < self._col < self.width:
             out.append(" ")
             self._col += 1
@@ -400,9 +343,7 @@ class MarkdownStream:
     # -- fenced code: markers consumed, body under a gutter, never wrapped --
 
     def _open_fence(self, indent: int, run: int, final: bool):
-        """Swallows the whole ```lang marker line; it is markup, so it renders
-        as nothing. Returns None until that line's newline arrives, since the
-        info string belongs to the marker and must not reach the terminal."""
+        """Swallows the whole ```lang marker line, waiting for its newline, since the info string is markup too."""
         nl = self._buf.find("\n")
         if nl < 0 and not final:
             return None
@@ -411,9 +352,7 @@ class MarkdownStream:
         return True
 
     def _in_fence(self, out: list[str], final: bool):
-        """One line inside a fence: the closing marker, or a body line under
-        the gutter. Waits only while the line so far could still close the
-        block, so ordinary code streams out as it arrives."""
+        """One fenced line, the closer or a body line under the gutter; waits only while the line could still close."""
         buf = self._buf
         nl = buf.find("\n")
         if nl < 0 and not final and _PARTIAL_CLOSE_RE.fullmatch(buf):
@@ -432,8 +371,7 @@ class MarkdownStream:
         return True
 
     def _closes_fence(self, line: str) -> bool:
-        """A closing marker is at least as long as the opener with nothing but
-        space after it; a shorter run, or one carrying an info string, is code."""
+        """A closer is at least as long as the opener with only spaces after; a shorter run or one with an info string is code."""
         stripped = line.lstrip(" ")
         run = len(stripped) - len(stripped.lstrip(_FENCE[0]))
         return run >= self._fence_len and not stripped[run:].strip()
@@ -454,11 +392,7 @@ class MarkdownStream:
         return True
 
     def _column_widths(self, natural: list[int], gap: int) -> list[int]:
-        """Column widths for one table: the natural ones when the whole row
-        fits, otherwise the widest cap that does, so narrow columns keep their
-        size and only the wide ones give ground. A width too small to seat one
-        visible column per column gives up and lets the row overrun, the answer
-        ui already gives an impossible wrap."""
+        """Natural widths when the row fits, else the widest cap that does, so only wide columns shrink; too narrow a width overruns."""
         if self.width is None:
             return natural
         budget = self.width - gap * (len(natural) - 1)
@@ -472,8 +406,7 @@ class MarkdownStream:
             else:
                 hi = mid - 1
         widths = [min(w, lo) for w in natural]
-        # the cap's leftover is too small to raise it again, so it goes to the
-        # columns it cut, widest first, and the table fills its width
+        # the cap's leftover is too small to raise it, so it goes to the columns it cut, widest first
         slack = budget - sum(widths)
         for i in sorted((i for i, w in enumerate(natural) if w > lo), key=lambda i: -natural[i]):
             if slack <= 0:
@@ -483,10 +416,7 @@ class MarkdownStream:
         return widths
 
     def _emit_table(self, out: list[str]) -> None:
-        """Renders the buffered block as aligned columns (bold header, dim rule
-        and borders) fitted to the wrap width, each row as tall as its tallest
-        cell; without the header/separator shape the lines replay as ordinary
-        text."""
+        """Renders the buffered block as aligned columns fitted to the width; without a header/separator shape it replays as text."""
         lines = self._table or []
         self._table = None
         rows = [_split_row(line) for line in lines]
@@ -541,10 +471,7 @@ class MarkdownStream:
             self._buf = pending
 
     def _inline(self, text: str, width: int | None = None) -> list[str]:
-        """One cell's inline markdown rendered standalone, as the lines it
-        occupies in a column of the given width. The sub-renderer wraps it, so a
-        cell breaks where prose would and an unbreakable token overruns rather
-        than splitting; each continuation reopens the style the border reset."""
+        """One cell's inline markdown as the lines it takes at that width, wrapped as prose is, each line reopening its style."""
         sub = MarkdownStream(self.color, width)
         sub._line_start = False  # cells are mid-line content, not line starts
         rendered: list[str] = []
@@ -555,15 +482,7 @@ class MarkdownStream:
         return rendered
 
     def _underscore_closes(self, buf: str, start: int, final: bool):
-        """Whether a lone '_' later on this line can close emphasis opened just
-        before start; None while the line is too short to say.
-
-        Requiring the closer up front is what keeps identifiers intact: without
-        it _leading_underscore would open on its first underscore, eat the
-        marker, and italicise the name to the end of the line. An underscore
-        still inside the opener's own word settles it earlier and harder, since
-        no closer later on the line can make _leading_underscore emphasis.
-        """
+        """Whether a lone '_' later on the line closes emphasis opened before start, so identifiers keep theirs; None while unsure."""
         n = len(buf)
         j = start
         in_first_word = True  # an underscore still inside it makes this a name

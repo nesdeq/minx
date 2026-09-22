@@ -1,5 +1,4 @@
-"""Auto-compaction: window lookup, overflow detection, threshold and forced
-paths, and run_turn's compact-and-retry / rollback-then-compact recovery."""
+"""Auto-compaction: window lookup, overflow detection, threshold and forced paths, and run_turn's overflow recovery."""
 
 from types import SimpleNamespace
 
@@ -66,8 +65,7 @@ def _overflow_error(message="Your input exceeds the context window of this model
 
 
 def _completed_stream(output=(), usage=None):
-    # _Item, not SimpleNamespace: run_turn dumps the final response for the
-    # JSONL log argument even when logging is off.
+    # _Item, not SimpleNamespace: run_turn dumps the final response for the log even with logging off
     response = _Item({
         "status": "completed", "output": list(output), "output_text": "", "usage": usage,
     })
@@ -94,8 +92,7 @@ def test_is_context_overflow_detection():
 
 
 def test_overflow_text_fallback_is_visible(capsys):
-    # The English-wording fallback is not contractual; when it (and not the
-    # structured code) detected the overflow, the user must see that.
+    # the English-wording fallback is not contractual, so detecting through it must be visible
     assert engine._is_context_overflow(_overflow_error(code=None))
     assert "no structured error code" in capsys.readouterr().out
     assert engine._is_context_overflow(_overflow_error())  # code path stays silent

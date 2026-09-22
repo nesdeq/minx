@@ -1,14 +1,4 @@
-"""The turn engine: request assembly and the send -> render -> execute loop.
-
-A turn is one or more API calls: the first carries the user's message, each
-following call returns local tool results, until a response arrives with no
-actionable items. State only advances on responses that completed.
-
-Stateless history is kept clear of the context window automatically: the REPL
-calls maybe_auto_compact between turns (threshold in Settings), and a
-context-overflow 400 compacts and retries in place when the turn can still be
-saved, or forces a between-turns compaction after the rollback when it cannot.
-"""
+"""The turn engine: request assembly and the send, render, execute loop, which commits only completed responses."""
 
 from __future__ import annotations
 
@@ -46,11 +36,7 @@ class Repl:
 
 
 def build_request(settings: Settings, state, input_items: list[dict]) -> dict:
-    """Assembles responses.create kwargs in a stable order.
-
-    Durable content (instructions, tools) is byte-identical across turns so the
-    automatic prompt cache can hit; prompt_cache_key pins routing per session.
-    """
+    """responses.create kwargs in a stable order, durable content byte-identical so the prompt cache hits."""
     instructions = settings.instructions + (
         " You have persistent memory across sessions: a core digest of "
         "durable facts rides these instructions when present, and a "
@@ -176,16 +162,14 @@ def _is_context_overflow(exc: APIStatusError) -> bool:
         return True
     message = str(exc).lower()
     if "context window" in message or "context length" in message:
-        # matched on non-contractual wording; stay loud so a rewording cannot
-        # kill overflow recovery silently
+        # matched on non-contractual wording; stay loud so a rewording cannot kill overflow recovery silently
         ui.warn("overflow detected from the error text (no structured error code)")
         return True
     return False
 
 
 def compact_history(repl: Repl) -> tuple[int, int, int]:
-    """Replaces the history with its server-side compaction; returns
-    (items before, items after, tokens the compact call used)."""
+    """Replaces the history with its server-side compaction; returns (items before, items after, tokens used)."""
     before = len(repl.state.history)
     result = repl.client.responses.compact(
         model=repl.settings.model,
@@ -198,9 +182,7 @@ def compact_history(repl: Repl) -> tuple[int, int, int]:
 
 
 def maybe_auto_compact(repl: Repl) -> None:
-    """Between-turns compaction: forced by a mid-turn overflow, or triggered
-    when the last response's total_tokens crossed the threshold fraction of
-    the model's context window. /compact stays the manual path."""
+    """Between-turns compaction, forced by a mid-turn overflow or armed once total_tokens crosses the threshold fraction of the window."""
     forced = repl.compact_pending
     repl.compact_pending = False
     if not repl.state.history:
@@ -209,8 +191,7 @@ def maybe_auto_compact(repl: Repl) -> None:
         ui.status("compacting history to make room...")
     else:
         threshold = repl.settings.auto_compact_threshold
-        # not (x > 0), never x <= 0: nan fails every comparison, so the plain
-        # guard would fall through and compact on every turn instead of never
+        # not (x > 0), never x <= 0: nan fails both, so x <= 0 would fall through and compact every turn instead of never
         if not threshold > 0:
             return
         window = window_for(repl.settings.model)
@@ -234,10 +215,7 @@ def maybe_auto_compact(repl: Repl) -> None:
 
 
 def run_turn(repl: Repl, pending: list[dict]) -> None:
-    """Runs one turn. A turn that ends early (interrupt, stream failure,
-    overflow) is preserved, not erased: its pending items join history and
-    every dangling tool call is answered with an interrupt stub, so the
-    thread stays valid and the model keeps the context next turn."""
+    """Runs one turn; one that ends early is preserved, not erased, its dangling calls stubbed so the thread stays valid."""
     client, settings, state = repl.client, repl.settings, repl.state
     turn_user_text = _user_text(pending)
     committed = False
@@ -255,9 +233,7 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
             except APIStatusError as exc:
                 overflow = _is_context_overflow(exc)
                 reactive = overflow and settings.auto_compact_threshold > 0
-                # Salvageable only before a commit: mid-turn, the held outputs
-                # pair with call ids compaction would erase, so the turn is
-                # preserved and the forced compaction waits until between turns.
+                # salvageable only before a commit: mid-turn, compaction would erase the call ids the held outputs answer
                 if reactive and not committed and not overflow_retried and state.history:
                     overflow_retried = True
                     ui.warn("context window exceeded; compacting history and retrying...")
@@ -284,8 +260,7 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
             try:
                 final = events.render_stream(stream, ctx)
             except (APIError, httpx2.HTTPError) as exc:
-                # the SDK wraps in-band SSE errors only; transport failures
-                # during iteration arrive as httpx2 errors
+                # the SDK wraps in-band SSE errors only; transport failures during iteration arrive as httpx2 errors
                 ui.ensure_line_start()
                 ui.error(f"stream failed: {exc}")
                 return
@@ -341,10 +316,7 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
 
 
 def _preserve_aborted_turn(state, pending: list[dict], pending_committed: bool) -> None:
-    """Keeps an aborted turn in history: uncommitted pending items (the user
-    message or executed tool outputs) are appended, and every tool call still
-    unanswered gets an interrupt stub, because a thread carrying an
-    unanswered call is rejected by the API on the next request."""
+    """Appends an aborted turn's uncommitted items and stubs every unanswered call, which the API rejects on the next request."""
     if not pending_committed and pending:
         state.history.extend(pending)
     stubs = executors.interrupted_outputs(state.history)

@@ -1,9 +1,4 @@
-"""Streaming event consumption: renders semantic events live and returns the
-final Response object from response.completed / failed / incomplete.
-
-Event names follow the documented semantic stream event union. Unknown event
-types are ignored for forward compatibility.
-"""
+"""Streaming event dispatch: renders semantic events live, ignores unknown ones, and returns the final Response."""
 
 from __future__ import annotations
 
@@ -75,14 +70,7 @@ _STALL_LINES = (
 
 
 class _StallWatchdog:
-    """One dim snark line when the stream goes silent past the threshold.
-
-    The threshold lives in Settings; 0 disables. Resets on
-    every event, so each distinct stall notifies once, walking a shuffled
-    pool of lines so consecutive stalls never sound alike. A stall inside an
-    open text or reasoning line passes silently: a status line there would
-    tear the streamed paragraph and desync the renderer's column tracking.
-    """
+    """One dim line per silence past the threshold (0 disables), never inside an open line, where it would tear the paragraph."""
 
     def __init__(self, threshold: float, ctx: StreamContext) -> None:
         self.threshold = threshold

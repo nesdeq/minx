@@ -1,6 +1,4 @@
-"""Mem0Memory logic against a faked mem0 client: tier tagging, the digest
-view, replaces-deletion, recent listing, and id:-prefixed forget forms.
-(The real mem0 pipeline needs network and stays live-tested.)"""
+"""Mem0Memory against a faked mem0 client: tiers, the digest, replaces, recent listing, id: forget; mem0 itself is live-tested."""
 
 from types import SimpleNamespace
 
@@ -9,8 +7,7 @@ from minx.memory.backends import Mem0Memory
 
 
 def test_an_extraction_effort_needs_the_reasoning_flag_to_reach_the_wire():
-    # mem0 forwards reasoning_effort on the is_reasoning_model branch alone, and
-    # its name heuristic matches only o1/o3/gpt-5, so the flag carries the effort.
+    # mem0 forwards reasoning_effort on the is_reasoning_model branch alone and its heuristic matches only o1/o3/gpt-5
     cfg = backends.LLM_CONFIG
     if cfg.get("reasoning_effort"):
         assert cfg.get("is_reasoning_model") is True
@@ -66,8 +63,7 @@ def _memory(mid, text, tier=None, created="2026-07-10T10:00:00Z"):
 
 
 def test_entries_page_is_sized_from_the_collection_and_prefixes_ids():
-    # mem0's get_all pages at top_k with no offset, so the page size is the
-    # collection's own point count: complete by construction, never a cap.
+    # get_all pages at top_k with no offset, so the page is the collection's own count: complete, never capped
     backend = _backend([_memory("abcd1234efgh", "likes tea")])
     lines = backend.entries()
     assert backend.mem.get_all_kwargs["top_k"] == 1
@@ -76,8 +72,7 @@ def test_entries_page_is_sized_from_the_collection_and_prefixes_ids():
 
 
 def test_listing_is_complete_at_any_size():
-    # No cap means no truncation note and nothing silently left out, however
-    # many entries the store holds.
+    # no cap means no truncation note and nothing left out, however many entries the store holds
     many = [_memory(f"id{i}", f"note {i}") for i in range(2500)]
     lines = _backend(many).entries()
     assert len(lines) == 2500
@@ -145,8 +140,7 @@ def test_save_replaces_deletes_matching_entries_first():
 
 
 def test_save_adds_before_deleting_so_a_failed_add_keeps_the_old_fact():
-    # mem0 has no transaction: deleting first and failing on the add would
-    # destroy the user's fact and store nothing in its place.
+    # mem0 has no transaction: deleting first and failing on the add would destroy the fact and store nothing
     backend = _backend([_memory("a1", "favorite language is Python", tier="core")])
 
     def boom(payload, **kwargs):
@@ -161,8 +155,7 @@ def test_save_adds_before_deleting_so_a_failed_add_keeps_the_old_fact():
 
 
 def test_save_replaces_cannot_delete_the_entry_it_just_wrote():
-    # The new text contains the needle; supersession is scoped to ids that
-    # predate the add, so it removes the old entry and not the new one.
+    # the new text contains the needle; supersession scoped to ids predating the add removes only the old entry
     backend = _backend([_memory("a1", "lives in Berlin", tier="core")])
     result = backend.save("lives in Berlin-Mitte now", core=True, replaces="Berlin")
     assert "replacing 1 outdated entry" in result
@@ -170,8 +163,7 @@ def test_save_replaces_cannot_delete_the_entry_it_just_wrote():
 
 
 def test_supersession_and_forget_fold_case_fully():
-    # .lower() leaves ß alone; .casefold() expands it, which is why caseless
-    # matching needs casefold.
+    # .lower() leaves ß alone and .casefold() expands it, so caseless matching needs casefold
     backend = _backend([_memory("a1", "surname is Straße", tier="saved")])
     assert "replacing 1 outdated entry" in backend.save("surname is Meyer", False, "strasse")
     assert backend.mem.deleted == ["a1"]
@@ -185,8 +177,7 @@ def test_forget_id_prefix_is_case_insensitive():
 
 
 def test_digest_survives_a_large_archive():
-    # A core fact must reach the instructions no matter how much auto-tier
-    # chatter accumulated around it.
+    # a core fact reaches the instructions however much auto-tier chatter surrounds it
     entries = [_memory(f"id{i}", "filler", tier="auto") for i in range(2500)]
     entries.append(_memory("core1", "name is Alex", tier="core"))
     assert _backend(entries).digest() == "- name is Alex"

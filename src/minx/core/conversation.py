@@ -1,10 +1,4 @@
-"""Conversation state: stateless Responses API threading (store=false), plus
-session-level usage accounting.
-
-The full item history, including reasoning items with encrypted content, is
-resent every call, minus generated-image items the API refuses on input;
-nothing retrievable is stored server-side.
-"""
+"""Stateless threading (store=false, the whole item history resent every call) and session usage totals."""
 
 from __future__ import annotations
 
@@ -12,11 +6,7 @@ from minx import ui
 
 
 def dump_item(item) -> dict:
-    """Output item -> input-compatible dict (output items may be echoed back).
-
-    warnings=False: the server emits union variants newer than the installed
-    SDK's type literals; pydantic serializes them fine but would warn.
-    """
+    """Output item to input-ready dict; warnings=False since the server sends union variants newer than the SDK's literals."""
     return item.model_dump(mode="json", exclude_none=True, warnings=False)
 
 
@@ -40,9 +30,7 @@ class StatelessState:
         self.history.extend(sent)
         for item in response.output:
             dumped = dump_item(item)
-            # store=false cannot round-trip an image_generation_call: the server
-            # 404s it as a stale reference and 400s on its server-only action
-            # field. The saved file and the reply carry the context instead.
+            # store=false cannot round-trip an image_generation_call (404 stale reference, 400 on its action field); the file and reply carry it
             if dumped.get("type") != "image_generation_call":
                 self.history.append(dumped)
 

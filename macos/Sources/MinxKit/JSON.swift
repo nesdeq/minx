@@ -20,8 +20,6 @@ public enum JSONValue: Equatable, Sendable {
         return Int(double)
     }
 
-    public var isNull: Bool { self == .null }
-
     public subscript(key: String) -> JSONValue? { object?[key] }
 
     /// Strings of an array, skipping anything that is not one.

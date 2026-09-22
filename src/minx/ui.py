@@ -1,9 +1,4 @@
-"""Terminal rendering: colors, line-start tracking, status lines, usage.
-
-All output funnels through _raw/_line so ui always knows whether the cursor
-sits at column 0; line-oriented output (statuses, warnings, prompts) then can
-never append to a half-finished streamed line.
-"""
+"""Terminal rendering: every write goes through _raw/_line, which track column 0 so a status never tears a streamed line."""
 
 from __future__ import annotations
 
@@ -25,10 +20,7 @@ _write_lock = threading.RLock()
 RESET, BOLD, DIM, ITALIC = "\033[0m", "\033[1m", "\033[2m", "\033[3m"
 CYAN, YELLOW, RED, GREEN, MAGENTA = "\033[36m", "\033[33m", "\033[31m", "\033[32m", "\033[35m"
 
-# C0 except \t and \n, then DEL, C1, and the bidi controls: a terminal decoding
-# C1 from UTF-8 reads U+009B as CSI, and a bidi override makes the approval
-# block show something other than what runs (Trojan Source, CVE-2021-42574).
-# Escapes, not literals, so the guard's own source cannot be reordered.
+# C0 but \t and \n, DEL, C1 (read as CSI from UTF-8), and bidi controls (Trojan Source, CVE-2021-42574), as escapes so this source cannot be reordered
 _CONTROL_RE = re.compile(
     "[\x00-\x08\x0b-\x1f\x7f-\x9f"
     "\u061c"                    # ARABIC LETTER MARK
@@ -41,8 +33,7 @@ _CONTROL_RE = re.compile(
 
 
 def strip_controls(text: str) -> str:
-    """Drops control characters from untrusted text so relayed content cannot
-    inject terminal escapes or reorder what the user reads; \\t and \\n pass through."""
+    """Drops control characters from untrusted text so it cannot inject escapes or reorder what is read; \\t and \\n pass."""
     return _CONTROL_RE.sub("", text)
 
 
@@ -56,9 +47,7 @@ def color_enabled() -> bool:
 
 
 def wrap_width() -> int | None:
-    """Terminal width for hanging-indent wrapping, or None when output is not
-    an interactive terminal (piped/redirected output is left for the consumer
-    to wrap)."""
+    """Terminal width for hanging-indent wrapping, or None with color off or output that is not an interactive terminal."""
     if not _color or not sys.stdout.isatty():
         return None
     try:
@@ -69,8 +58,7 @@ def wrap_width() -> int | None:
 
 
 def _wrapped_lines(text: str, width: int | None, initial: str, subsequent: str) -> list[str]:
-    """Word-wrap text with a hanging indent; long unbreakable tokens (URLs) are
-    kept whole and left for the terminal to wrap."""
+    """Word-wraps text with a hanging indent, keeping unbreakable tokens (URLs) whole for the terminal."""
     if width is None or width <= len(subsequent) + 1:
         return [initial + text]
     return textwrap.wrap(
@@ -84,8 +72,7 @@ def _wrapped_lines(text: str, width: int | None, initial: str, subsequent: str) 
 
 
 def _hard_wrapped(token: str, width: int | None, indent: str) -> list[str]:
-    """Chunk an unbreakable token (a URL) to the width; the caller re-indents
-    each row, so continuation lines hang instead of dropping to column 0."""
+    """Chunks an unbreakable token (a URL) to the width; the caller re-indents each row so continuations hang."""
     if width is None or width <= len(indent) + 1:
         return [token]
     room = width - len(indent)
@@ -93,9 +80,7 @@ def _hard_wrapped(token: str, width: int | None, indent: str) -> list[str]:
 
 
 def hyperlink(url: str, label: str) -> str:
-    """OSC 8 link: the target rides the escape, not the visible text, so every
-    row of a chunked url opens the whole address and the shared id joins those
-    rows into one link. The url is control-stripped before it gets here."""
+    """OSC 8 link whose target rides the escape, so every row of a chunked url opens it all; the caller strips the url first."""
     if not _color:
         return label
     link_id = hashlib.blake2s(url.encode("utf-8"), digest_size=8).hexdigest()
@@ -218,8 +203,7 @@ def confirm(prompt: str, auto_yes: bool = False) -> bool:
 
 
 def confirm_shell(prompt: str, auto_yes: bool = False, auto_background: bool = False) -> str:
-    """Three-way gate for shell calls: "yes", "background", or "no". A standing
-    "background" answer wins over a standing "yes": it is the narrower choice."""
+    """Three-way shell gate, "yes", "background", or "no"; a standing "background" outranks "yes" as the narrower answer."""
     if auto_background:
         info(f"{prompt} [auto-backgrounded]")
         return "background"
@@ -245,19 +229,25 @@ def show_block(body: str, title: str) -> None:
     _line(paint("---", DIM))
 
 
-def print_citations(citations: list[dict]) -> None:
-    """Deduplicated url/file citations collected during a stream."""
+def cited(citations: list[dict]) -> tuple[dict[str, str], dict[str, str]]:
+    """A stream's citations deduplicated, as url -> title and file id -> name, stripped of controls."""
     urls: dict[str, str] = {}
-    cited_files: dict[str, str] = {}
+    files: dict[str, str] = {}
     for c in citations:
         kind = c.get("type")
         if kind == "url_citation" and c.get("url"):
-            # titles and urls are web-controlled; coerce and strip before the terminal
+            # titles and urls are web-controlled; coerce and strip before anyone reads them
             url = strip_controls(str(c["url"]))
             urls.setdefault(url, strip_controls(str(c.get("title") or url)))
         elif kind in ("file_citation", "container_file_citation"):
             fid = strip_controls(str(c.get("file_id", "")))
-            cited_files.setdefault(fid, strip_controls(str(c.get("filename") or fid)))
+            files.setdefault(fid, strip_controls(str(c.get("filename") or fid)))
+    return urls, files
+
+
+def print_citations(citations: list[dict]) -> None:
+    """Deduplicated url/file citations collected during a stream."""
+    urls, cited_files = cited(citations)
     if urls:
         _line(paint("  sources:", DIM))
         width = wrap_width()

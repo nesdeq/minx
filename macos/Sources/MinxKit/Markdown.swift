@@ -282,13 +282,4 @@ public enum Markdown {
         let name = info.lowercased()
         return aliases[name] ?? name
     }
-
-    /// The language of a block minx shows for review, read off its title.
-    public static func blockLanguage(_ title: String) -> String {
-        if title == "python" || title.hasPrefix("create_tool") { return "python" }
-        if title == "shell" { return "shell" }
-        if title.hasPrefix("apply_patch") { return "diff" }
-        if title.hasPrefix("MCP ") { return "json" }
-        return ""
-    }
 }

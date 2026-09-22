@@ -12,8 +12,7 @@ from minx import cli, launch
 
 @pytest.fixture
 def dispatch(monkeypatch):
-    """Records which variant ran and the argv it was handed; both windows stand
-    in as modules, so the lazy import never reaches gi or a built app."""
+    """Records which variant ran with which argv; both windows are stand-in modules, so no gi or built app is reached."""
     seen: list[tuple[str, list[str]]] = []
 
     def window(name):

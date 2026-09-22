@@ -19,8 +19,7 @@ def farewell(name):
 
 
 def test_create_strips_plus_prefixes():
-    # Lines are joined, never terminated: the trailing "+" IS the final newline.
-    # Appending one as well would give every created file a blank last line.
+    # lines are joined, never terminated: the trailing "+" IS the final newline, so none is appended
     assert apply_patch.apply_create("+line one\n+line two\n+") == "line one\nline two\n"
     assert apply_patch.apply_create("+line one\n+line two") == "line one\nline two"
 
@@ -31,8 +30,7 @@ def test_create_rejects_unprefixed_lines():
 
 
 def test_create_rejects_a_blank_body_line_not_just_the_terminator():
-    # Only the trailing split("\n") sentinel is a terminator; a blank line in
-    # the body is not +-prefixed and must raise, never be silently dropped.
+    # only split("\n")'s trailing sentinel is a terminator; a blank body line lacks its "+" and must raise
     with pytest.raises(apply_patch.PatchError):
         apply_patch.apply_create("+a\n\n+b\n")
 
@@ -79,8 +77,7 @@ def test_trailing_newline_is_terminator_not_context():
 
 
 def test_eof_hunk_on_newline_terminated_file():
-    # split("\n") leaves a "" sentinel for the final newline; the EOF hunk
-    # must anchor to the content lines above it.
+    # split("\n") leaves a "" sentinel for the final newline; the EOF hunk anchors to the content above it
     assert apply_patch.apply_update("a\nb\nc\n", "@@\n-c\n+C\n*** End of File\n") == "a\nb\nC\n"
 
 
@@ -89,8 +86,7 @@ def test_eof_insertion_keeps_trailing_newline():
 
 
 def test_anchor_preserves_whitespace_to_disambiguate():
-    # An anchor with trailing whitespace must locate the whitespace-bearing line,
-    # not a bare sibling that only matches after stripping.
+    # an anchor with trailing whitespace locates the line carrying it, not a sibling that matches only once stripped
     original = "top\na  \nmid\na\nbot\n"
     diff = "@@ a  \n mid\n+INSERTED\n"
     assert apply_patch.apply_update(original, diff) == "top\na  \nmid\nINSERTED\na\nbot\n"
@@ -107,23 +103,20 @@ def test_crlf_create_uses_crlf():
 
 
 def test_eof_marker_as_file_content_is_context_not_a_marker():
-    # A context line whose text is the marker carries the leading kind space;
-    # only a bare marker line ends a hunk, so this patch must apply, not raise.
+    # a context line whose text is the marker carries the kind space; only a bare marker line ends a hunk
     original = "a\n*** End of File\nb\n"
     diff = "@@\n a\n *** End of File\n-b\n+B\n"
     assert apply_patch.apply_update(original, diff) == "a\n*** End of File\nB\n"
 
 
 def test_anchor_never_fuzzes_at_the_rstrip_level():
-    # Two candidates, one matching at rstrip and one at strip. Anchors skip the
-    # rstrip pass, so the strip match wins rather than the other line.
+    # one candidate matches at rstrip, one at strip; anchors skip rstrip, so the strip match wins
     original = "  foo\nX\nfoo  \nX\n"
     assert apply_patch.apply_update(original, "@@ foo\n X\n+INS\n") == "  foo\nX\nINS\nfoo  \nX\n"
 
 
 def test_fuzzy_context_keeps_source_bytes():
-    # A kept line matching only after a strip comes from the file, not the diff,
-    # so its exact indentation survives the diff's lack of it.
+    # a kept line matching only after a strip comes from the file, not the diff, so its indentation survives
     patched = apply_patch.apply_update(
         "def f():\n    return 1\nx\n", " return 1\n-x\n+y\n"
     )
@@ -131,8 +124,7 @@ def test_fuzzy_context_keeps_source_bytes():
 
 
 def test_reused_anchor_applies_both_hunks():
-    # Two hunks scoped to one repeated anchor (the '@@ class Foo:' twice pattern)
-    # must both apply; the second sees the anchor already behind the cursor.
+    # two hunks under one repeated anchor ('@@ class Foo:' twice) both apply; the second finds it behind the cursor
     patched = apply_patch.apply_update(
         "K\na\nb\n", "@@ K\n-a\n+A\n@@ K\n-b\n+B\n"
     )
@@ -146,8 +138,7 @@ def test_absent_anchor_still_raises():
 
 
 def test_recurring_anchor_is_not_greedily_reconsumed():
-    # An anchor recurring after the cursor is not a fresh scope: the second hunk
-    # locates by context from where the first left off.
+    # an anchor recurring after the cursor is no fresh scope: the second hunk locates by context from where the first stopped
     src = "one\none\nthree\ntwo\ntwo\none\nzero\nthree\nfour\nfour\nthree\nzero\ntwo\nzero\n"
     diff = "@@ two\n two\n one\n-zero\n three\n four\n@@ three\n three\n zero\n-two\n-zero\n"
     patched = apply_patch.apply_update(src, diff)
@@ -156,14 +147,12 @@ def test_recurring_anchor_is_not_greedily_reconsumed():
 
 
 def test_newlineless_original_adopts_diff_crlf():
-    # A file with no newline of its own takes the diff's newline style, so a
-    # CRLF diff producing multiple lines is re-emitted with CRLF, not LF.
+    # a file with no newline of its own takes the diff's style, so a CRLF diff comes back CRLF
     assert apply_patch.apply_update("x", "-x\r\n+y\r\n+z\r\n") == "y\r\nz"
 
 
 def _v4a(before: list[str], after: list[str], context: int = 2) -> str:
-    """V4A diff between two line lists: unified-diff hunk groups rendered as
-    anchorless hunks located purely by context, the engine's hardest mode."""
+    """V4A diff between two line lists: difflib's hunk groups as anchorless hunks, the engine's hardest mode."""
     out: list[str] = []
     matcher = difflib.SequenceMatcher(a=before, b=after, autojunk=False)
     for group in matcher.get_grouped_opcodes(context):
@@ -178,8 +167,7 @@ def _v4a(before: list[str], after: list[str], context: int = 2) -> str:
 
 
 def _mutate(before: list[str], rng: random.Random, fresh) -> list[str]:
-    """Random deletes, inserts, and substitutions; unique lines throughout so
-    every context block locates exactly one place in the file."""
+    """Random deletes, inserts and substitutions over unique lines, so every context block has one place."""
     after = list(before)
     for _ in range(rng.randint(1, 6)):
         roll = rng.random()
@@ -205,14 +193,7 @@ def test_fuzz_round_trip_generated_diffs():
 
 
 def test_fuzz_duplicate_lines_apply_without_corruption():
-    """Files drawn from a tiny alphabet, where the generators above cannot reach.
-
-    A context block can then occur more than once, so the diff is genuinely
-    ambiguous and 'first match from the cursor' may legally land somewhere other
-    than where difflib meant. The result is therefore not comparable to `after`;
-    what must hold is that the patch applies and moves exactly as many lines as
-    the hunks say, never dropping or duplicating any.
-    """
+    """Tiny-alphabet files, where context recurs and the result need not equal `after`: it applies and moves exactly the hunks' lines."""
     rng = random.Random(4242)
     fresh = itertools.count()
     for trial in range(300):

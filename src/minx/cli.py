@@ -1,8 +1,4 @@
-#!/usr/bin/env python3
-"""minx: a gold-standard OpenAI Responses API chat harness for the terminal.
-
-Defaults to gpt-5.6-luna. Reads OPENAI_API_KEY from the environment.
-"""
+"""The terminal harness: argv to Settings, the eager startup checks, memory, and the REPL loop."""
 
 from __future__ import annotations
 
@@ -59,7 +55,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "remote MCP, and stateless (store=false) threading with mem0 memory.",
     )
     p.add_argument("--cli", action="store_true",
-                   help="run in this terminal instead of opening the GTK window")
+                   help="run in this terminal instead of opening this platform's window")
     p.add_argument("--model", help=f"model id (default {DEFAULT_MODEL})")
     p.add_argument("--prompt", help="one-shot prompt: run a single turn and exit")
     p.add_argument("--system",
@@ -345,9 +341,7 @@ def main(argv: list[str] | None = None) -> None:
 
 
 def _link_output(settings: Settings) -> None:
-    """Points ~/Offline/MINX at the output root, so every day's folder is
-    reachable from one stable path. Whatever already holds that path is left
-    exactly as it is; a missing link is the only thing this creates."""
+    """Points ~/Offline/MINX at the output root; whatever already holds that path is left exactly as it is."""
     root, link = output_root(settings.memory_dir), output_link()
     try:
         root.mkdir(parents=True, exist_ok=True)
@@ -375,9 +369,7 @@ def _report_jobs(settings) -> None:
 
 
 def _init_readline(settings) -> Path | None:
-    """Bind Ctrl+R to reverse search and restore past REPL lines so the search
-    spans sessions; returns the history path to save back to, or None when
-    readline is unavailable."""
+    """Binds Ctrl+R and loads past REPL lines; returns the history path to save back to, or None without readline."""
     if "readline" not in sys.modules:
         return None
     # libedit (the macOS default) leaves ^R unbound; GNU readline binds it already

@@ -1,6 +1,4 @@
-"""Slash-command dispatch: every handler mutates live session state, so a
-validator that accepts a bad value corrupts the request shape for the rest of
-the session. Bad input must warn and leave settings untouched."""
+"""Slash commands: a handler mutates live session state, so bad input must warn and leave settings untouched."""
 
 import json
 import stat
@@ -73,8 +71,7 @@ def test_os_errors_are_reported_not_raised(capsys):
 
 
 def test_unknown_home_directory_is_reported_not_raised(capsys):
-    # Path.expanduser raises RuntimeError for an unknown ~user, which is in none
-    # of the usual except clauses; a typo must not end the session.
+    # Path.expanduser raises RuntimeError for an unknown ~user, outside the usual clauses; a typo must not end the session
     repl = _repl()
     repl.transcript = [("minx", "a reply")]  # so /save reaches the path
     for line in ("/attach ~nosuchuser123456xyz/x.png", "/save ~nosuchuser123456xyz/t.txt"):
@@ -83,8 +80,7 @@ def test_unknown_home_directory_is_reported_not_raised(capsys):
 
 
 def test_set_refuses_nonfinite_and_out_of_range_numbers(capsys):
-    # A nan threshold is worse than a wrong one: every comparison against it is
-    # False, so maybe_auto_compact's guards all fall through and it fires always.
+    # a nan fails every comparison, so maybe_auto_compact's guards would fall through and it would fire every turn
     repl = _repl()
     defaults = Settings()
     for line in (
@@ -183,8 +179,7 @@ def test_set_accepts_and_clears_values():
 
 
 def test_set_warns_on_a_value_the_model_narrows(capsys):
-    # a narrowed value is warned about, never refused: the vocabulary is valid
-    # and only the model in use decides, so the write still lands
+    # a narrowed value warns and still lands: the vocabulary is valid, and only the model in use decides
     repl = _repl()
     commands.handle(repl, "/set cache_retention in_memory")
     assert repl.settings.cache_retention == "in_memory"

@@ -5,22 +5,19 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "minx"
 dynamic = ["version"]
-description = "Gold-standard OpenAI Responses API chat harness, in a GTK4 window or the terminal"
+description = "Gold-standard OpenAI Responses API chat harness, in a GTK4 or SwiftUI window or the terminal"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    # 3.x moved the transport to httpx2; 3.6.0 is what the vocabularies are verified against
+    # 3.x streams over httpx2; 3.6.0 is what the vocabularies are verified against
     "openai>=3.6.0",
-    # imported directly: engine catches httpx2.HTTPError on stream transport
-    # failures, news fetches feeds through its client
+    # imported directly: engine catches httpx2.HTTPError on stream transport failures, news fetches feeds through its client
     "httpx2",
     # RSS/Atom parsing for the fetch_news tool (curated feeds via bang commands)
     "feedparser>=6.0",
-    # extras: fastembed for BM25 keyword search; nlp: spaCy for entity linking
-    # (the en_core_web_sm model is a separate download, see README setup)
+    # extras: fastembed for BM25 keyword search; nlp: spaCy entity linking (install.sh fetches en_core_web_sm separately)
     "mem0ai[extras,nlp]>=2.0.19",
-    # the window renders replies with it; 4.2.0 is what that renderer is verified against.
-    # PyGObject and the GTK stack come from the system, see README setup
+    # the GTK window renders replies with it, verified against 4.2.0; PyGObject and GTK come from the system, see README
     "markdown-it-py>=4.2",
 ]
 
@@ -63,8 +60,7 @@ select = [
     "RUF",
 ]
 ignore = [
-    # Tool handlers return "error: ..." strings the model can react to; a bare
-    # `except Exception` at those boundaries is the design, not an oversight.
+    # tool handlers return "error: ..." strings the model reacts to; a bare `except Exception` there is the design
     "BLE001",
     "TRY003",  # the message belongs at the raise site, not in a new class
     "TRY300",  # a return in try reads better than an else here
@@ -97,6 +93,5 @@ ignore = [
 [tool.mypy]
 # pragmatic: duck-typed SDK objects and stubless deps (feedparser, mem0)
 ignore_missing_imports = true
-# gi ships no stubs, so every widget is Any and what is left to check is our own
-# annotations against untyped objects; ruff covers the window instead
+# gi ships no stubs, so every widget is Any and only our annotations would be checked; ruff covers the window instead
 exclude = "^src/minx/gtk/"

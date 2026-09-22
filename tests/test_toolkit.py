@@ -1,5 +1,4 @@
-"""tools[] and include[] assembly: every branch, since a silently missing or
-malformed entry only surfaces as an API rejection mid-session."""
+"""tools[] and include[] assembly, every branch: a missing or malformed entry surfaces only as a mid-session API rejection."""
 
 from minx.core import toolkit
 from minx.settings import McpServer, Settings

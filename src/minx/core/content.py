@@ -8,15 +8,13 @@ from pathlib import Path
 
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 
-# the API's per-input bounds, checked against raw size (it bills the file, not
-# the base64 string): 50 MB for documents, 512 MB of image payload per request
+# the API's per-input bounds on raw size (it bills the file, not the base64): 50 MB a document, 512 MB of images per request
 ATTACHMENT_LIMIT_BYTES = 50_000_000
 IMAGE_LIMIT_BYTES = 512_000_000
 
 
 def safe_name(name: str, fallback: str) -> str:
-    """Reduces an API-supplied name to one safe path component so it can never
-    escape its target directory; '', '.' and '..' take the fallback."""
+    """One safe path component from an API-supplied name, so it cannot escape; '', '.' and '..' take the fallback."""
     leaf = Path(name).name
     return fallback if leaf in ("", "..") else leaf
 
@@ -53,8 +51,7 @@ def user_message(text: str, attachments: list[dict]) -> dict:
 
 
 def save_image(b64: str, out_dir: Path, stem: str, output_format: str) -> Path:
-    """Writes one base64 image payload under out_dir; the API-supplied stem
-    reduces to a safe leaf so it cannot escape."""
+    """Writes one base64 image under out_dir; the API-supplied stem reduces to a safe leaf so it cannot escape."""
     stem = safe_name(stem, "image")
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{stem}.{output_format}"

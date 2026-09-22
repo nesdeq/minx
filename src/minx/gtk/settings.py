@@ -60,7 +60,7 @@ class ChoiceRow(Adw.ComboRow):
 
 
 class ValueRow(Adw.EntryRow):
-    """A typed value applied with its button; an empty value clears the setting."""
+    """A typed value applied with its button; its command decides what an empty value does."""
 
     def __init__(self, panel: SettingsPanel, title: str, command: Callable[[str], str | None]) -> None:
         super().__init__(show_apply_button=True)
@@ -169,11 +169,11 @@ class SettingsPanel(Adw.PreferencesPage):
     def _build(self, hello: dict) -> None:
         vocab = hello.get("vocab", {})
 
-        def cleared(values, label="Model default"):
-            return [(None, label), *[(value, value) for value in values]]
-
         def plain(values):
             return [(value, value) for value in values]
+
+        def cleared(values, label="Model default"):
+            return [(None, label), *plain(values)]
 
         model = self._group("Model", f"Prices and context windows verified {hello.get('model_data_verified', '')}")
         default_model = hello.get("default_model")
