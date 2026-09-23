@@ -21,7 +21,7 @@ SYMBOLIC_ICON="$ICON_DIR/symbolic/apps/$APP_ID-symbolic.svg"
 
 # macOS: the SwiftUI window is its own binary and runs minx from the venv
 SWIFT_DIR="$PROJECT_DIR/macos"
-APP_DIR="${MINX_APP_DIR:-$HOME/Applications}"
+APP_DIR="${MINX_APP_DIR:-/Applications}"
 BUNDLE="$APP_DIR/$APP_NAME.app"
 if [ "$APP_DIR" = "/Applications" ]; then
     OTHER_BUNDLE="$HOME/Applications/$APP_NAME.app"
@@ -169,8 +169,9 @@ EOF
 
         VERSION=$("$VENV/bin/python" -c "import minx; print(minx.__version__)")
         mkdir -p "$APP_DIR"
-        [ -w "$APP_DIR" ] || fail "$APP_DIR is not writable; set MINX_APP_DIR to a folder you own"
-        rm -rf "$BUNDLE"
+        [ -w "$APP_DIR" ] || fail "$APP_DIR is not writable; set MINX_APP_DIR to a folder you own, such as $HOME/Applications"
+        # an existing app is replaced whole, never updated in place
+        rm -rf "$BUNDLE" || fail "cannot replace $BUNDLE; remove it by hand and run this again"
         mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources"
         cp "$BUILT/$APP_NAME" "$BUNDLE/Contents/MacOS/$APP_NAME"
         "$BUILT/minx-icon" "$BUNDLE/Contents/Resources/AppIcon.icns"
@@ -205,6 +206,9 @@ EOF
         # a window opened from the Dock inherits no shell, so record the interpreter
         defaults write "$APP_ID" pythonPath "$VENV/bin/python"
         echo "installed: $LAUNCHER and $BUNDLE (minx runs from $VENV)"
+        if [ -d "$OTHER_BUNDLE" ]; then
+            echo "note: another copy of the app is at $OTHER_BUNDLE; the minx command opens the one in /Applications first"
+        fi
         ;;
 esac
 

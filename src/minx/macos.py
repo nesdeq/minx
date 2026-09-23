@@ -9,8 +9,8 @@ from pathlib import Path
 APP_ENV = "MINX_APP"
 PYTHON_ENV = "MINX_PYTHON"
 BUNDLE = Path("Minx.app") / "Contents" / "MacOS" / "Minx"
-# where install.sh puts it, then where an admin may have copied it
-ROOTS = (Path.home() / "Applications", Path("/Applications"))
+# where install.sh puts it, then where MINX_APP_DIR=~/Applications puts it
+ROOTS = (Path("/Applications"), Path.home() / "Applications")
 _HELP_FLAGS = ("-h", "--help")
 
 

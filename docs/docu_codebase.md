@@ -110,7 +110,7 @@ sit above it and never import each other.
 `cli.main`, anything else to this platform's window, and every variant parses
 argv with the same `cli.parse_args`. On Linux the window is `gtk/app.py`, in
 this same interpreter. On macOS it is a separate binary, so `macos.py` execs `Minx.app` from either
-Applications folder, the user's own first, with `MINX_PYTHON` naming the
+Applications folder, `/Applications` first since install.sh puts it there, with `MINX_PYTHON` naming the
 interpreter it must run minx with (a Dock launch has no shell to inherit one
 from, and falls back to what install.sh recorded in the app's defaults).
 `MINX_APP` names the app outright; `MINX_APP_DIR` tells install.sh where to put

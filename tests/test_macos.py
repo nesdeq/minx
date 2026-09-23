@@ -22,8 +22,8 @@ def _install(folder: Path) -> Path:
 def test_it_looks_in_both_applications_folders(monkeypatch):
     monkeypatch.delenv(macos.APP_ENV, raising=False)
     assert macos.bundles() == (
-        Path.home() / "Applications" / macos.BUNDLE,
         Path("/Applications") / macos.BUNDLE,
+        Path.home() / "Applications" / macos.BUNDLE,
     )
 
 
@@ -32,20 +32,20 @@ def test_the_env_names_the_app_outright(monkeypatch):
     assert macos.bundles() == (Path.home() / "elsewhere" / "Minx",)
 
 
-def test_the_users_own_folder_wins_and_the_shared_one_is_found_too(monkeypatch, tmp_path):
+def test_the_shared_folder_wins_and_the_users_own_is_found_too(monkeypatch, tmp_path):
     monkeypatch.delenv(macos.APP_ENV, raising=False)
-    mine, shared = tmp_path / "home", tmp_path / "system"
-    monkeypatch.setattr(macos, "ROOTS", (mine, shared))
+    shared, mine = tmp_path / "system", tmp_path / "home"
+    monkeypatch.setattr(macos, "ROOTS", (shared, mine))
     assert macos.binary() is None  # nothing installed in either
-    everyones = _install(shared)
-    assert macos.binary() == everyones  # a copy for everyone is found
     own = _install(mine)
-    assert macos.binary() == own  # and the user's own comes first
+    assert macos.binary() == own  # a copy for this account alone is found
+    everyones = _install(shared)
+    assert macos.binary() == everyones  # and the one install.sh puts in /Applications comes first
 
 
 def test_a_missing_app_reports_everywhere_it_looked(monkeypatch, tmp_path, capsys):
     monkeypatch.delenv(macos.APP_ENV, raising=False)
-    monkeypatch.setattr(macos, "ROOTS", (tmp_path / "home", tmp_path / "system"))
+    monkeypatch.setattr(macos, "ROOTS", (tmp_path / "system", tmp_path / "home"))
     assert macos.main([]) == 1
     error = capsys.readouterr().err
     assert str(tmp_path / "home" / macos.BUNDLE) in error

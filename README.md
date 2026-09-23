@@ -48,8 +48,10 @@ is not needed.
 nothing in the window comes from the system here, so the venv is a plain one on
 any python 3.10 or later, or one uv fetches. the installer builds the swiftui
 app, runs its own checks against your venv, and puts `Minx.app` in
-`~/Applications`. `MINX_APP_DIR=/Applications ./install.sh` installs it for
-everyone instead, and the `minx` command looks in both folders either way.
+`/Applications`, replacing the one already there. that takes an admin account;
+`MINX_APP_DIR="$HOME/Applications" ./install.sh` installs it for your account
+alone instead, and the `minx` command looks in both folders either way,
+`/Applications` first.
 
 ## the api key
 
