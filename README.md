@@ -69,10 +69,17 @@ minx --cli --prompt "question"    # one turn, then exit
 minx --help                       # all 40 switches
 ```
 
-every switch works in every variant, and 28 of them have a slash command that
+every switch works in every variant, and 29 of them have a slash command that
 changes the same setting mid-session: `/model`, `/effort`, `/tool`, `/set`,
 `/memory`, `/compact`, `/usage`, `/save`, and the rest under `/help`. the full
 table is in [docs/switches.md](docs/switches.md).
+
+a setting you change mid-session, by command or in a sidebar, is saved in
+`~/.minx/settings.json` and holds at every later start, in the terminal and
+both windows alike. a switch holds for its own launch and is never saved, so
+`--model` tries a model without replacing yours. `/set reset` goes back to the
+defaults. `/auto` answers every approval gate for you, shell calls to the
+background, until `/auto off`; it is saved like the rest.
 
 in the window: return sends, shift+return breaks a line (option+return does too
 on macos), escape stops the turn, up and down walk what you typed before, and

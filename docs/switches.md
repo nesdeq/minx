@@ -6,7 +6,9 @@ prefix abbreviation is off, so each switch is typed in full and means only
 itself.
 
 **Live** names the slash command that changes the same setting mid-session.
-Blank means the switch is settable only at launch.
+Blank means the switch is settable only at launch. A live change, typed or made
+in a window's sidebar, is saved and holds at every later start; a switch holds
+for its own launch alone. [Saved settings](#saved-settings) has the rules.
 
 ## Session and one-shot
 
@@ -86,14 +88,40 @@ hosted runtime, and gpt-5.6 or later).
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
 | `--yes` | flag | off | Auto-approves the y/N gates: `run_python`, `apply_patch`, MCP calls. Shell answers `yes` and runs in the foreground. `create_tool` still prompts. | |
-| `--auto` | flag | off | Answers every gate: shell goes to the background as a detached job, everything else is approved, `create_tool` included. Outranks `--yes` at the shell gate. | |
+| `--auto` | flag | off | Answers every gate: shell goes to the background as a detached job, everything else is approved, `create_tool` included. Outranks `--yes` at the shell gate. `/auto off` hands the gates back to `--yes` as launched. | `/auto` |
 
 ## Launch-only versus live
 
-28 of the 40 switches also have a slash command, since a one-shot `--prompt`
-run has no REPL to type into. The 12 that exist only here, because they shape
+29 of the 40 switches also have a slash command, since a one-shot `--prompt`
+run has no REPL to type into. The 11 that exist only here, because they shape
 startup or the process itself:
 
 `--cli`, `--prompt`, `--allow-domain`, `--block-domain`, `--ci-memory`,
 `--out-dir`, `--memory-dir`, `--memory-user`, `--no-usertools`, `--yes`,
-`--auto`, `--no-color`.
+`--no-color`.
+
+## Saved settings
+
+Every setting with a slash command is saved the moment a command changes it,
+to `settings.json` in the memory dir (`~/.minx/settings.json` unless
+`--memory-dir` moves it). The file holds only what differs from the built-in
+defaults: a setting changed back to its default leaves the file, and once
+nothing is left the file goes too. It is rewritten whole and is readable by you
+alone, since an MCP server's bearer token is saved with the server.
+
+A start applies the defaults, then the file, then the switches. A switch is
+never written back, so `--model` tries a model without replacing the saved
+one. Tool groups, MCP servers and vector stores are saved one entry each rather
+than as whole lists, so a live change to one of them never carries along what
+`--tool`, `--mcp` or `--vector-store` added for that launch.
+
+An entry that fails its check (an unknown key, a value outside the vocabulary,
+a number out of range) is skipped with a warning, and the next save drops it.
+A file that cannot be read as a JSON object starts the session from the
+defaults, with a warning, and the next save replaces it. A saved model that is
+no longer served stops startup with the file named; `--model` gets past it for
+one launch, and `/model` then saves over it.
+
+`/set reset` puts every setting a slash command changes back to its built-in
+default at once, a launch's own switches included, and removes the file. The 11
+launch-only settings stay as launched.

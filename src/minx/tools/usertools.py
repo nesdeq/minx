@@ -115,6 +115,12 @@ def configure(directory: Path, auto: bool = False) -> None:
             ui.warn(f"skipping user tool {path.name}: {type(exc).__name__}: {exc}")
 
 
+def set_auto(auto: bool) -> None:
+    """Whether create_tool registers unasked, the one gate only auto answers."""
+    global _auto
+    _auto = auto
+
+
 def _read_definition(path: Path) -> dict:
     """Extracts the TOOL literal via ast; the file is not executed."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -271,7 +277,7 @@ def handle_create(arguments: str) -> str:
     except RecursionError:
         return "error: parameters_json is nested too deeply to render"
     ui.show_block(preview + "\n\n" + code, f"create_tool: {action} {name}")
-    # --yes stops short of here: reviewing model-authored code is the security boundary, and only --auto answers it
+    # --yes stops short of here: reviewing model-authored code is the security boundary, and only auto answers it
     if not ui.confirm(f"register tool {name!r}? it will run locally when called", _auto):
         return "user declined to register this tool"
 

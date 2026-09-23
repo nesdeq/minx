@@ -23,6 +23,7 @@ def _repl(state=None):
         last_context_tokens=0,
         compact_pending=False,
         log_path=None,
+        saved=None,
     )
 
 

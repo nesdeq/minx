@@ -274,7 +274,7 @@ def test_shell_auto_background_skips_the_gate(monkeypatch, tmp_path, capsys):
     settings = Settings()
     settings.out_dir = tmp_path
     settings.auto = True
-    settings.yes = True  # --auto carries both; the narrower answer wins at this gate
+    settings.yes = True  # --yes and --auto together: the narrower answer wins at this gate
     result = executors._shell_call(_shell_item(["echo hi"]), settings)
     assert started["args"] == (["echo hi"], tmp_path)
     assert "job 7" in result["output"][0]["stdout"]
@@ -570,10 +570,10 @@ def test_program_items_are_not_local_work():
 
 
 def test_auto_answers_the_patch_mcp_and_python_gates(monkeypatch, tmp_path):
-    # --auto carries yes with it, so no gate in this module reaches a prompt
+    # auto alone, without yes, is how /auto on arrives; no gate in this module may reach a prompt
     monkeypatch.setattr(ui, "_ask", lambda *a: pytest.fail("the gate must not prompt"))
     settings = Settings()
-    settings.auto, settings.yes = True, True
+    settings.auto = True
 
     target = tmp_path / "f.txt"
     target.write_text("a\n")
@@ -585,3 +585,7 @@ def test_auto_answers_the_patch_mcp_and_python_gates(monkeypatch, tmp_path):
     item = SimpleNamespace(type="custom_tool_call", call_id="k3",
                            name="run_python", input="print('ran')")
     assert "ran" in executors._custom_tool_call(item, settings)["output"]
+
+    settings.out_dir = tmp_path / "out"
+    monkeypatch.setattr(jobs, "start", lambda commands, out_dir: SimpleNamespace(id=3, log_path=out_dir / "j.log"))
+    assert "job 3" in executors._shell_call(_shell_item(["echo hi"]), settings)["output"][0]["stdout"]

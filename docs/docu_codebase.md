@@ -51,8 +51,9 @@ src/minx/
 ├── launch.py        the minx command: this platform's window, or the terminal REPL under --cli
 ├── macos.py         the macOS handoff: argv to the SwiftUI app, naming this install's interpreter
 ├── bridge.py        runs in a window's minx child: ui binding, gates, REPL input
-├── cli.py           argv -> Settings, startup checks, memory init, REPL loop
+├── cli.py           saved settings + argv -> Settings, startup checks, memory init, REPL loop
 ├── commands.py      /slash commands: session control without leaving the REPL
+├── saved.py         settings.json: live changes saved, applied at start beneath the switches
 ├── settings.py      Settings dataclass, parameter vocabularies, price/window tables
 ├── ui.py            terminal rendering: colors, line-start tracking, approval prompts
 ├── core/
@@ -99,7 +100,8 @@ macos/                   the SwiftUI window: a SwiftPM package with no dependenc
 The import graph is acyclic and has two poles. `settings.py` imports nothing
 in-repo; `ui.py` imports only settings and is imported by everything else, so
 all terminal output funnels through one module. `core/content.py` and
-`tools/apply_patch.py` are pure leaves with no minx imports at all.
+`tools/apply_patch.py` are pure leaves with no minx imports at all, and
+`saved.py` imports settings alone.
 `core/engine.py` is the hub: it reaches events, conversation, toolkit, stores,
 executors and memory, and none of them reach back. `cli.py` and `commands.py`
 sit above it and never import each other.
@@ -126,7 +128,8 @@ that the bridge reaches into internals (`cli._init_readline`,
 `events.render_stream`); `tests/test_bridge.py` pins every one of them.
 
 `~/.minx/` holds everything durable: the Qdrant store and SQLite history
-(memory), `tools/` (user tools), `history` (readline), and `output/`, whose
+(memory), `tools/` (user tools), `history` (readline), `settings.json` (the
+saved settings, owner-only since MCP bearer tokens ride it), and `output/`, whose
 `<yyyymmdd>` folder for the session's start day receives images, downloads,
 job logs, JSONL wire logs, and replies saved with `/save`. That folder is also
 the working directory of every subprocess minx starts (shell commands,
@@ -260,9 +263,12 @@ failure-vs-empty display distinction.
 - **Side effects are approval-gated** through `ui.confirm` /
   `confirm_shell` in executors. `--yes` answers the y/N gates; `create_tool`
   is not among them, since reviewing model-authored code is the security
-  boundary. `--auto` answers every gate there is: `background` at the shell
-  (the narrower choice, so it outranks `--yes` there), yes everywhere else,
-  tool creation included.
+  boundary. `--auto`, or `/auto` mid-session, answers every gate there is:
+  `background` at the shell (the narrower choice, so it outranks `--yes`
+  there), yes everywhere else, tool creation included. Each gate reads
+  `settings.yes or settings.auto` and `yes` holds `--yes` alone, so `/auto
+  off` leaves the gates as `--yes` set them; `usertools.set_auto` carries the
+  flag to `create_tool`, which never sees `Settings`.
 - **Ephemeral output**: bulk the model reads once and summarizes sets
   `EPHEMERAL = True` so history is not flooded.
 - **Files land in the output folder**: a subprocess runs with
@@ -301,7 +307,7 @@ schema (closed objects, all-required, recursing structurally so a property
 literally named "properties" is not mistaken for a keyword, and refusing what
 it cannot close rather than shipping it), parses the
 code with `ast` requiring a module-level `run` (never executing at load),
-prompts unless `--auto` stands in, persists to `~/.minx/tools/<name>.py`,
+prompts unless auto stands in, persists to `~/.minx/tools/<name>.py`,
 and registers.
 Calling a user tool runs the file in a fresh subprocess with the arguments
 as JSON on stdin; spawn failures and non-zero exits come back as error
@@ -457,6 +463,18 @@ shell/code_interpreter API rivalry is enforced in one place
 its owner's top and states its value in the message shown when it fires;
 the README's Limits table is the index.
 
+Settings persist through `saved.py`, in three layers at startup: the
+dataclass defaults, then `Saved.load` applying `<memory-dir>/settings.json`
+(each entry checked, a bad one skipped with a warning), then
+`build_settings` laying argv over both. `Saved.track` snapshots that result,
+and `commands.handle` calls `Saved.sync` after every command, which writes only
+what changed since the last snapshot and drops any key whose value is back at
+its default. That diff is what keeps switches out of the file. It works on flat
+keys (one per scalar, `tool.<group>`, `mcp.<label>`, `vector_store.<id>`), so a
+live change to a list never saves the entries a switch added. The file is
+replaced whole through an owner-only temp file. `/set reset` is
+`saved.restore_defaults` plus an emptied file.
+
 ## 8. Testing
 
 `pytest tests/ -q`: offline, fast (~5s), no network, no API key. The mem0
@@ -488,6 +506,10 @@ any change must keep:
   typed at the prompt (a bad command, a dying turn, Ctrl+C) ends the session.
 - **The wire log** (`test_wire_log.py`): an MCP bearer token is redacted from
   the log and never from the live request, and the file is owner-only.
+- **Saved settings** (`test_saved.py`, `test_startup.py`): switches never
+  reach the file, a default leaves it, bad entries warn and are dropped at the
+  next save, the file is owner-only, argv outranks it at startup, and `/auto`
+  and `/set reset` reach `create_tool`'s gate too.
 - **The windows** (`test_bridge.py`, `test_backend.py`, `test_widgets.py`,
   `test_zoom.py`, `test_markup.py`, `test_termtext.py`, `test_launch.py`,
   `test_macos.py`): the bridge's rebinding of minx internals and its protocol,
@@ -522,10 +544,13 @@ Tools are all minx asks for.
   state untouched, test in test_commands.py. `/save` is the model for a
   command that makes its own API call: a strict `json_schema` format so the
   answer is never prose, usage added to `SessionUsage`, and a fallback that
-  warns and still delivers when the call fails.
+  warns and still delivers when the call fails. A command that changes a
+  setting is saved without more work, since `handle` syncs after every
+  command; the setting itself needs a key in saved.py or it is not saved.
 - **New CLI flag**: parse_args + build_settings in cli.py, field in
   Settings, test in test_cli.py. If it changes the request shape, prove
-  byte-stability in test_cache_stability.py.
+  byte-stability in test_cache_stability.py. If it also gets a slash command,
+  give it a key in saved.py's `_SCALARS` with the check its value must pass.
 - **Touching memory**: read section 5 first (docu_mem0.md for the library
   itself). Any new store operation
   goes through the facade (lock, error stringification, digest refresh);
@@ -574,6 +599,14 @@ Tools are all minx asks for.
 - The macOS app takes an exclusive lock on
   `~/Library/Application Support/minx/instance.lock`, so a second launch raises
   the first window rather than failing later on the single-writer memory store.
+- Only `commands.handle` saves settings. A change made anywhere else (a turn,
+  the digest listener) lasts for the session alone, which is what keeps the
+  memory digest out of the file.
+- Saving is a diff against the post-argv snapshot, so it records changes, not
+  intent. `/mcp add` under a launch whose `--mcp` already turned the `mcp`
+  group on changes nothing about the group, and the next plain start lists the
+  saved server with the group off. `/files store` under `--vector-store` does
+  the same to the `file_search` group.
 
 ## 11. API coverage
 

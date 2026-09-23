@@ -237,6 +237,11 @@ class SettingsPanel(Adw.PreferencesPage):
         self._user_tools = ListGroup("User Tools", "Tools the model wrote with create_tool", self._user_tool_row)
         self.add(self._user_tools)
 
+        approvals = self._group("Approvals")
+        answer = ToggleRow(self, "Answer Every Gate", lambda v: f"/auto {_on_off(v)}")
+        approvals.add(self._track(answer, lambda s: s.get("auto")))
+        self._updates.append(lambda s: answer.set_subtitle(_approvals(s)))
+
         image = self._group("Image Generation")
         image.add(self._track(ValueRow(self, "Image Model (empty: server default)",
                                        lambda text: f"/image model {text or 'default'}"),
@@ -279,7 +284,6 @@ class SettingsPanel(Adw.PreferencesPage):
 
         session = self._group("Session", "Fixed at launch by minx's switches")
         for title, read in (
-            ("Approvals", _approvals),
             ("Memory", lambda s: f"{s.get('memory_dir')} (user {s.get('memory_user') or 'from the OS'})"),
             ("Prompt Cache Key", lambda s: s.get("cache_key")),
             ("Code Interpreter Memory", lambda s: s.get("ci_memory_limit") or "container default"),
@@ -375,7 +379,7 @@ def _domains(state: dict) -> str:
 
 def _approvals(state: dict) -> str:
     if state.get("auto"):
-        return "every gate answered unasked, shell to the background (--auto)"
+        return "shell calls go to the background, every other gate is approved"
     if state.get("yes"):
         return "y/N gates approved unasked, tool creation still asks (--yes)"
     return "asks at every gate"

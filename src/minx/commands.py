@@ -1,4 +1,4 @@
-"""Slash commands: session control without leaving the REPL."""
+"""Slash commands: session control without leaving the REPL, each settings change saved as it lands."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from pathlib import Path
 
 from openai import APIError
 
-from minx import memory, ui
+from minx import memory, saved, ui
 from minx.core import content, engine, stores
 from minx.settings import (
     CACHE_RETENTIONS,
@@ -93,6 +93,10 @@ HELP = """\
 /set <key> <value>          temperature top_p max_output_tokens service_tier
                             cache_retention reasoning_context tool_choice
                             web_context parallel stall_notice auto_compact
+/set reset                  every saved setting back to its default, and
+                            settings.json in the memory dir cleared
+/auto [on|off]              answer every approval gate unasked: shell to the
+                            background, the rest approved; bare toggles
 /memory                     memory status; subcommands: list, search <q>,
                             add <text>, core <text>, forget <id:prefix|text>,
                             reload
@@ -141,6 +145,18 @@ def handle(repl, line: str) -> bool:
         ui.ensure_line_start()
         ui.warn("command interrupted")
         return True
+    finally:
+        _persist(repl)
+
+
+def _persist(repl) -> None:
+    """Saves whatever settings the command changed; a failed write warns and the session carries on."""
+    if repl.saved is None:
+        return
+    try:
+        repl.saved.sync(repl.settings)
+    except OSError as exc:
+        ui.warn(f"settings not saved: {exc}")
 
 
 def _help(repl, arg: str):
@@ -342,10 +358,36 @@ def _attach(repl, arg: str):
     ui.status(f"attached for next message: {arg}")
 
 
+def _auto(repl, arg: str):
+    if arg not in ("", "on", "off"):
+        ui.warn("usage: /auto [on|off]")
+        return
+    s = repl.settings
+    s.auto = arg == "on" if arg else not s.auto
+    usertools.set_auto(s.auto)
+    if s.auto:
+        ui.status("auto on: shell calls go to the background, every other gate is approved")
+    elif s.yes:
+        ui.status("auto off: --yes still approves every gate but tool creation")
+    else:
+        ui.status("auto off: every gate asks")
+
+
+def _reset(repl) -> None:
+    saved.restore_defaults(repl.settings)
+    usertools.set_auto(repl.settings.auto)
+    if repl.saved is not None:
+        repl.saved.clear(repl.settings)
+    ui.status("settings back to the built-in defaults, and none saved")
+
+
 def _set(repl, arg: str):
+    if arg == "reset":
+        _reset(repl)
+        return
     words = arg.split(maxsplit=1)
     if len(words) != 2:
-        ui.warn("usage: /set <key> <value>")
+        ui.warn("usage: /set <key> <value> | /set reset")
         return
     key, value = words[0], words[1]
     s = repl.settings
@@ -595,6 +637,7 @@ _COMMANDS = {
     "memory": _memory,
     "remember": _remember,
     "set": _set,
+    "auto": _auto,
     "jobs": _jobs,
     "tokens": _tokens,
     "compact": _compact,

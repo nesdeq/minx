@@ -32,6 +32,7 @@ struct SettingsPanel: View {
             request
             tools
             userTools
+            gates
             image
             servers
             stores
@@ -187,6 +188,17 @@ struct SettingsPanel: View {
         }
     }
 
+    private var gates: some View {
+        Section("Approvals") {
+            Toggle(isOn: bind(state.auto) { session.run(Command.auto($0)) }) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Answer Every Gate")
+                    Text(approvals).font(fonts.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
     private var image: some View {
         Section("Image Generation") {
             ValueRow(title: "Image Model (empty: server default)", value: state.image.model ?? "") {
@@ -320,7 +332,6 @@ struct SettingsPanel: View {
 
     private var sessionInfo: some View {
         Section {
-            InfoRow(title: "Approvals", value: approvals)
             InfoRow(title: "Memory",
                     value: "\(state.memoryDir) (user \(state.memoryUser ?? "from the OS"))")
             InfoRow(title: "Prompt Cache Key", value: state.cacheKey)
@@ -374,7 +385,7 @@ struct SettingsPanel: View {
     }
 
     private var approvals: String {
-        if state.auto { return "every gate answered unasked, shell to the background (--auto)" }
+        if state.auto { return "shell calls go to the background, every other gate is approved" }
         if state.yes { return "y/N gates approved unasked, tool creation still asks (--yes)" }
         return "asks at every gate"
     }

@@ -504,7 +504,8 @@ def test_settings_follow_state_and_run_commands():
     assert not rows["mcp"].get_active()
     assert rows["file_search"].get_subtitle().endswith("(needs a vector store)")
     assert rows["JSON Wire Log"].get_subtitle() == STATE["log_path"]
-    assert rows["Approvals"].get_subtitle().endswith("(--yes)")
+    assert not rows["Answer Every Gate"].get_active()
+    assert rows["Answer Every Gate"].get_subtitle().endswith("(--yes)")
     assert rows["Web Search Domains"].get_subtitle() == "only a.org"
     assert rows["Thread"].get_subtitle() == "4 items, 1,234 context tokens (no window data for this model)"
     assert "weather" in rows
@@ -519,6 +520,7 @@ def test_settings_follow_state_and_run_commands():
     rows["Other Model ID"].emit("apply")
     rows["Input Fidelity"].set_selected(2)
     rows["Upload a File"].emit("activated")
+    rows["Answer Every Gate"].set_active(True)
     assert ran == [
         "/effort low",
         "/set parallel off",
@@ -526,6 +528,7 @@ def test_settings_follow_state_and_run_commands():
         "/set temperature off",
         "/image fidelity high",
         "/ui-files-add /docs/a b.pdf",
+        "/auto on",
     ]
 
     ran.clear()
@@ -544,7 +547,7 @@ def test_settings_follow_state_and_run_commands():
     assert ran[-1] == "/tool rm weather"
 
     ran.clear()
-    panel.sync({**STATE, "mcp_servers": [], "user_tools": [], "temperature": None, "effort": None})
+    panel.sync({**STATE, "mcp_servers": [], "user_tools": [], "temperature": None, "effort": None, "auto": True})
     assert ran == []
     rows = settings_rows(panel)
     assert "docs" not in rows
@@ -552,6 +555,8 @@ def test_settings_follow_state_and_run_commands():
     assert rows["Temperature"].get_text() == ""
     assert rows["Effort"].get_selected_item().get_string() == "Model default"
     assert rows["mcp"].get_subtitle().endswith("(needs a server)")
+    assert rows["Answer Every Gate"].get_active()
+    assert rows["Answer Every Gate"].get_subtitle() == "shell calls go to the background, every other gate is approved"
 
 
 class FakeSettings(GObject.Object):

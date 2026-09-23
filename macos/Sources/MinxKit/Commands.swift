@@ -9,6 +9,7 @@ public enum Command {
     public static func reasoning(_ on: Bool) -> String { "/reasoning \(onOff(on))" }
     public static func stats(_ on: Bool) -> String { "/stats \(onOff(on))" }
     public static func json(_ on: Bool) -> String { "/json \(onOff(on))" }
+    public static func auto(_ on: Bool) -> String { "/auto \(onOff(on))" }
     public static func set(_ key: String, _ value: String?) -> String { "/set \(key) \(value ?? "off")" }
     public static func tool(_ key: String, _ on: Bool) -> String { "/tool \(key) \(onOff(on))" }
     public static func removeTool(_ name: String) -> String { "/tool rm \(name)" }

@@ -1,4 +1,4 @@
-"""The terminal harness: argv to Settings, the eager startup checks, memory, and the REPL loop."""
+"""The terminal harness: saved settings and argv to Settings, the eager startup checks, memory, and the REPL loop."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ except ImportError:
 
 from openai import APIError, APIStatusError, OpenAI, OpenAIError
 
-from minx import commands, memory, ui
+from minx import commands, memory, saved, ui
 from minx.core import content, conversation, engine
 from minx.settings import (
     CACHE_RETENTIONS,
@@ -36,6 +36,7 @@ from minx.settings import (
     Settings,
     bounded_float,
     dated_out_dir,
+    default_memory_dir,
     narrow_value_note,
     output_link,
     output_root,
@@ -147,8 +148,13 @@ def _parse_mcp(spec: str) -> McpServer:
     return server
 
 
-def build_settings(args: argparse.Namespace) -> Settings:
-    s = Settings()
+def _memory_dir(args: argparse.Namespace) -> Path:
+    return Path(args.memory_dir).expanduser() if args.memory_dir else default_memory_dir()
+
+
+def build_settings(args: argparse.Namespace, base: Settings | None = None) -> Settings:
+    """Applies argv over base, the saved settings at startup, or over the defaults."""
+    s = base if base is not None else Settings()
     if args.model:
         s.model = args.model
     if args.system:
@@ -222,8 +228,7 @@ def build_settings(args: argparse.Namespace) -> Settings:
     s.web_blocked_domains = args.block_domain or []
     if args.ci_memory:
         s.ci_memory_limit = args.ci_memory
-    if args.memory_dir:
-        s.memory_dir = Path(args.memory_dir).expanduser()
+    s.memory_dir = _memory_dir(args)
     # an explicit --out-dir is taken as given; otherwise the day's folder under the root
     s.out_dir = Path(args.out_dir) if args.out_dir else dated_out_dir(s.memory_dir)
     if args.memory_user:
@@ -240,7 +245,6 @@ def build_settings(args: argparse.Namespace) -> Settings:
         s.yes = True
     if args.auto:
         s.auto = True
-        s.yes = True  # every y/N gate too, tool creation included
     return s
 
 
@@ -277,11 +281,17 @@ def main(argv: list[str] | None = None) -> None:
     if args.no_color:
         ui.set_color(False)
     try:
-        settings = build_settings(args)
+        store = saved.Saved(_memory_dir(args))
+        base = Settings()
+        problems = store.load(base)
+        settings = build_settings(args, base)
     except (ValueError, OSError, RuntimeError) as exc:
         # RuntimeError: Path.expanduser on an unknown ~user, via --memory-dir
         ui.error(str(exc))
         sys.exit(2)
+    for problem in problems:
+        ui.warn(problem)
+    store.track(settings)  # this launch's switches stay out of the file
     try:
         client = OpenAI()
     except OpenAIError as exc:
@@ -291,6 +301,8 @@ def main(argv: list[str] | None = None) -> None:
         client.models.retrieve(settings.model)  # eager: fail on bad key/model now
     except APIStatusError as exc:
         ui.error(f"cannot use model {settings.model!r}: {exc}")
+        if not args.model and "model" in store.values:
+            ui.info(f"the model is saved in {store.path}; --model overrides it, and /model or /set reset then saves over it")
         sys.exit(1)
     except APIError as exc:
         ui.error(f"cannot reach the API: {exc}")
@@ -311,7 +323,9 @@ def main(argv: list[str] | None = None) -> None:
     if settings.usertools:
         usertools.configure(settings.memory_dir / "tools", settings.auto)
 
-    repl = engine.Repl(client, settings, conversation.StatelessState(), conversation.SessionUsage())
+    repl = engine.Repl(
+        client, settings, conversation.StatelessState(), conversation.SessionUsage(), saved=store
+    )
 
     if args.prompt:
         try:

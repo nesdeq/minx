@@ -16,6 +16,7 @@ from openai import APIError, APIStatusError
 from minx import memory, ui
 from minx.core import events, stores, toolkit
 from minx.core.conversation import SessionUsage, StatelessState, dump_item
+from minx.saved import Saved
 from minx.settings import Settings, window_for
 from minx.tools import executors
 
@@ -33,6 +34,7 @@ class Repl:
     log_path: Path | None = None
     last_context_tokens: int = 0  # total_tokens of the latest response; arms auto-compaction
     compact_pending: bool = False  # set by a mid-turn overflow; forces compaction between turns
+    saved: Saved | None = None  # where slash commands save settings; None keeps them to this session
 
 
 def build_request(settings: Settings, state, input_items: list[dict]) -> dict:

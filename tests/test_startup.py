@@ -1,12 +1,13 @@
 """cli.main's startup: the eager failures and their exit codes, and memory flushed and jobs reported however the session ends."""
 
+import json
 from types import SimpleNamespace
 
 import httpx2
 import pytest
 from openai import APIConnectionError, APIStatusError, OpenAIError
 
-from minx import cli, memory
+from minx import cli, commands, memory
 from minx.core.conversation import SessionUsage, StatelessState
 from minx.memory.backends import MemoryBackendError
 from minx.settings import Settings
@@ -132,6 +133,57 @@ def test_tools_run_in_the_sessions_output_folder(harness, tmp_path):
 def test_no_usertools_skips_the_registry_entirely(harness):
     cli.main(["--no-usertools", "--prompt", "hi"])
     assert harness.tools_dir is None
+
+
+# -- saved settings -------------------------------------------------------------
+
+
+def _saved(directory, entries):
+    path = directory / "settings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(entries))
+    return path
+
+
+def test_saved_settings_apply_and_switches_outrank_them(harness, tmp_path):
+    path = _saved(tmp_path / ".minx", {"effort": "low", "model": "gpt-5.4"})
+    cli.main(["--model", "gpt-5.5", "--prompt", "hi"])
+    repl, _ = harness.turns[0]
+    assert repl.settings.effort == "low" and repl.settings.model == "gpt-5.5"
+    assert repl.saved.path == path
+    commands.handle(repl, "/verbosity high")
+    # the saved model stays, since --model held only for that launch
+    assert json.loads(path.read_text()) == {"effort": "low", "model": "gpt-5.4", "verbosity": "high"}
+
+
+def test_the_settings_file_moves_with_the_memory_dir(harness, tmp_path):
+    _saved(tmp_path / ".minx", {"effort": "low"})
+    _saved(tmp_path / "store", {"effort": "high"})
+    cli.main(["--memory-dir", str(tmp_path / "store"), "--prompt", "hi"])
+    repl, _ = harness.turns[0]
+    assert repl.settings.effort == "high"
+
+
+def test_a_bad_saved_entry_warns_and_startup_goes_on(harness, tmp_path, capsys):
+    _saved(tmp_path / ".minx", {"effort": "extreme", "stats": True})
+    cli.main(["--prompt", "hi"])
+    repl, _ = harness.turns[0]
+    assert repl.settings.stats is True and repl.settings.effort == Settings().effort
+    assert "effort skipped" in capsys.readouterr().out
+
+
+def test_a_rejected_saved_model_says_where_it_is_saved(harness, monkeypatch, tmp_path, capsys):
+    path = _saved(tmp_path / ".minx", {"model": "retired-model"})
+
+    def retrieve(model):
+        raise _api_status_error("model not found")
+
+    monkeypatch.setattr(harness.client.models, "retrieve", retrieve)
+    assert _exit_code(["--prompt", "hi"]) == 1
+    out = capsys.readouterr().out
+    assert "cannot use model 'retired-model'" in out and str(path) in out
+    assert _exit_code(["--model", "other", "--prompt", "hi"]) == 1
+    assert str(path) not in capsys.readouterr().out  # a switch named the model, so the file is not to blame
 
 
 # -- the eager failures, in the order main() makes them -----------------------

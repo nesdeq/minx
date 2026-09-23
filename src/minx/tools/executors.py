@@ -201,7 +201,7 @@ def _call_label(item) -> str:
 def _custom_tool_call(item, settings: Settings) -> dict:
     if item.name == "run_python":
         ui.show_block(item.input, "python")
-        if ui.confirm("run this Python script?", settings.yes):
+        if ui.confirm("run this Python script?", settings.yes or settings.auto):
             output = builtin_tools.run_python(item.input)
         else:
             output = "user declined to run this script"
@@ -466,7 +466,7 @@ def _apply_patch_call(item, settings: Settings) -> dict:
     title = f"apply_patch {op.type} {op.path}"
     ui.show_block(getattr(op, "diff", "") or "(no diff: delete)", title)
 
-    if not ui.confirm(f"{op.type} {op.path}?", settings.yes):
+    if not ui.confirm(f"{op.type} {op.path}?", settings.yes or settings.auto):
         return _patch_output(item.call_id, "failed", "user declined the patch")
     try:
         if op.type == "create_file":
@@ -501,7 +501,9 @@ def _mcp_approval(item, settings: Settings) -> dict:
     except (json.JSONDecodeError, TypeError):
         args = str(item.arguments)
     ui.show_block(args, f"MCP {item.server_label} -> {item.name}")
-    approve = ui.confirm(f"allow MCP tool {item.name!r} on {item.server_label!r}?", settings.yes)
+    approve = ui.confirm(
+        f"allow MCP tool {item.name!r} on {item.server_label!r}?", settings.yes or settings.auto
+    )
     response: dict = {
         "type": "mcp_approval_response",
         "approval_request_id": item.id,

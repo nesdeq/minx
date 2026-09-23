@@ -181,10 +181,18 @@ def test_behavior_flags():
 
 def test_auto_flag_answers_every_gate():
     s = _settings(["--auto"])
-    assert s.auto is True and s.yes is True  # background at the shell, yes everywhere else
+    assert s.auto is True and s.yes is False  # the gates read auto themselves, so /auto off leaves --yes as launched
     bare = _settings([])
     assert bare.auto is False and bare.yes is False
-    assert _settings(["--yes"]).auto is False  # -y alone still asks nothing of the shell gate
+    assert _settings(["--yes"]).auto is False  # --yes alone never backgrounds the shell
+
+
+def test_switches_apply_over_the_base_they_are_given():
+    base = Settings()
+    base.effort, base.model = "low", "gpt-5.4"
+    s = cli.build_settings(cli.parse_args(["--model", "gpt-5.5"]), base)
+    assert s is base
+    assert s.model == "gpt-5.5" and s.effort == "low"  # a switch outranks what it is laid over
 
 
 def test_flags_are_never_abbreviated():
