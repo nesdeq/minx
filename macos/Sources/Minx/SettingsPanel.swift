@@ -352,15 +352,24 @@ struct SettingsPanel: View {
     }
 
     private var defaults: some View {
-        Section {
-            Button("Reset to Defaults…", role: .destructive) { draft.resetting = true }
+        Section("Defaults") {
+            HStack {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Reset All Settings")
+                    Text("back to the built-in defaults; memory, user tools and this thread are kept")
+                        .font(fonts.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Reset", role: .destructive) { draft.resetting = true }
+            }
         }
-        .alert("Reset settings?", isPresented: $draft.resetting) {
+        .alert("Reset all settings?", isPresented: $draft.resetting) {
             Button("Cancel", role: .cancel) {}
             Button("Reset", role: .destructive) { session.run(Command.resetSettings) }
         } message: {
-            Text("Every setting you can change here goes back to its built-in default, MCP servers and "
-                + "vector stores are detached, and the saved settings file is deleted.")
+            Text("Every setting in this panel goes back to its built-in default and the saved settings file "
+                + "is deleted. MCP servers and vector stores are detached. Memory, user tools and this "
+                + "conversation are kept.")
         }
     }
 

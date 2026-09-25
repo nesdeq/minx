@@ -546,10 +546,12 @@ def test_settings_follow_state_and_run_commands():
     on_yes()
     assert ran[-1] == "/tool rm weather"
 
-    rows["Reset to Defaults"].emit("activated")
+    reset = next(child for child in descendants(rows["Reset All Settings"]) if isinstance(child, Gtk.Button))
+    reset.emit("clicked")
     assert ran[-1] == "/tool rm weather"  # nothing runs before the confirmation
-    heading, _body, action, on_yes = confirmations[1]
-    assert (heading, action) == ("Reset Settings?", "Reset")
+    heading, body, action, on_yes = confirmations[1]
+    assert (heading, action) == ("Reset All Settings?", "Reset")
+    assert "Memory, user tools and this conversation are kept" in body
     on_yes()
     assert ran[-1] == "/set reset"
 

@@ -474,7 +474,8 @@ keys (one per scalar, `tool.<group>`, `mcp.<label>`, `vector_store.<id>`), so a
 live change to a list never saves the entries a switch added. The file is
 replaced whole through an owner-only temp file. `/set reset` is
 `saved.restore_defaults` plus an emptied file, and both sidebars end in a
-Reset to Defaults button that runs it after a confirmation.
+Reset All Settings row that runs it after a confirmation. Neither touches
+memory, user tools or the thread.
 
 ## 8. Testing
 

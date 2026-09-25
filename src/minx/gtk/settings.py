@@ -293,15 +293,19 @@ class SettingsPanel(Adw.PreferencesPage):
         ):
             session.add(self._track(InfoRow(title), read))
 
-        defaults = self._group("")
-        reset = Adw.ButtonRow(title="Reset to Defaults", start_icon_name="edit-undo-symbolic")
+        defaults = self._group("Defaults")
+        reset_row = plain_row(Adw.ActionRow(), "Reset All Settings",
+                              "back to the built-in defaults; memory, user tools and this thread are kept")
+        reset = Gtk.Button(label="Reset", valign=Gtk.Align.CENTER)
         reset.add_css_class("destructive-action")
-        reset.connect("activated", lambda _row: self._confirm(
-            "Reset Settings?",
-            "Every setting you can change here goes back to its built-in default, MCP servers and "
-            "vector stores are detached, and the saved settings file is deleted.",
+        reset.connect("clicked", lambda _button: self._confirm(
+            "Reset All Settings?",
+            "Every setting in this panel goes back to its built-in default and the saved settings file is "
+            "deleted. MCP servers and vector stores are detached. Memory, user tools and this conversation "
+            "are kept.",
             "Reset", lambda: self.run("/set reset")))
-        defaults.add(reset)
+        reset_row.add_suffix(reset)
+        defaults.add(reset_row)
 
     def _group(self, title: str, description: str = "") -> Adw.PreferencesGroup:
         group = Adw.PreferencesGroup(title=title, description=description)

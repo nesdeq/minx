@@ -79,8 +79,9 @@ table is in [docs/switches.md](docs/switches.md).
 a setting you change mid-session, by command or in a sidebar, is saved in
 `~/.minx/settings.json` and holds at every later start, in the terminal and
 both windows alike. a switch holds for its own launch and is never saved, so
-`--model` tries a model without replacing yours. `/set reset`, or reset to
-defaults at the bottom of the settings sidebar, goes back to the defaults.
+`--model` tries a model without replacing yours. `/set reset`, or reset all
+settings at the bottom of the settings sidebar, goes back to the defaults and
+leaves memory alone.
 `/auto` answers every approval gate for you, shell calls to the
 background, until `/auto off`; it is saved like the rest.
 

@@ -93,8 +93,8 @@ HELP = """\
 /set <key> <value>          temperature top_p max_output_tokens service_tier
                             cache_retention reasoning_context tool_choice
                             web_context parallel stall_notice auto_compact
-/set reset                  every saved setting back to its default, and
-                            settings.json in the memory dir cleared
+/set reset                  every setting back to its default and
+                            settings.json deleted; memory is not touched
 /auto [on|off]              answer every approval gate unasked: shell to the
                             background, the rest approved; bare toggles
 /memory                     memory status; subcommands: list, search <q>,
@@ -378,7 +378,7 @@ def _reset(repl) -> None:
     usertools.set_auto(repl.settings.auto)
     if repl.saved is not None:
         repl.saved.clear(repl.settings)
-    ui.status("settings back to the built-in defaults, and none saved")
+    ui.status("settings back to the built-in defaults and settings.json deleted; memory, user tools and this thread are kept")
 
 
 def _set(repl, arg: str):
