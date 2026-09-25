@@ -152,6 +152,7 @@ func protocolChecks(_ t: Tester) {
         t.equal(Command.tool("shell", false), "/tool shell off")
         t.equal(Command.auto(true), "/auto on")
         t.equal(Command.auto(false), "/auto off")
+        t.equal(Command.resetSettings, "/set reset")
         t.equal(Command.set("temperature", nil), "/set temperature off")
         t.equal(Command.effort(nil), "/effort off")
         t.equal(Command.image("fidelity", nil), "/image fidelity default")

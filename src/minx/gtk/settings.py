@@ -293,6 +293,16 @@ class SettingsPanel(Adw.PreferencesPage):
         ):
             session.add(self._track(InfoRow(title), read))
 
+        defaults = self._group("")
+        reset = Adw.ButtonRow(title="Reset to Defaults", start_icon_name="edit-undo-symbolic")
+        reset.add_css_class("destructive-action")
+        reset.connect("activated", lambda _row: self._confirm(
+            "Reset Settings?",
+            "Every setting you can change here goes back to its built-in default, MCP servers and "
+            "vector stores are detached, and the saved settings file is deleted.",
+            "Reset", lambda: self.run("/set reset")))
+        defaults.add(reset)
+
     def _group(self, title: str, description: str = "") -> Adw.PreferencesGroup:
         group = Adw.PreferencesGroup(title=title, description=description)
         self.add(group)

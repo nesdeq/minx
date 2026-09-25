@@ -25,6 +25,7 @@ public enum Command {
         name.isEmpty ? "/save" : "/save \(name)"
     }
     public static let saveTranscript = "/save all"
+    public static let resetSettings = "/set reset"
     public static let newThread = "/new"
     public static let compact = "/compact"
     public static let tokens = "/tokens"

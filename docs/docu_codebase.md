@@ -473,7 +473,8 @@ its default. That diff is what keeps switches out of the file. It works on flat
 keys (one per scalar, `tool.<group>`, `mcp.<label>`, `vector_store.<id>`), so a
 live change to a list never saves the entries a switch added. The file is
 replaced whole through an owner-only temp file. `/set reset` is
-`saved.restore_defaults` plus an emptied file.
+`saved.restore_defaults` plus an emptied file, and both sidebars end in a
+Reset to Defaults button that runs it after a confirmation.
 
 ## 8. Testing
 

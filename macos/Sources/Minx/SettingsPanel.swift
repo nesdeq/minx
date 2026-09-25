@@ -12,6 +12,7 @@ final class SettingsDraft: ObservableObject {
     @Published var storeId = ""
     @Published var deleting: String?
     @Published var uploading = false
+    @Published var resetting = false
 }
 
 /// The settings sidebar: every control runs one of minx's commands and shows what it reports back.
@@ -38,6 +39,7 @@ struct SettingsPanel: View {
             stores
             output
             sessionInfo
+            defaults
         }
         .formStyle(.grouped)
         .disabled(!session.idle)
@@ -346,6 +348,19 @@ struct SettingsPanel: View {
         } footer: {
             Text("Fixed at launch by minx's switches")
                 .font(fonts.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var defaults: some View {
+        Section {
+            Button("Reset to Defaults…", role: .destructive) { draft.resetting = true }
+        }
+        .alert("Reset settings?", isPresented: $draft.resetting) {
+            Button("Cancel", role: .cancel) {}
+            Button("Reset", role: .destructive) { session.run(Command.resetSettings) }
+        } message: {
+            Text("Every setting you can change here goes back to its built-in default, MCP servers and "
+                + "vector stores are detached, and the saved settings file is deleted.")
         }
     }
 

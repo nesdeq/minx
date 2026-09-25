@@ -122,6 +122,7 @@ defaults, with a warning, and the next save replaces it. A saved model that is
 no longer served stops startup with the file named; `--model` gets past it for
 one launch, and `/model` then saves over it.
 
-`/set reset` puts every setting a slash command changes back to its built-in
-default at once, a launch's own switches included, and removes the file. The 11
+`/set reset`, or Reset to Defaults at the bottom of either window's sidebar,
+puts every setting a slash command changes back to its built-in default at
+once, a launch's own switches included, and removes the file. The 11
 launch-only settings stay as launched.

@@ -546,6 +546,13 @@ def test_settings_follow_state_and_run_commands():
     on_yes()
     assert ran[-1] == "/tool rm weather"
 
+    rows["Reset to Defaults"].emit("activated")
+    assert ran[-1] == "/tool rm weather"  # nothing runs before the confirmation
+    heading, _body, action, on_yes = confirmations[1]
+    assert (heading, action) == ("Reset Settings?", "Reset")
+    on_yes()
+    assert ran[-1] == "/set reset"
+
     ran.clear()
     panel.sync({**STATE, "mcp_servers": [], "user_tools": [], "temperature": None, "effort": None, "auto": True})
     assert ran == []
