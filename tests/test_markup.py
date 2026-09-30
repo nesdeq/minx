@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import re
 
 import pytest
@@ -117,6 +118,58 @@ def test_fence_languages(info, language):
 )
 def test_block_languages(title, language):
     assert markup.block_language(title) == language
+
+
+GROWING = [
+    (
+        "# Title\n\nSome *text* and a [link][ref], then a list:\n\n- one\n- two\n\n  still two\n\n"
+        "```py\nprint(1)\n```\n\n| a | b |\n|---|--:|\n| 1 | **2** |\n\nSetext\n===\n\n"
+        "> quoted\nlazy line\n\n1. first\n2. second\n\n    indented code\n\n---\n\n[ref]: https://late.example\n\nend"
+    ),
+    "[early]: https://early.example\n\nuses [early] and [late]\n\npara\n\n[late]: https://late.example 'a title'\n\nmore",
+    "a line\r\nthen a CR\rthen a NUL\0 and\n\n- tight\n- list\n\n- loose\n\n- list\n\n``` unclosed\ncode keeps going",
+    "para one\nstill one\n\n| a |\n|---|\n\ntext [x]\n\n> [x]: https://in.quote\n\ntail",
+]
+
+
+@pytest.mark.parametrize("text", GROWING)
+@pytest.mark.parametrize("step", [1, 7, 64])
+def test_an_incremental_parse_gives_what_a_full_parse_does_at_every_length(text, step):
+    parse = markup.IncrementalParse()
+    for end in [*range(step, len(text), step), len(text)]:
+        partial = text[:end]
+        assert [sig for _, sig in parse.blocks(partial)] == [markup.signature(node) for node in markup.parse(partial)], end
+
+
+FRAGMENTS = [
+    "plain text", "*em* **strong** ~~gone~~ `code`", "[l] and [m]", "[l]: https://l.example",
+    "[m]: https://m.example 'a title", "an ending'", "- item", "  nested under it", "1. first", "2) second",
+    "> quoted", "lazy", "```", "```py", "    indented", "| a | b |", "|---|--:|", "| 1 | 2 |", "===", "---",
+    "***", "# heading", "## heading ##", "", "", "", "\\", "<b>raw</b>", "a\0b",
+]
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_an_incremental_parse_holds_for_random_documents_and_chunks(seed):
+    rng = random.Random(seed)
+    text = "".join(rng.choice(FRAGMENTS) + rng.choice(("\n", "\n", "\r\n", "\r")) for _ in range(rng.randint(5, 60)))
+    parse = markup.IncrementalParse()
+    end = 0
+    while end < len(text):
+        end = min(len(text), end + rng.randint(1, 24))
+        partial = text[:end]
+        assert [sig for _, sig in parse.blocks(partial)] == [markup.signature(node) for node in markup.parse(partial)], (seed, end)
+
+
+def test_closed_blocks_are_not_parsed_again():
+    parse = markup.IncrementalParse()
+    # c starts on a complete line after a blank one, so a and b are closed; d's line is still being written
+    first = parse.blocks("a\n\nb\n\nc\n\nd")
+    again = parse.blocks("a\n\nb\n\nc\n\nd and more")
+    assert all(later is earlier for (later, _), (earlier, _) in zip(again[:2], first[:2], strict=True))
+    assert again[2][0] is not first[2][0]
+    # a text that does not extend the last one starts over
+    assert [sig for _, sig in parse.blocks("other\n\ntext")] == [markup.signature(n) for n in markup.parse("other\n\ntext")]
 
 
 MARKUP_CASES = [

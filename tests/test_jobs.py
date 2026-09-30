@@ -1,5 +1,6 @@
 """Background job registry and check_job tests."""
 
+import signal
 import time
 
 from minx import ui
@@ -115,3 +116,76 @@ def test_read_log_of_a_missing_file_is_empty(tmp_path):
     from types import SimpleNamespace
 
     assert jobs.read_log(SimpleNamespace(log_path=tmp_path / "gone.log")) == ""
+
+
+def test_a_later_session_never_truncates_an_earlier_jobs_log(tmp_path, monkeypatch):
+    # job numbers restart at 1 in every process, and the day's folder is shared by every session of that day
+    monkeypatch.setattr(ui, "status", lambda msg: None)
+    (tmp_path / "jobs").mkdir()
+    earlier = tmp_path / "jobs" / "job-1.log"
+    earlier.write_text("yesterday's evidence\n")
+    job = jobs.start(["echo today"], tmp_path)
+    _wait(job)
+    assert earlier.read_text() == "yesterday's evidence\n"
+    assert job.log_path == tmp_path / "jobs" / "job-1-2.log"
+    assert "today" in jobs.read_log(job)
+
+
+def test_job_logs_are_private_to_their_owner(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui, "status", lambda msg: None)
+    job = jobs.start(["echo secret"], tmp_path)
+    _wait(job)
+    assert job.log_path.stat().st_mode & 0o777 == 0o600
+
+
+def test_each_background_command_runs_in_its_own_shell(tmp_path, monkeypatch):
+    # the foreground runs each command alone, so a cd in one never moves the next; the background must agree
+    monkeypatch.setattr(ui, "status", lambda msg: None)
+    (tmp_path / "sub").mkdir()
+    job = jobs.start(["cd sub", "pwd", "echo 'quoted; $HOME'"], tmp_path)
+    _wait(job)
+    lines = jobs.read_log(job).splitlines()
+    assert lines[0] == str(tmp_path)
+    assert lines[1] == "quoted; $HOME"
+
+
+def test_a_job_never_reads_the_terminal(tmp_path, monkeypatch):
+    # a pipe nobody closes stands in for the terminal a job must never wait on
+    import os
+
+    monkeypatch.setattr(ui, "status", lambda msg: None)
+    read_end, write_end = os.pipe()
+    saved = os.dup(0)
+    os.dup2(read_end, 0)
+    try:
+        job = jobs.start(["cat", "echo after"], tmp_path)
+    finally:
+        os.dup2(saved, 0)
+        for fd in (saved, read_end):
+            os.close(fd)
+    _wait(job)
+    os.close(write_end)
+    assert jobs.read_log(job) == "after\n"
+
+
+def test_a_job_killed_by_a_signal_reports_as_the_shell_does(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui, "status", lambda msg: None)
+    job = jobs.start(["kill -9 $$"], tmp_path)
+    _wait(job)
+    assert job.exit_code == 137
+
+
+def test_stop_ends_a_running_job_and_not_a_finished_one(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui, "status", lambda msg: None)
+    job = jobs.start(["sleep 60"], tmp_path)
+    assert jobs.stop(job) is True
+    _wait(job)
+    assert job.exit_code == 128 + int(signal.SIGTERM)  # as the shell reports it
+    assert jobs.stop(job) is False
+
+
+def test_check_job_is_the_jobs_modules_own_tool():
+    assert jobs.TOOL["name"] == "check_job"
+    assert builtin_tools._HANDLERS["check_job"] is jobs.run
+    assert "check_job" not in [d["name"] for d in builtin_tools.FUNCTION_DEFINITIONS]
+    assert "answered a shell approval" not in jobs.TOOL["description"]  # --auto backgrounds without asking

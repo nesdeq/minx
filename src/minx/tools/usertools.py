@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import ast
+import copy
 import datetime as dt
 import json
-import os
 import pprint
 import re
 import subprocess
@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 from minx import ui
+from minx.core import content
 from minx.tools import builtin_tools
 
 CREATE_TOOL_DEFINITION: dict = {
@@ -20,10 +21,10 @@ CREATE_TOOL_DEFINITION: dict = {
     "name": "create_tool",
     "description": (
         "Create or update a reusable local tool when a capability is missing. "
-        "The user reviews and must approve the code; it then runs on their "
-        "machine whenever you call the new tool, and persists across sessions. "
-        "Resubmit under the same name only to fix or change the code; never "
-        "resubmit unchanged code."
+        "The user reviews the code and approves it, unless they chose to approve "
+        "everything in advance; it then runs on their machine whenever you call "
+        "the new tool, and persists across sessions. Resubmit under the same name "
+        "only to fix or change the code; never resubmit unchanged code."
     ),
     "strict": True,
     "parameters": {
@@ -48,11 +49,12 @@ CREATE_TOOL_DEFINITION: dict = {
                 "type": "string",
                 "description": (
                     "Python source defining run(args: dict) -> str. Runs in a "
-                    "fresh subprocess under minx's interpreter, inside the output "
-                    "folder, so the standard library and minx's installed "
-                    "dependencies are importable and relative paths land there; "
-                    "prefer the standard library so the tool stays portable. "
-                    "The return value is shown to you."
+                    "fresh isolated subprocess under minx's interpreter, inside the "
+                    "output folder, so the standard library and minx's installed "
+                    "dependencies are importable (a module sitting in the output "
+                    "folder is not) and relative paths land there; prefer the "
+                    "standard library so the tool stays portable. The return value "
+                    "is shown to you."
                 ),
             },
         },
@@ -65,9 +67,11 @@ CREATE_TOOL_DEFINITION: dict = {
 _NAME_CHARSET = re.compile(r"[a-z][a-z0-9_]*")
 API_FUNCTION_NAME_MAX = 128
 
-# Feeds the tool file path as argv and the call arguments as JSON on stdin.
+# Feeds the tool file path as argv and the call arguments as JSON on stdin, every stream in UTF-8 as the parent reads and writes them.
 _RUNNER = (
     "import importlib.util, json, sys\n"
+    "for stream in (sys.stdin, sys.stdout, sys.stderr):\n"
+    "    stream.reconfigure(encoding='utf-8')\n"
     "spec = importlib.util.spec_from_file_location('minx_user_tool', sys.argv[1])\n"
     "mod = importlib.util.module_from_spec(spec)\n"
     "spec.loader.exec_module(mod)\n"
@@ -88,16 +92,46 @@ def _reserved_names() -> set[str]:
 
 def _name_limit() -> int:
     """Longest name that both the API and the tools directory will accept."""
-    suffix = ".py"
+    name_max = content.name_max(_dir or Path.cwd())
+    return API_FUNCTION_NAME_MAX if name_max is None else min(API_FUNCTION_NAME_MAX, name_max - len(".py"))
+
+
+def _name_problem(name: object) -> str | None:
+    """Why a tool name is unusable, or None: the API's charset and length, the file name limit, the built-ins it may not shadow."""
+    limit = _name_limit()
+    if not isinstance(name, str) or not _NAME_CHARSET.fullmatch(name) or len(name) > limit:
+        return f"name must match [a-z][a-z0-9_]* and be at most {limit} characters"
+    if name in _reserved_names():
+        return f"{name!r} collides with a built-in tool"
+    return None
+
+
+def _definition_problem(definition: dict, stem: str) -> str | None:
+    """Why a loaded TOOL is not what create_tool would have written into its file, or None."""
+    problem = _name_problem(definition.get("name"))
+    if problem is not None:
+        return problem
+    if definition["name"] != stem:
+        return f"name {definition['name']!r} does not match its file"
+    if definition.get("type") != "function" or definition.get("strict") is not True:
+        return "not a strict function tool"
+    if not isinstance(definition.get("description"), str):
+        return "description must be a string"
+    schema = definition.get("parameters")
+    if not isinstance(schema, dict) or schema.get("type") != "object":
+        return "parameters must be a JSON Schema of type object"
     try:
-        name_max = os.pathconf(_dir or Path.cwd(), "PC_NAME_MAX")
-    except (OSError, ValueError, AttributeError):
-        return API_FUNCTION_NAME_MAX
-    return min(API_FUNCTION_NAME_MAX, int(name_max) - len(suffix))
+        fixed = copy.deepcopy(schema)
+        _strictify(fixed)
+    except (ValueError, RecursionError) as exc:
+        return f"invalid parameters: {exc}"
+    if fixed != schema:
+        return "parameters are not in the strict form create_tool writes"
+    return None
 
 
 def configure(directory: Path, auto: bool = False) -> None:
-    """Loads every persisted tool; corrupt files are skipped with a warning."""
+    """Loads every persisted tool that passes create_tool's own checks; any other file is skipped with a warning."""
     global _dir, _auto
     _dir = directory
     _auto = auto
@@ -106,13 +140,14 @@ def configure(directory: Path, auto: bool = False) -> None:
     for path in sorted(_dir.glob("*.py")):
         try:
             definition = _read_definition(path)
-            name = definition["name"]
-            if name in _reserved_names():
-                ui.warn(f"skipping user tool {path.name}: reserved name {name!r}")
-                continue
-            _registry[name] = (definition, path)
+            problem = _definition_problem(definition, path.stem)
         except Exception as exc:
             ui.warn(f"skipping user tool {path.name}: {type(exc).__name__}: {exc}")
+            continue
+        if problem is not None:
+            ui.warn(f"skipping user tool {path.name}: {problem}")
+            continue
+        _registry[definition["name"]] = (definition, path)
 
 
 def set_auto(auto: bool) -> None:
@@ -146,9 +181,13 @@ def handles(name: str) -> bool:
 
 
 def dispatch(name: str, arguments: str) -> str:
-    if name == CREATE_TOOL_DEFINITION["name"]:
-        return handle_create(arguments)
-    return run(name, arguments)
+    """Runs create_tool or a user tool; any failure returns as an error string, as a built-in call's does."""
+    try:
+        if name == CREATE_TOOL_DEFINITION["name"]:
+            return handle_create(arguments)
+        return run(name, arguments)
+    except Exception as exc:
+        return f"error: {type(exc).__name__}: {exc}"
 
 
 def count() -> int:
@@ -230,16 +269,20 @@ def handle_create(arguments: str) -> str:
     except RecursionError:
         # json recurses per nesting level with per-interpreter headroom; the model gets feedback either way
         return "error: arguments are nested too deeply to parse"
+    if not isinstance(args, dict):
+        return "error: arguments must be a JSON object"
+    fields = {key: args.get(key, "") for key in ("name", "description", "parameters_json", "python_code")}
+    for key, value in fields.items():
+        if not isinstance(value, str):
+            return f"error: {key} must be a string"
 
-    name = args.get("name", "")
-    limit = _name_limit()
-    if not _NAME_CHARSET.fullmatch(name) or len(name) > limit:
-        return f"error: name must match [a-z][a-z0-9_]* and be at most {limit} characters"
-    if name in _reserved_names():
-        return f"error: {name!r} collides with a built-in tool"
+    name = fields["name"]
+    problem = _name_problem(name)
+    if problem is not None:
+        return f"error: {problem}"
 
     try:
-        schema = json.loads(args.get("parameters_json", ""))
+        schema = json.loads(fields["parameters_json"])
     except json.JSONDecodeError as exc:
         return f"error: parameters_json is not valid JSON: {exc}"
     except RecursionError:
@@ -253,18 +296,20 @@ def handle_create(arguments: str) -> str:
     except ValueError as exc:
         return f"error: invalid parameters_json: {exc}"
 
-    code = args.get("python_code", "")
+    # the reviewed text is the text that runs: a lone CR hides code in the approval block but ends a line for Python
+    code = builtin_tools.python_source(fields["python_code"])
     try:
         tree = ast.parse(code)
-    except SyntaxError as exc:
-        return f"error: python_code has a syntax error: {exc}"
+    except (SyntaxError, ValueError, RecursionError) as exc:
+        # ValueError is a NUL in the source before 3.12, RecursionError nesting past the parser's stack
+        return f"error: python_code does not parse: {type(exc).__name__}: {exc}"
     if not any(isinstance(n, ast.FunctionDef) and n.name == "run" for n in tree.body):
         return "error: python_code must define run(args) at module level"
 
     definition = {
         "type": "function",
         "name": name,
-        "description": args.get("description", ""),
+        "description": fields["description"],
         "strict": True,
         "parameters": schema,
     }
@@ -305,10 +350,12 @@ def run(name: str, arguments: str) -> str:
     _, path = _registry[name]
     try:
         proc = subprocess.run(
-            [sys.executable, "-c", _RUNNER, str(path)],
+            # isolated (-I): a json.py the model left in the output folder must not shadow the runner's imports
+            [sys.executable, "-I", "-c", _RUNNER, str(path)],
             input=arguments or "{}",
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",  # output that is not UTF-8 still reports; a strict decode would read as a failed launch
             check=False,  # the caller reports the exit code to the model
             cwd=builtin_tools.workdir(),  # a tool's files land in the output folder
         )

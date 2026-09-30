@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
+import os
+import stat
 import sys
+from http import HTTPStatus
 from pathlib import Path
 
 try:
@@ -13,7 +17,7 @@ except ImportError:
 
 from openai import APIError, APIStatusError, OpenAI, OpenAIError
 
-from minx import commands, memory, saved, ui
+from minx import __version__, commands, memory, saved, ui
 from minx.core import content, conversation, engine
 from minx.settings import (
     CACHE_RETENTIONS,
@@ -40,10 +44,18 @@ from minx.settings import (
     narrow_value_note,
     output_link,
     output_root,
+    output_tokens,
     price_for,
     window_for,
 )
 from minx.tools import builtin_tools, jobs, usertools
+
+# the memory dir and the history in it hold what was said: the owner's alone
+_PRIVATE_DIR = stat.S_IRWXU
+_PRIVATE_FILE = stat.S_IRUSR | stat.S_IWUSR
+
+# the settings whose values some models reject, warned about once the effective settings are known
+_NARROW_FIELDS = ("effort", "reasoning_context", "cache_retention", "service_tier")
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -55,6 +67,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "generation, local shell, apply_patch, code interpreter, file search, "
         "remote MCP, and stateless (store=false) threading with mem0 memory.",
     )
+    p.add_argument("--version", action="version", version=f"minx {__version__}")
     p.add_argument("--cli", action="store_true",
                    help="run in this terminal instead of opening this platform's window")
     p.add_argument("--model", help=f"model id (default {DEFAULT_MODEL})")
@@ -71,9 +84,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--auto-compact", type=float, metavar="FRACTION",
                    help="compact history past this fraction of the "
                         "context window (default 0.8; 0 disables)")
-    p.add_argument("--temperature", type=float, help="only honored at effort none")
-    p.add_argument("--top-p", type=float, help="only honored at effort none")
-    p.add_argument("--max-output-tokens", type=int)
+    p.add_argument("--temperature", type=float, help="only sent at effort none")
+    p.add_argument("--top-p", type=float, help="only sent at effort none")
+    p.add_argument("--max-output-tokens", type=int, help="at least 16, the API's floor")
     p.add_argument("--service-tier", choices=SERVICE_TIERS)
     p.add_argument("--cache-retention", choices=CACHE_RETENTIONS)
     p.add_argument("--tool-choice", choices=TOOL_CHOICES)
@@ -149,30 +162,38 @@ def _parse_mcp(spec: str) -> McpServer:
 
 
 def _memory_dir(args: argparse.Namespace) -> Path:
-    return Path(args.memory_dir).expanduser() if args.memory_dir else default_memory_dir()
+    return Path(args.memory_dir).expanduser() if _given(args.memory_dir, "--memory-dir") else default_memory_dir()
+
+
+def _given(value: str | None, flag: str) -> bool:
+    """Whether a text switch was passed; an empty or blank one is a usage error rather than silently ignored."""
+    if value is None:
+        return False
+    if not value.strip():
+        raise ValueError(f"{flag} needs a value; an empty one means nothing")
+    return True
+
+
+def _entries(values: list[str] | None, flag: str) -> list[str]:
+    """A repeatable switch's values, each held to the same rule as a single text switch."""
+    return [value for value in values or [] if _given(value, flag)]
 
 
 def build_settings(args: argparse.Namespace, base: Settings | None = None) -> Settings:
     """Applies argv over base, the saved settings at startup, or over the defaults."""
     s = base if base is not None else Settings()
-    if args.model:
+    if _given(args.model, "--model"):
         s.model = args.model
-    if args.system:
+    if _given(args.system, "--system"):
         s.instructions = args.system
     if args.effort:
         s.effort = args.effort
-        note = narrow_value_note("effort", s.effort)
-        if note:
-            ui.warn(note)
     if args.verbosity:
         s.verbosity = args.verbosity
     if args.summary:
         s.summary = args.summary
     if args.reasoning_context:
         s.reasoning_context = args.reasoning_context
-        note = narrow_value_note("reasoning_context", s.reasoning_context)
-        if note:
-            ui.warn(note)
     if args.stall_notice is not None:
         s.stall_notice_seconds = bounded_float(args.stall_notice, 0.0, None, "--stall-notice")
     if args.auto_compact is not None:
@@ -183,17 +204,11 @@ def build_settings(args: argparse.Namespace, base: Settings | None = None) -> Se
     if args.top_p is not None:
         s.top_p = bounded_float(args.top_p, 0.0, 1.0, "--top-p")
     if args.max_output_tokens is not None:
-        s.max_output_tokens = args.max_output_tokens
+        s.max_output_tokens = output_tokens(args.max_output_tokens, "--max-output-tokens")
     if args.service_tier:
         s.service_tier = args.service_tier
-        note = narrow_value_note("service_tier", s.service_tier)
-        if note:
-            ui.warn(note)
     if args.cache_retention:
         s.cache_retention = args.cache_retention
-        note = narrow_value_note("cache_retention", s.cache_retention)
-        if note:
-            ui.warn(note)
     if args.tool_choice:
         s.tool_choice = args.tool_choice
     if args.no_parallel_tools:
@@ -205,12 +220,15 @@ def build_settings(args: argparse.Namespace, base: Settings | None = None) -> Se
         else:
             s.enabled_tools.discard(key)
     for spec in args.mcp or []:
-        s.mcp_servers.append(_parse_mcp(spec))
+        server = _parse_mcp(spec)
+        if s.add_mcp_server(server):
+            ui.warn(f"MCP server {server.label} given again; the later one stands, as labels are unique")
         s.enable_tool("mcp")
-    for store_id in args.vector_store or []:
-        s.vector_store_ids.append(store_id)
+    for store_id in _entries(args.vector_store, "--vector-store"):
+        if store_id not in s.vector_store_ids:
+            s.vector_store_ids.append(store_id)
         s.enable_tool("file_search")
-    if args.image_model:
+    if _given(args.image_model, "--image-model"):
         s.image.model = args.image_model
     if args.image_size:
         s.image.size = args.image_size
@@ -224,14 +242,14 @@ def build_settings(args: argparse.Namespace, base: Settings | None = None) -> Se
         s.image.input_fidelity = args.image_fidelity
     if args.web_context:
         s.web_context_size = args.web_context
-    s.web_allowed_domains = args.allow_domain or []
-    s.web_blocked_domains = args.block_domain or []
+    s.web_allowed_domains = _entries(args.allow_domain, "--allow-domain")
+    s.web_blocked_domains = _entries(args.block_domain, "--block-domain")
     if args.ci_memory:
         s.ci_memory_limit = args.ci_memory
     s.memory_dir = _memory_dir(args)
     # an explicit --out-dir is taken as given; otherwise the day's folder under the root
-    s.out_dir = Path(args.out_dir) if args.out_dir else dated_out_dir(s.memory_dir)
-    if args.memory_user:
+    s.out_dir = Path(args.out_dir) if _given(args.out_dir, "--out-dir") else dated_out_dir(s.memory_dir)
+    if _given(args.memory_user, "--memory-user"):
         s.memory_user = args.memory_user
     if args.no_usertools:
         s.usertools = False
@@ -246,6 +264,19 @@ def build_settings(args: argparse.Namespace, base: Settings | None = None) -> Se
     if args.auto:
         s.auto = True
     return s
+
+
+def _warn_settings(settings: Settings) -> None:
+    """Warns about chosen values, from the file or a switch alike, that some models reject or that are never sent."""
+    defaults = Settings()
+    for field in _NARROW_FIELDS:
+        value = getattr(settings, field)
+        note = narrow_value_note(field, value) if value != getattr(defaults, field) else None
+        if note:
+            ui.warn(note)
+    for field in ("temperature", "top_p"):
+        if getattr(settings, field) is not None and not settings.sampling_allowed():
+            ui.warn(f"{field} is sent only at reasoning effort none; --effort none or /effort none sends it")
 
 
 def _warn_model_data(settings: Settings) -> None:
@@ -276,82 +307,131 @@ def banner(repl: engine.Repl) -> None:
     )
 
 
+def _claim(memory_dir: Path) -> int:
+    """Holds <memory-dir>/lock for as long as the returned fd is open, so a second minx on the same memory stops with a plain reason."""
+    memory_dir.mkdir(mode=_PRIVATE_DIR, parents=True, exist_ok=True)
+    fd = os.open(memory_dir / "lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, _PRIVATE_FILE)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise ValueError(
+            f"{memory_dir} is in use by another minx; one minx per memory directory (--memory-dir picks another)"
+        ) from None
+    # readline leaves history-<pid>.tmp behind when it dies mid-write; with the lock held, no live minx owns one
+    for stale in memory_dir.glob("history-*.tmp"):
+        stale.unlink(missing_ok=True)
+    return fd
+
+
+def _check_model(client, settings: Settings, args: argparse.Namespace, store: saved.Saved) -> None:
+    """Asks the API for the model before the first turn, naming which of model, key or API is at fault; exits 1 on any."""
+    try:
+        client.models.retrieve(settings.model)  # eager: fail on bad key/model now
+    except APIStatusError as exc:
+        if exc.status_code == HTTPStatus.NOT_FOUND:
+            ui.error(f"cannot use model {settings.model!r}: {exc}")
+            if args.model is None and "model" in store.values:
+                ui.info(
+                    f"the model is saved in {store.path}; --model overrides it for one launch, and in that "
+                    "session /set reset clears it or /model with a different model saves over it"
+                )
+        elif exc.status_code in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
+            ui.error(f"the API refused the key ({exc.status_code}): {exc} (is OPENAI_API_KEY right?)")
+        else:
+            ui.error(f"the API is unavailable ({exc.status_code}): {exc}")
+        sys.exit(1)
+    except APIError as exc:
+        ui.error(f"cannot reach the API: {exc}")
+        sys.exit(1)
+
+
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     if args.no_color:
         ui.set_color(False)
     try:
-        store = saved.Saved(_memory_dir(args))
-        base = Settings()
-        problems = store.load(base)
-        settings = build_settings(args, base)
+        _given(args.prompt, "--prompt")
+        memory_dir = _memory_dir(args)
+        lock = _claim(memory_dir)  # before the settings file is read, which another minx could be rewriting
     except (ValueError, OSError, RuntimeError) as exc:
         # RuntimeError: Path.expanduser on an unknown ~user, via --memory-dir
         ui.error(str(exc))
         sys.exit(2)
+    try:
+        _session(args, memory_dir)
+    finally:
+        os.close(lock)
+
+
+def _session(args: argparse.Namespace, memory_dir: Path) -> None:
+    """Everything main does while it holds the memory dir: settings, the eager checks, memory, then one turn or the REPL."""
+    try:
+        store = saved.Saved(memory_dir)
+        base = Settings()
+        problems = store.load(base)
+        settings = build_settings(args, base)
+    except (ValueError, OSError, RuntimeError) as exc:
+        ui.error(str(exc))
+        sys.exit(2)
     for problem in problems:
         ui.warn(problem)
+    if store.values.get("auto") is True and not args.auto:
+        ui.warn(f"auto is on from {store.path}: every approval gate answers itself; /auto off asks again")
+    _warn_settings(settings)
     store.track(settings)  # this launch's switches stay out of the file
     try:
         client = OpenAI()
     except OpenAIError as exc:
         ui.error(f"{exc} (is OPENAI_API_KEY set?)")
         sys.exit(1)
-    try:
-        client.models.retrieve(settings.model)  # eager: fail on bad key/model now
-    except APIStatusError as exc:
-        ui.error(f"cannot use model {settings.model!r}: {exc}")
-        if not args.model and "model" in store.values:
-            ui.info(f"the model is saved in {store.path}; --model overrides it, and /model or /set reset then saves over it")
-        sys.exit(1)
-    except APIError as exc:
-        ui.error(f"cannot reach the API: {exc}")
-        sys.exit(1)
+    _check_model(client, settings, args, store)
     _warn_model_data(settings)
-    _link_output(settings)
 
     try:
         memory.configure(settings)
     except memory.MemoryBackendError as exc:
-        # memory is not optional: a locked or broken store stops startup like a bad key
-        ui.error(f"{exc} (memory is required; is another minx holding {settings.memory_dir}?)")
+        # memory is not optional: a broken store stops startup like a bad key
+        ui.error(f"{exc} (memory is required; minx does not start without it)")
         sys.exit(2)
-    # core saves and forgets push the fresh digest straight into the prompt
-    memory.set_digest_listener(lambda text: setattr(settings, "memory_digest", text))
-    settings.memory_digest = memory.digest()
-    builtin_tools.configure(settings.out_dir)  # scripts run there; relative paths resolve there
-    if settings.usertools:
-        usertools.configure(settings.memory_dir / "tools", settings.auto)
-
-    repl = engine.Repl(
-        client, settings, conversation.StatelessState(), conversation.SessionUsage(), saved=store
-    )
-
-    if args.prompt:
-        try:
-            repl.transcript.append(("you", args.prompt))
-            engine.run_turn(repl, [content.user_message(args.prompt, [])])
-        except KeyboardInterrupt:
-            ui.ensure_line_start()
-            ui.warn("turn interrupted")
-        except Exception as exc:  # a one-shot run must still flush and report
-            ui.ensure_line_start()
-            ui.error(f"unexpected error: {type(exc).__name__}: {exc}")
-        finally:
-            memory.flush()
-            _report_jobs(settings)
-        return
-
-    banner(repl)
-    history_path = _init_readline(settings)
+    history_path = None
     try:
+        _link_output(settings)
+        # core saves and forgets push the fresh digest straight into the prompt
+        memory.set_digest_listener(lambda text: setattr(settings, "memory_digest", text))
+        settings.memory_digest = memory.digest()
+        builtin_tools.configure(settings.out_dir)  # scripts run there; relative paths resolve there
+        if settings.usertools:
+            usertools.configure(settings.memory_dir / "tools", settings.auto)
+
+        repl = engine.Repl(
+            client, settings, conversation.StatelessState(), conversation.SessionUsage(), saved=store
+        )
+
+        if args.prompt is not None:
+            finished = False
+            try:
+                repl.transcript.append(("you", args.prompt))
+                finished = engine.run_turn(repl, [content.user_message(args.prompt, [])])
+            except KeyboardInterrupt:
+                ui.ensure_line_start()
+                ui.warn("turn interrupted")
+            except Exception as exc:  # a one-shot run must still flush and report
+                ui.ensure_line_start()
+                ui.error(f"unexpected error: {type(exc).__name__}: {exc}")
+            if not finished:
+                raise SystemExit(1)  # the finally flushes first; a script sees the turn did not finish
+            return
+
+        banner(repl)
+        history_path = _init_readline(settings)
         _repl_loop(repl)
+        if repl.usage.calls:
+            ui.info("session: " + repl.usage.summary())
     finally:
         _save_history(history_path)
+        _report_jobs(settings)  # first: a second Ctrl+C in the flush must not cost the report
         memory.flush()
-        _report_jobs(settings)
-    if repl.usage.calls:
-        ui.info("session: " + repl.usage.summary())
 
 
 def _link_output(settings: Settings) -> None:
@@ -403,20 +483,28 @@ def _init_readline(settings) -> Path | None:
 
 
 def _save_history(path: Path | None) -> None:
+    """Writes the REPL's lines back, owner-only since they are what was said; the file keeps every line, as readline's own does."""
     if path is None:
         return
     try:
         readline.write_history_file(path)
+        path.chmod(_PRIVATE_FILE)
     except OSError as exc:
         ui.warn(f"input history not saved: {exc}")
 
 
 def _repl_loop(repl: engine.Repl) -> None:
     while True:
-        ui.rule()
-        ui.ensure_line_start()
+        # the whole wait for a line sits in the try: a Ctrl+C anywhere in it, a GUI's Stop included, is only a fresh prompt
         try:
-            line = input(ui.prompt_string())
+            ui.rule()
+            ui.ensure_line_start()
+            prompt = ui.prompt_string()
+            ui.prompt_open(prompt)
+            try:
+                line = input(prompt)
+            finally:
+                ui.prompt_open(None)
         except EOFError:
             ui.newline()
             break

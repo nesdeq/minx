@@ -4,19 +4,20 @@ from __future__ import annotations
 
 import shlex
 from collections.abc import Callable
+from typing import Protocol
 
 from gi.repository import Adw, Gtk
 
 from minx.gtk.widgets import icon_button, plain_row
 
 _TOOL_NOTES = {
-    "functions": "get_local_time, read_file, list_dir, check_job, calc",
-    "python": "run_python, asks before every run",
+    "functions": "get_local_time, calc, read_file and list_dir, gated outside the output folder",
+    "python": "run_python, every run gated",
     "news": "fetch_news behind the !news, !games and !finance bangs",
     "web_search": "hosted search; sources listed under the reply",
     "image_generation": "images land in the output folder",
-    "shell": "local shell, asks before every call; excludes code_interpreter",
-    "apply_patch": "file edits, asks before every patch",
+    "shell": "local shell with check_job, every call gated; excludes code_interpreter",
+    "apply_patch": "file edits, every patch gated",
     "code_interpreter": "hosted container billed per minute; excludes shell",
     "file_search": "searches the vector stores below",
     "mcp": "the remote MCP servers below",
@@ -29,7 +30,14 @@ def _on_off(value: bool) -> str:
 
 
 def _number(value: object) -> str:
-    return "" if value is None else f"{value:g}" if isinstance(value, float) else str(value)
+    """A reported number at full precision, a whole one without its .0, as the macOS window shows it."""
+    return "" if value is None else str(value).removesuffix(".0")
+
+
+class _Synced(Protocol):
+    """A control that shows a value minx reports."""
+
+    def sync(self, value: object, /) -> None: ...
 
 
 class ChoiceRow(Adw.ComboRow):
@@ -103,6 +111,8 @@ class ToggleRow:
 
 
 class InfoRow(Adw.ActionRow):
+    """A value minx reports, selectable under its title."""
+
     def __init__(self, title: str) -> None:
         super().__init__(subtitle_selectable=True)
         plain_row(self, title)
@@ -147,6 +157,7 @@ class SettingsPanel(Adw.PreferencesPage):
         self._confirm = confirm
         self._open_folder = open_folder
         self.syncing = False
+        self._groups: list[Adw.PreferencesGroup] = []
         self._updates: list[Callable[[dict], None]] = []
         self._tool_rows: dict[str, ToggleRow] = {}
         self._state: dict = {}
@@ -154,12 +165,18 @@ class SettingsPanel(Adw.PreferencesPage):
     def run(self, line: str) -> None:
         self._run(line)
 
-    def _track(self, row: object, read: Callable[[dict], object]) -> Gtk.Widget:
+    def _track(self, row: _Synced, read: Callable[[dict], object]) -> Gtk.Widget:
         """Registers a control for state syncs; returns the widget to add."""
-        self._updates.append(lambda state: row.sync(read(state)))  # type: ignore[attr-defined]
+        self._updates.append(lambda state: row.sync(read(state)))
         return getattr(row, "widget", row)
 
     def configure(self, hello: dict) -> None:
+        """Builds the controls from a hello, taking down the ones an earlier session's hello built."""
+        for group in self._groups:
+            self.remove(group)
+        self._groups.clear()
+        self._updates.clear()
+        self._tool_rows.clear()
         self.syncing = True  # building a combo selects its first item; that is no command
         try:
             self._build(hello)
@@ -197,7 +214,7 @@ class SettingsPanel(Adw.PreferencesPage):
                                             "which reasoning items replay on later turns"),
                                   lambda s: s.get("reasoning_context")))
 
-        sampling = self._group("Sampling", "Honored only at effort none; an empty value clears it")
+        sampling = self._group("Sampling", "Temperature and Top P are sent only at effort none; an empty value clears a field")
         for key, title in (("temperature", "Temperature"), ("top_p", "Top P"),
                            ("max_output_tokens", "Max Output Tokens")):
             sampling.add(self._track(ValueRow(self, title, lambda text, key=key: f"/set {key} {text or 'off'}"),
@@ -235,7 +252,7 @@ class SettingsPanel(Adw.PreferencesPage):
             tools.add(row.widget)
 
         self._user_tools = ListGroup("User Tools", "Tools the model wrote with create_tool", self._user_tool_row)
-        self.add(self._user_tools)
+        self._place(self._user_tools)
 
         approvals = self._group("Approvals")
         answer = ToggleRow(self, "Answer Every Gate", lambda v: f"/auto {_on_off(v)}")
@@ -257,11 +274,11 @@ class SettingsPanel(Adw.PreferencesPage):
                               lambda s: s.get("image", {}).get("input_fidelity")))
 
         self._mcp = ListGroup("MCP Servers", "Remote servers the mcp tool group reaches", self._mcp_row)
-        self.add(self._mcp)
+        self._place(self._mcp)
         self._mcp_form()
 
         self._stores = ListGroup("Vector Stores", "Stores the file_search tool group searches", self._store_row)
-        self.add(self._stores)
+        self._place(self._stores)
         stores_actions = self._group("")
         upload = Adw.ButtonRow(title="Upload a File", start_icon_name="document-send-symbolic")
         upload.connect("activated", lambda _row: self._choose_file(
@@ -308,8 +325,12 @@ class SettingsPanel(Adw.PreferencesPage):
         defaults.add(reset_row)
 
     def _group(self, title: str, description: str = "") -> Adw.PreferencesGroup:
-        group = Adw.PreferencesGroup(title=title, description=description)
+        return self._place(Adw.PreferencesGroup(title=title, description=description))
+
+    def _place(self, group: Adw.PreferencesGroup) -> Adw.PreferencesGroup:
+        """Adds a group to the page, kept so the next hello can take it down."""
         self.add(group)
+        self._groups.append(group)
         return group
 
     def _user_tool_row(self, name: object) -> Gtk.Widget:

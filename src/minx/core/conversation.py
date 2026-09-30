@@ -6,8 +6,13 @@ from minx import ui
 
 
 def dump_item(item) -> dict:
-    """Output item to input-ready dict; warnings=False since the server sends union variants newer than the SDK's literals."""
-    return item.model_dump(mode="json", exclude_none=True, warnings=False)
+    """Output item to input-ready dict, by alias since the wire's async is the SDK's async_; warnings=False for union variants newer than the SDK."""
+    return item.model_dump(mode="json", exclude_none=True, warnings=False, by_alias=True)
+
+
+def history_items(output) -> list[dict]:
+    """Output items as history; store=false cannot round-trip an image_generation_call (404 stale reference, 400 on its action field), and the file and reply carry it."""
+    return [dumped for dumped in map(dump_item, output) if dumped.get("type") != "image_generation_call"]
 
 
 _EVICTED_STUB = (
@@ -28,11 +33,7 @@ class StatelessState:
 
     def commit(self, sent: list[dict], response) -> None:
         self.history.extend(sent)
-        for item in response.output:
-            dumped = dump_item(item)
-            # store=false cannot round-trip an image_generation_call (404 stale reference, 400 on its action field); the file and reply carry it
-            if dumped.get("type") != "image_generation_call":
-                self.history.append(dumped)
+        self.history.extend(history_items(response.output))
 
     def reset(self) -> None:
         self.history.clear()

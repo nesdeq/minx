@@ -1,9 +1,10 @@
 # minx switches
 
-40 switches plus `-h/--help`, the same set in the window and in the terminal.
+41 switches plus `-h/--help`, the same set in the window and in the terminal.
 Every setting has exactly one spelling: no short aliases, no negated twins, and
 prefix abbreviation is off, so each switch is typed in full and means only
-itself.
+itself. An empty value for a text switch is a usage error (exit 2), never
+silently ignored.
 
 **Live** names the slash command that changes the same setting mid-session.
 Blank means the switch is settable only at launch. A live change, typed or made
@@ -15,32 +16,33 @@ for its own launch alone. [Saved settings](#saved-settings) has the rules.
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
 | `--cli` | flag | the window | Runs in the terminal instead of opening this platform's window (GTK4 on Linux, SwiftUI on macOS). Only the bare token switches variants, so `--prompt=--cli` is still a prompt. | |
-| `--model` | model id | `gpt-6-luna` | Model for the session. An id absent from the price and window tables still runs, with cost estimation and auto-compact off, both announced at startup. | `/model` |
-| `--prompt` | text | (REPL) | Under `--cli`: runs one turn, flushes memory, exits, with no banner and no REPL. In the window: becomes the first message, and the window stays open. | |
-| `--system` | text | built-in instructions | Replaces the system instructions. For a file, pass `"$(cat path)"`. | `/system` |
+| `--version` | flag | | Prints minx's version and exits. The window variants answer it before a window opens, as they do `--help`. | |
+| `--model` | model id | `gpt-6-luna` | Model for the session, asked of the API before the first turn: an id it does not serve stops startup (exit 1). An id absent from the price and window tables still runs, with cost estimation and auto-compact off, both announced at startup. | `/model` |
+| `--prompt` | text | (REPL) | Under `--cli`: runs one turn, flushes memory and exits, with no banner and no REPL; the exit status is 1 when the turn did not finish. In the window: becomes the first message, the window stays open, and a restart does not send it again. | |
+| `--system` | text | built-in instructions | Replaces the built-in instructions; the memory rules, the `create_tool` line, the working-directory line and the core digest are still appended to them. For a file, pass `"$(cat path)"`. | `/system` |
 
 ## Reasoning and sampling
 
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
-| `--effort` | `none` `minimal` `low` `medium` `high` `xhigh` `max` | `xhigh` | Reasoning effort. Values with narrower model support warn: `none` is rejected by gpt-6-astra, `minimal` is gpt-5 only, `xhigh` is gpt-5.2 and later, `max` is gpt-5.6 and later. | `/effort` |
+| `--effort` | `none` `minimal` `low` `medium` `high` `xhigh` `max` | `xhigh` | Reasoning effort. Values with narrower model support warn when chosen: `none` is rejected by gpt-6-astra, `minimal` is gpt-5 only, `xhigh` is gpt-5.2 and later, `max` is gpt-5.6 and later. `/effort off` leaves effort to the model. | `/effort` |
 | `--verbosity` | `low` `medium` `high` | `low` | Text verbosity. | `/verbosity` |
-| `--summary` | `auto` `concise` `detailed` | `auto` | Reasoning-summary style. Requested only when effort is not `none` and summaries are shown. | `/summary` |
-| `--reasoning` | flag | off | Shows reasoning summaries in the terminal. | `/reasoning` |
-| `--reasoning-context` | `auto` `current_turn` `all_turns` | unset | Which reasoning items replay on later turns. `all_turns` is rejected by gpt-5.1, and warns. | `/set reasoning_context` |
-| `--temperature` | 0.0 to 2.0 | unset | Honored only at effort `none`. Rejects nan, inf and out-of-range with exit 2. | `/set temperature` |
+| `--summary` | `auto` `concise` `detailed` | `auto` | Reasoning-summary style. Requested only when an effort other than `none` is set and summaries are shown. | `/summary` |
+| `--reasoning` | flag | off | Requests reasoning summaries and shows them. | `/reasoning` |
+| `--reasoning-context` | `auto` `current_turn` `all_turns` | unset | Which reasoning items replay on later turns; sent only with an effort set. `all_turns` is rejected by gpt-5.1, and warns. | `/set reasoning_context` |
+| `--temperature` | 0.0 to 2.0 | unset | Sent only at effort `none`; with any other effort it is kept but not sent, and startup says so. Rejects nan, inf and out-of-range with exit 2. | `/set temperature` |
 | `--top-p` | 0.0 to 1.0 | unset | Same rules as temperature. | `/set top_p` |
-| `--max-output-tokens` | integer | unset | Caps output tokens per response. | `/set max_output_tokens` |
+| `--max-output-tokens` | integer, at least 16 | unset | Caps output tokens per response, reasoning tokens included. Below 16, the API's own floor, is exit 2. | `/set max_output_tokens` |
 
 ## Request shape
 
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
-| `--service-tier` | `auto` `default` `flex` `scale` `priority` `fast` `ultrafast` | unset | Serving tier. `fast` is the current name for what `priority` selects; `scale` is separate purchased quota that the Responses API rejects on gpt-5.6 and later, and warns; `ultrafast` is access-controlled and serves gpt-5.6-sol only, and warns. | `/set service_tier` |
+| `--service-tier` | `auto` `default` `flex` `priority` `fast` `ultrafast` | unset | Serving tier. `fast` and `priority` both select Fast mode. `ultrafast` is access-controlled and serves gpt-5.6-sol only, and warns. `scale` is not offered: every Responses model rejects it (verified 2026-09-30), and a saved one is skipped with a warning. | `/set service_tier` |
 | `--cache-retention` | `in_memory` `24h` | `24h` | Prompt-cache retention window. `in_memory` is rejected by gpt-5.5 and later, and warns. | `/set cache_retention` |
-| `--tool-choice` | `auto` `required` `none` | `auto` | Whether the model must call a tool. | `/set tool_choice` |
+| `--tool-choice` | `auto` `required` `none` | `auto` | Whether the model must call a tool. `required` binds a turn's first request only: after a tool round the next request goes without it, so the turn can end. | `/set tool_choice` |
 | `--no-parallel-tools` | flag | API default | Sends `parallel_tool_calls: false`. | `/set parallel` |
-| `--stall-notice` | seconds | `5.0` | Prints one notice per mid-stream silence gap. `0` disables. | `/set stall_notice` |
+| `--stall-notice` | seconds | `5.0` | Prints one notice per silence gap, counted from the moment a request goes out, so the wait for its first byte counts too. `0` disables. | `/set stall_notice` |
 | `--auto-compact` | fraction 0 to 1 | `0.8` | Compacts history past that fraction of the context window. `0` disables compaction and overflow recovery. | `/set auto_compact` |
 
 ## Tools
@@ -48,24 +50,25 @@ for its own launch alone. [Saved settings](#saved-settings) has the rules.
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
 | `--tool` | `GROUP` or `GROUP=on\|off`, repeatable | see below | Turns a tool group on (bare) or off. The line reads left to right and the last spec for a group decides. `shell` and `code_interpreter` are API rivals, so turning one on displaces the other. | `/tool <name> [on\|off]` |
-| `--mcp` | `LABEL=URL[;auth=TOKEN][;approve=always\|never]`, repeatable | none | Adds a remote MCP server and turns on the `mcp` group. A `;` inside the URL stays part of the URL. | `/mcp add` |
+| `--mcp` | `LABEL=URL[;auth=TOKEN][;approve=always\|never]`, repeatable | none | Adds a remote MCP server and turns on the `mcp` group. A `;` inside the URL stays part of the URL. A label given twice keeps the later server, with a warning. | `/mcp add` |
 | `--vector-store` | store id, repeatable | none | Attaches a vector store and turns on `file_search`. | `/files store` |
 | `--web-context` | `low` `medium` `high` | unset | Web-search context size. | `/set web_context` |
 | `--allow-domain` | domain, repeatable | empty | Web-search allowlist. Replaces the list rather than adding to it. | |
 | `--block-domain` | domain, repeatable | empty | Web-search blocklist, same replacement rule. | |
 | `--ci-memory` | `1g` `4g` `16g` `64g` | unset | Code-interpreter container memory. | |
-| `--no-usertools` | flag | on | Disables `create_tool`, so the model cannot author local tools. | |
+| `--no-usertools` | flag | on | Disables `create_tool` and the tools it made: none of them is offered to the model. | |
 
 Groups on by default: `functions`, `python`, `news`, `web_search`,
 `image_generation`, `shell`, `apply_patch`. Off by default:
 `code_interpreter`, `file_search`, `mcp`, `programmatic_tool_calling` (a
-hosted runtime, and gpt-5.6 or later).
+hosted runtime, and gpt-5.6 or later). `check_job`, which reports on a shell
+call sent to the background, rides with `shell`.
 
 ## Image generation
 
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
-| `--image-model` | model id | server default | Overrides the image model. | `/image model` |
+| `--image-model` | model id | server default | Overrides the image model. `/image model` asks the API for an id before switching to it. | `/image model` |
 | `--image-size` | `auto` `1024x1024` `1024x1536` `1536x1024` | `auto` | Output size. | `/image size` |
 | `--image-quality` | `auto` `low` `medium` `high` | `auto` | Render quality. | `/image quality` |
 | `--image-format` | `png` `webp` `jpeg` | `png` | Output format. | `/image format` |
@@ -77,28 +80,28 @@ hosted runtime, and gpt-5.6 or later).
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
 | `--out-dir` | path | `<memory-dir>/output/<yyyymmdd>` | Everything minx produces goes here instead of the day's folder: images, downloads, job logs, wire logs, saved replies, and whatever shell commands, Python, user tools and patches write by a relative path, since they run in it. Taken verbatim. | |
-| `--memory-dir` | path | `~/.minx` | Qdrant store, mem0 history, user tools, readline history, and the output root. Single-writer: a second minx on the same directory fails at startup. | |
+| `--memory-dir` | path | `~/.minx` | What minx keeps between sessions: the Qdrant store, mem0's history database and its own folder, user tools, the input history, `settings.json`, and the output root. A running minx holds the `lock` file in it, so a second one on the same directory stops at startup with exit 2. | |
 | `--memory-user` | id | OS user | mem0 `user_id`. | |
 | `--stats` | flag | off | Per-turn token and cost line. | `/stats` |
-| `--log-json` | flag | off | Logs requests and responses as JSONL under the output folder. | `/json` |
+| `--log-json` | flag | off | Logs requests and responses as JSONL under the output folder, readable by you alone. | `/json` |
 | `--no-color` | flag | color on a tty | Drops ANSI color and width-aware wrapping. Inert in the window, which renders replies itself. | |
 
 ## Approval
 
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
-| `--yes` | flag | off | Auto-approves the y/N gates: `run_python`, `apply_patch`, MCP calls. Shell answers `yes` and runs in the foreground. `create_tool` still prompts. | |
+| `--yes` | flag | off | Auto-approves the y/N gates: `run_python`, `apply_patch`, MCP calls, and reading or listing outside the output folder. Shell answers `yes` and runs in the foreground. `create_tool` still prompts. | |
 | `--auto` | flag | off | Answers every gate: shell goes to the background as a detached job, everything else is approved, `create_tool` included. Outranks `--yes` at the shell gate. `/auto off` hands the gates back to `--yes` as launched. | `/auto` |
 
 ## Launch-only versus live
 
-29 of the 40 switches also have a slash command, since a one-shot `--prompt`
-run has no REPL to type into. The 11 that exist only here, because they shape
+29 of the 41 switches also have a slash command, since a one-shot `--prompt`
+run has no REPL to type into. The 12 that exist only here, because they shape
 startup or the process itself:
 
-`--cli`, `--prompt`, `--allow-domain`, `--block-domain`, `--ci-memory`,
-`--out-dir`, `--memory-dir`, `--memory-user`, `--no-usertools`, `--yes`,
-`--no-color`.
+`--cli`, `--version`, `--prompt`, `--allow-domain`, `--block-domain`,
+`--ci-memory`, `--out-dir`, `--memory-dir`, `--memory-user`, `--no-usertools`,
+`--yes`, `--no-color`.
 
 ## Saved settings
 
@@ -106,24 +109,29 @@ Every setting with a slash command is saved the moment a command changes it,
 to `settings.json` in the memory dir (`~/.minx/settings.json` unless
 `--memory-dir` moves it). The file holds only what differs from the built-in
 defaults: a setting changed back to its default leaves the file, and once
-nothing is left the file goes too. It is rewritten whole and is readable by you
-alone, since an MCP server's bearer token is saved with the server.
+nothing is left the file goes too. It is rewritten whole through a synced temp
+file and is readable by you alone, since an MCP server's bearer token is saved
+with the server.
 
-A start applies the defaults, then the file, then the switches. A switch is
-never written back, so `--model` tries a model without replacing the saved
-one. Tool groups, MCP servers and vector stores are saved one entry each rather
-than as whole lists, so a live change to one of them never carries along what
-`--tool`, `--mcp` or `--vector-store` added for that launch.
+A start takes the memory dir's lock, then applies the defaults, then the file,
+then the switches. A switch is never written back, so `--model` tries a model
+without replacing the saved one. Tool groups, MCP servers and vector stores are
+saved one entry each rather than as whole lists, so a live change to one of
+them never carries along what `--tool`, `--mcp` or `--vector-store` added for
+that launch.
 
 An entry that fails its check (an unknown key, a value outside the vocabulary,
-a number out of range) is skipped with a warning, and the next save drops it.
-A file that cannot be read as a JSON object starts the session from the
-defaults, with a warning, and the next save replaces it. A saved model that is
-no longer served stops startup with the file named; `--model` gets past it for
-one launch, and `/model` then saves over it.
+a number out of range, a `max_output_tokens` under 16) is skipped with a
+warning, and the next save drops it. A file that cannot be read as a JSON
+object starts the session from the defaults, with a warning, and the next save
+replaces it. A saved model the API does not serve stops startup (exit 1) with
+the file named: `--model` gets past it for one launch, and in that session
+`/set reset` clears it or `/model` with a model the API serves saves over it.
+A saved `auto: true` is announced at every start, since it answers every gate.
 
 `/set reset`, or Reset All Settings at the bottom of either window's sidebar,
-puts every setting a slash command changes back to its built-in default at
-once, a launch's own switches included, and removes the file. The 11
+deletes the file first, then puts every setting a slash command changes back to
+its built-in default at once, a launch's own switches included, and detaches
+every MCP server and vector store; a delete that fails changes nothing. The
 launch-only settings stay as launched, and memory, user tools and the current
 thread are not touched.

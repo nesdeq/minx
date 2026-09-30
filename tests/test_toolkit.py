@@ -11,7 +11,7 @@ def _types(settings):
 def test_default_settings_tool_set():
     tools = toolkit.build_tools(Settings())
     types = [t["type"] for t in tools]
-    assert types.count("function") == 9  # 5 builtins + 2 memory + create_tool + fetch_news
+    assert types.count("function") == 9  # 4 builtins + 2 memory + create_tool + fetch_news + check_job
     assert "custom" in types            # run_python
     assert "web_search" in types and "image_generation" in types
     assert "shell" in types and "apply_patch" in types
@@ -31,6 +31,16 @@ def test_usertools_off_drops_create_tool():
     s = Settings()
     s.usertools = False
     assert "create_tool" not in [t.get("name") for t in toolkit.build_tools(s)]
+
+
+def test_check_job_rides_the_shell_group_not_functions():
+    # a backgrounded shell call tells the model to call check_job, whether or not the function tools are on
+    s = Settings()
+    s.enabled_tools.discard("functions")
+    names = [t.get("name") for t in toolkit.build_tools(s)]
+    assert "check_job" in names and "read_file" not in names
+    s.enabled_tools.discard("shell")
+    assert "check_job" not in [t.get("name") for t in toolkit.build_tools(s)]
 
 
 def test_shell_shape_is_local_environment():

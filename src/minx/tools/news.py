@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import io
 import ipaddress
 import re
 import socket
@@ -18,7 +19,7 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
 )
 
-# no bounds of our own, httpx2's timeout and max_redirects are them; identity makes a hostile host send every byte it wants held
+# a compressed body could inflate far past the bytes that crossed the wire, so identity is asked for and any other encoding refused unread
 _IDENTITY_ENCODING = {"Accept-Encoding": "identity"}
 
 # Curated feed tables.
@@ -141,25 +142,34 @@ def _public_host(url: str) -> bool:
     )
 
 
-def _http_get(url: str) -> str:
-    """One feed body, redirects walked by hand so _public_host checks every hop before it is fetched."""
+def _http_get(url: str) -> tuple[bytes, dict[str, str]]:
+    """One feed body and the headers feedparser decodes it by, redirects walked by hand so _public_host checks every hop first."""
+    # the bounds are httpx2's per-operation timeout, which a host dripping bytes keeps alive, and its redirect limit; Ctrl+C ends the rest
     headers = {"User-Agent": USER_AGENT, **_IDENTITY_ENCODING}
     with httpx2.Client(follow_redirects=False) as client:
         for _ in range(client.max_redirects + 1):
             if not _public_host(url):
                 raise ValueError(f"refusing a non-public feed host: {url}")
-            resp = client.get(url, headers=headers)
-            if resp.is_redirect and resp.next_request is not None:
-                url = str(resp.next_request.url)
-                continue
-            resp.raise_for_status()
-            return resp.text
+            with client.stream("GET", url, headers=headers) as resp:
+                if resp.is_redirect and resp.next_request is not None:
+                    url = str(resp.next_request.url)
+                    continue
+                resp.raise_for_status()
+                encoding = resp.headers.get("content-encoding", "identity").strip().lower()
+                if encoding not in ("", "identity"):
+                    raise ValueError(f"refusing a {encoding}-encoded feed body: {url}")
+                return resp.read(), {
+                    "content-type": resp.headers.get("content-type", ""),
+                    "content-location": str(resp.url),
+                }
     raise ValueError(f"more than {client.max_redirects} redirects: {url}")
 
 
 def _fetch_feed(url: str) -> list[dict]:
     """Stories of one feed; raises on fetch failure (the batch collector counts)."""
-    feed = feedparser.parse(_http_get(url))
+    body, headers = _http_get(url)
+    # a stream, never the text: feedparser fetches a str that looks like a URL and opens one that names a file
+    feed = feedparser.parse(io.BytesIO(body), response_headers=headers)
     domain = _feed_domain(url)
     return [
         {

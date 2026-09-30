@@ -33,10 +33,11 @@ SAMPLE = (
     "\x1b[1;31mred\x1b[0m plain\r\n"
     "\x1b]0;title\x07\x1b]8;;https://x\x1b\\link\x1b]8;;\x1b\\ done\n"
     "10%\r50%\r100%\n"
+    "\x1b]0;cut short\nshown\n"
     "\x1b(Bcharset\x1b7saved\x1b8\n"
     "tab\there\x00\x07\x9b" + chr(0x202E) + "tail"
 )
-EXPECTED = "red plain\nlink done\n100%\ncharsetsaved\ntab\theretail"
+EXPECTED = "red plain\nlink done\n100%\n]0;cut short\nshown\ncharsetsaved\ntab\theretail"
 
 
 def test_escapes_and_controls_are_dropped():
@@ -68,6 +69,14 @@ def test_an_unterminated_string_command_is_released_as_text_at_the_end():
     term = TermFilter()
     assert term.feed("x\x1b]0;never ends") == [("text", "x")]
     assert term.finish() == [("text", "]0;never ends")]
+
+
+def test_a_line_break_ends_an_unterminated_string_command():
+    # held to the end, a stray introducer would swallow every later line of a live command
+    term = TermFilter()
+    assert term.feed("x\x1b]0;never") == [("text", "x")]
+    assert term.feed(" ends\nlater") == [("text", "]0;never ends\nlater")]
+    assert term.feed("\x1b]0;a\nb\x07c") == [("text", "]0;a\nbc")]
 
 
 def test_osc_introducer_is_not_mistaken_for_a_short_escape():

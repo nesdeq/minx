@@ -84,10 +84,12 @@ class MemoryDialog(_Dialog):
         super().__init__("Memory", window)
         self._window = window
         self._query = ""
+        self._asked = 0
         stack = Adw.ViewStack()
         self.header.set_title_widget(Adw.ViewSwitcher(stack=stack, policy=Adw.ViewSwitcherPolicy.WIDE))
+        # a command's own idle refreshes the dialog, so none of them asks again when done
         reload = icon_button("view-refresh-symbolic", "Reload the digest from the store",
-                             lambda: window.run_command("/memory reload", on_done=self.refresh))
+                             lambda: window.run_command("/memory reload"))
         _while_idle(window, reload)
         self.header.pack_start(reload)
 
@@ -132,9 +134,20 @@ class MemoryDialog(_Dialog):
         digest = self._window.state.get("memory_digest")
         self._digest.set_text(digest or "The digest is empty: no core facts yet.")
         if self._query:
-            self._window.query("memory_search", self._query, self._found)
+            self._window.query("memory_search", self._query, self._newest(self._found))
         else:
-            self._window.query("memory_list", None, self._listed)
+            self._window.query("memory_list", None, self._newest(self._listed))
+
+    def _newest(self, show: Callable[[bool, object], None]) -> Callable[[bool, object], None]:
+        """A result handler that shows only the latest lookup's answer, since an older one can arrive after it."""
+        self._asked += 1
+        asked = self._asked
+
+        def answer(ok: bool, data: object) -> None:
+            if asked == self._asked:
+                show(ok, data)
+
+        return answer
 
     def _searched(self, entry: Gtk.SearchEntry) -> None:
         self._query = entry.get_text().strip()
@@ -177,7 +190,7 @@ class MemoryDialog(_Dialog):
         if memory_id:
             forget = icon_button("user-trash-symbolic", "Forget this memory", lambda: confirm(
                 "Forget This Memory?", text, "Forget",
-                lambda: self._window.run_command(f"/memory forget id:{memory_id}", on_done=self.refresh),
+                lambda: self._window.run_command(f"/memory forget id:{memory_id}"),
             ).present(self._window))
             _while_idle(self._window, forget)
             row.add_suffix(forget)
@@ -188,17 +201,19 @@ class MemoryDialog(_Dialog):
         if not fact:
             return
         verb = "core" if self._core.get_active() else "add"
-        if self._window.run_command(f"/memory {verb} {fact}", on_done=self.refresh):
+        if self._window.run_command(f"/memory {verb} {fact}"):
             self._fact.set_text("")
 
 
 class JobsDialog(_Dialog):
-    """Background shell jobs and their logs."""
+    """Background shell jobs and their logs, each running one stoppable."""
 
     def __init__(self, window: MainWindow) -> None:
         super().__init__("Background Jobs", window)
         self._window = window
         self._log: tuple[int, TermView] | None = None
+        self._stop: Gtk.Button | None = None
+        self._running: dict[object, bool] = {}
         self._jobs = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self._jobs.add_css_class("boxed-list")
         self._listing = _page(_scrolled(self._jobs))
@@ -220,16 +235,23 @@ class JobsDialog(_Dialog):
         self.refresh()  # a job can end after the last snapshot; the bridge knows now
 
     def refresh(self, jobs: list | None = None) -> None:
+        """The listing from a snapshot's jobs, or asked of minx without one."""
         if jobs is None:
             self._window.query("jobs", None, lambda ok, data: self._show(data if ok else []))
         else:
             self._show(jobs)
-        if self._log is not None:
-            self._load(*self._log)
 
     def _show(self, jobs: object) -> None:
+        items = [job for job in jobs if isinstance(job, dict)] if isinstance(jobs, list) else []
+        running = {job.get("id"): bool(job.get("running")) for job in items}
+        if self._log is not None:
+            job_id, view = self._log
+            if self._running.get(job_id) and not running.get(job_id):
+                self._load(job_id, view)  # the open job just ended, so its log is whole; a running one reloads on Reload
+            if self._stop is not None:
+                self._stop.set_visible(bool(running.get(job_id)))
+        self._running = running
         self._jobs.remove_all()
-        items = jobs if isinstance(jobs, list) else []
         for job in items:
             row = plain_row(
                 Adw.ActionRow(activatable=True),
@@ -249,10 +271,17 @@ class JobsDialog(_Dialog):
         header.pack_start(icon_button("view-refresh-symbolic", "Reload the log", lambda: self._load(job_id, view)))
         header.pack_end(icon_button("document-open-symbolic", "Open the log file",
                                     lambda: self._window.open_file(str(job.get("log", "")))))
+        stop = Gtk.Button(label="Stop", tooltip_text="End the job: SIGTERM to its process group",
+                          visible=bool(self._running.get(job.get("id"))))
+        stop.add_css_class("destructive-action")
+        stop.connect("clicked", lambda _button: self._window.run_command(f"/jobs stop {job_id}"))
+        _while_idle(self._window, stop)
+        header.pack_end(stop)
         page = Adw.ToolbarView()
         page.add_top_bar(header)
         page.set_content(_page(_scrolled(view)))
         self._log = (job_id, view)
+        self._stop = stop
         self._nav.push(Adw.NavigationPage(title=f"Job {job_id}", child=page))
         self._load(job_id, view)
 
@@ -262,6 +291,7 @@ class JobsDialog(_Dialog):
 
     def _popped(self, *_args) -> None:
         self._log = None
+        self._stop = None
 
 
 class SystemPromptDialog(_Dialog):
@@ -300,12 +330,16 @@ class DiagnosticsDialog(_Dialog):
     def __init__(self, window: Gtk.Window, text: str) -> None:
         super().__init__("minx Stderr", window)
         self._view = TermView()
+        self._placeholder = not text
         self._view.reset(text or "(nothing yet)")
         self.header.pack_start(icon_button("edit-copy-symbolic", "Copy all",
                                            lambda: self.get_clipboard().set(self._view.text)))
         self.toolbar.set_content(_page(_scrolled(self._view)))
 
     def feed(self, text: str) -> None:
+        if self._placeholder:
+            self._placeholder = False
+            self._view.reset("")  # the first thing minx writes replaces the placeholder
         self._view.feed(text)
 
 

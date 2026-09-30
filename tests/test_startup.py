@@ -30,7 +30,7 @@ def harness(tmp_path, monkeypatch):
         memory, "flush", lambda: setattr(seen, "flushes", seen.flushes + 1)
     )
     monkeypatch.setattr(
-        cli.engine, "run_turn", lambda repl, items: seen.turns.append((repl, items))
+        cli.engine, "run_turn", lambda repl, items: seen.turns.append((repl, items)) or True
     )
     monkeypatch.setattr(
         cli.usertools, "configure",
@@ -86,24 +86,74 @@ def test_startup_loads_the_digest_and_registers_the_listener(harness):
     assert repl.settings.memory_digest == "- a newer fact"
 
 
-def test_a_dying_one_shot_turn_still_flushes_memory(harness, monkeypatch, capsys):
+def test_a_dying_one_shot_turn_still_flushes_memory_and_exits_1(harness, monkeypatch, capsys):
     def boom(repl, items):
         raise RuntimeError("model exploded")
 
     monkeypatch.setattr(cli.engine, "run_turn", boom)
-    cli.main(["--prompt", "hi"])  # must not propagate
+    assert _exit_code(["--prompt", "hi"]) == 1  # the crash stays inside; the exit code tells a script
     assert harness.flushes == 1
     assert "unexpected error: RuntimeError: model exploded" in capsys.readouterr().out
 
 
-def test_an_interrupted_one_shot_turn_still_flushes_memory(harness, monkeypatch, capsys):
+def test_an_interrupted_one_shot_turn_still_flushes_memory_and_exits_1(harness, monkeypatch, capsys):
     def stop(repl, items):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(cli.engine, "run_turn", stop)
-    cli.main(["--prompt", "hi"])
+    assert _exit_code(["--prompt", "hi"]) == 1
     assert harness.flushes == 1
     assert "turn interrupted" in capsys.readouterr().out
+
+
+def test_a_one_shot_turn_that_did_not_finish_exits_1(harness, monkeypatch):
+    # an API error or a failed response ends the turn early without raising; a script must still learn of it
+    monkeypatch.setattr(cli.engine, "run_turn", lambda repl, items: False)
+    assert _exit_code(["--prompt", "hi"]) == 1
+    assert harness.flushes == 1
+
+
+def test_an_empty_prompt_is_a_usage_error(harness):
+    assert _exit_code(["--prompt", ""]) == 2
+    assert harness.turns == []
+
+
+def test_startup_crashing_after_memory_still_flushes_it(harness, monkeypatch):
+    def boom(directory, auto=False):
+        raise OSError("tools dir unreadable")
+
+    monkeypatch.setattr(cli.usertools, "configure", boom)
+    with pytest.raises(OSError):
+        cli.main([])
+    assert harness.flushes == 1
+
+
+def test_jobs_are_reported_before_the_flush(harness, monkeypatch):
+    order = []
+    monkeypatch.setattr(cli, "_report_jobs", lambda settings: order.append("jobs"))
+    monkeypatch.setattr(memory, "flush", lambda: order.append("flush"))
+    cli.main(["--prompt", "hi"])
+    assert order == ["jobs", "flush"]  # a second Ctrl+C in the flush must not cost the report
+
+
+def test_a_second_minx_on_the_same_memory_exits_2_before_reading_it(harness, tmp_path, capsys):
+    import os
+
+    held = cli._claim(tmp_path / ".minx")
+    try:
+        assert _exit_code(["--prompt", "hi"]) == 2
+    finally:
+        os.close(held)
+    assert "in use by another minx" in capsys.readouterr().out
+    assert harness.turns == []
+
+
+def test_saved_auto_is_said_at_startup(harness, tmp_path, capsys):
+    _saved(tmp_path / ".minx", {"auto": True})
+    cli.main(["--prompt", "hi"])
+    assert "auto is on from" in capsys.readouterr().out
+    cli.main(["--auto", "--prompt", "hi"])
+    assert "auto is on from" not in capsys.readouterr().out  # asked for on the command line, so no surprise
 
 
 # -- the REPL path ------------------------------------------------------------
@@ -182,8 +232,22 @@ def test_a_rejected_saved_model_says_where_it_is_saved(harness, monkeypatch, tmp
     assert _exit_code(["--prompt", "hi"]) == 1
     out = capsys.readouterr().out
     assert "cannot use model 'retired-model'" in out and str(path) in out
+    assert "/model with a different model" in out  # the same model again would not change the file
     assert _exit_code(["--model", "other", "--prompt", "hi"]) == 1
     assert str(path) not in capsys.readouterr().out  # a switch named the model, so the file is not to blame
+
+
+def test_the_model_check_names_what_failed(harness, monkeypatch, tmp_path, capsys):
+    _saved(tmp_path / ".minx", {"model": "gpt-5.4"})
+    for status, said in ((401, "refused the key"), (403, "refused the key"), (500, "API is unavailable"), (429, "API is unavailable")):
+        def retrieve(model, status=status):
+            raise _api_status_error("nope", status=status)
+
+        monkeypatch.setattr(harness.client.models, "retrieve", retrieve)
+        assert _exit_code(["--prompt", "hi"]) == 1
+        out = capsys.readouterr().out
+        assert said in out and "cannot use model" not in out, status
+        assert "saved in" not in out  # the saved model is not the cause, so it is not blamed
 
 
 # -- the eager failures, in the order main() makes them -----------------------
@@ -225,14 +289,15 @@ def test_an_unreachable_api_exits_1(harness, monkeypatch, capsys):
     assert "cannot reach the API" in capsys.readouterr().out
 
 
-def test_a_locked_memory_store_exits_2(harness, monkeypatch, capsys):
-    def locked(settings):
-        raise MemoryBackendError("memory backend failed to initialize")
+def test_a_broken_memory_store_exits_2_without_guessing_why(harness, monkeypatch, capsys):
+    def broken(settings):
+        raise MemoryBackendError("memory backend failed to initialize: OSError: no key")
 
-    monkeypatch.setattr(memory, "configure", locked)
+    monkeypatch.setattr(memory, "configure", broken)
     assert _exit_code([]) == 2
     out = capsys.readouterr().out
-    assert "memory is required" in out and "another minx" in out
+    assert "memory is required" in out and "no key" in out
+    assert "another minx" not in out  # the lock is minx's own now, and it says so itself
 
 
 def test_an_unknown_model_warns_but_still_starts(harness, capsys):
@@ -241,6 +306,16 @@ def test_an_unknown_model_warns_but_still_starts(harness, capsys):
     assert "costs will not be estimated" in out
     assert "auto-compact is disarmed" in out
     assert len(harness.turns) == 1  # a warning, never a refusal
+
+
+def test_the_output_link_waits_for_memory(harness, monkeypatch, tmp_path):
+    # a start that fails at memory must leave nothing behind in the home
+    def broken(settings):
+        raise MemoryBackendError("down")
+
+    monkeypatch.setattr(memory, "configure", broken)
+    assert _exit_code(["--prompt", "hi"]) == 2
+    assert not (tmp_path / "Offline").exists()
 
 
 # -- the REPL loop itself: nothing typed at it may end the session ------------

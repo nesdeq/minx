@@ -32,7 +32,16 @@ final class Session: ObservableObject {
     @Published private(set) var inputHistory: [String] = []
     @Published private(set) var diagnostics = ""
     @Published private(set) var closingNote = "Waiting for minx to finish"
+    @Published private(set) var abandoned = false
+    /// Counts idle events, which is when dialogs and typed values catch up with what minx reports.
+    @Published private(set) var idles = 0
+    /// Counts status lines, since a background job announces its end with one.
+    @Published private(set) var statusLines = 0
+    /// Counts messages and menu commands sent, each of which brings the chat back to its end.
+    @Published private(set) var sent = 0
     @Published var banner: String?
+    /// Set when the minx this window runs is another version than the one it was built for.
+    @Published private(set) var mismatch: String?
     @Published var toast: Toast?
     @Published var needsKey = false
     @Published var confirmQuit = false
@@ -41,8 +50,10 @@ final class Session: ObservableObject {
 
     /// Called once minx has exited on purpose, so the app can finish quitting.
     var onFinished: (() -> Void)?
-    let arguments: [String]
+    private(set) var arguments: [String]
     private var backend: Backend?
+    private var launched = false
+    private var sessionKey: String?
     private var nextId = 0
     private var rowId = 0
     private var origins: [Int: Origin] = [:]
@@ -58,7 +69,7 @@ final class Session: ObservableObject {
     private var sessionDiagnostics = 0
     private var closing = false
 
-    // deltas gather for this long, since a reply re-renders from its whole text
+    // deltas gather for this long, so a burst of them renders once
     private static let flushInterval = 0.04
 
     init(arguments: [String]) {
@@ -71,12 +82,28 @@ final class Session: ObservableObject {
 
     // -- lifecycle ----------------------------------------------------------
 
+    /// Starts minx the first time the window appears; a later appearance leaves the session as it is.
+    func launch() {
+        guard !launched else { return }
+        launched = true
+        start()
+    }
+
     func start() {
-        guard let python = Install.python, Install.runnable(python) else {
+        guard !running else { return }
+        guard let python = Install.python else {
             phase = .failed(Self.noInterpreter)
             return
         }
-        guard let key = Install.apiKey else {
+        guard Install.runnable(python) else {
+            phase = .failed("""
+                The interpreter at \(python) cannot run: it is missing or not executable.
+
+                Run ./install.sh in the minx checkout, or choose another interpreter.
+                """)
+            return
+        }
+        guard let key = sessionKey ?? Install.apiKey else {
             needsKey = true
             return
         }
@@ -86,9 +113,16 @@ final class Session: ObservableObject {
         phase = .starting
         let backend = Backend(python: python, arguments: arguments,
                               environment: Install.environment(key: key))
-        backend.onEvent = { [weak self] event in self?.handle(event) }
+        // a restarted session drops whatever the one before it still has in flight
+        backend.onEvent = { [weak self, weak backend] event in
+            guard let self, let backend, self.backend === backend else { return }
+            self.handle(event)
+        }
         backend.onDiagnostic = { [weak self] text in self?.diagnostic(text) }
-        backend.onExit = { [weak self] code in self?.exited(code) }
+        backend.onExit = { [weak self, weak backend] code in
+            guard let self, let backend, self.backend === backend else { return }
+            self.exited(code)
+        }
         self.backend = backend
         do {
             try backend.start()
@@ -114,8 +148,15 @@ final class Session: ObservableObject {
         backend?.close()
     }
 
+    /// The first press interrupts minx's memory writes; a minx that ignores it is killed by the second.
     func abandonMemoryWrites() {
-        backend?.interrupt()
+        guard let backend else { return }
+        if abandoned {
+            backend.kill()
+            return
+        }
+        backend.interrupt()
+        abandoned = true
     }
 
     func stop() {
@@ -123,8 +164,12 @@ final class Session: ObservableObject {
         backend?.interrupt()
     }
 
+    /// Keeps the key in the Keychain and runs minx with it; a key the Keychain refuses still serves this session.
     func store(key: String) {
-        Keychain.write(key)
+        if !Keychain.write(key) {
+            toast = Toast(text: "the key could not be saved to the Keychain, so it serves this session only")
+        }
+        sessionKey = key
         start()
     }
 
@@ -136,12 +181,16 @@ final class Session: ObservableObject {
 
     // -- sending ------------------------------------------------------------
 
-    func send(_ text: String) {
+    /// Sends the composer's message when minx can take it; false leaves the text where it was.
+    @discardableResult
+    func send(_ text: String) -> Bool {
         let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard idle, backend != nil, !line.isEmpty else { return }
+        guard idle, backend != nil, !line.isEmpty else { return false }
         let command = line.hasPrefix("/")
         append(.user(text: line, attachments: command ? [] : state.attachments, command: command))
+        sent += 1
         submit(line, origin: .chat, history: true, onDone: nil)
+        return true
     }
 
     /// Runs a minx command; quiet ones answer in toasts, menu ones in the chat.
@@ -151,7 +200,10 @@ final class Session: ObservableObject {
             toast = Toast(text: "minx is busy; try again when it is done")
             return false
         }
-        if origin == .menu { append(.user(text: line, attachments: [], command: true)) }
+        if origin == .menu {
+            append(.user(text: line, attachments: [], command: true))
+            sent += 1
+        }
         submit(line, origin: origin, history: false, onDone: onDone)
         return true
     }
@@ -177,6 +229,12 @@ final class Session: ObservableObject {
         run(Command.attach(first), onDone: { [weak self] in self?.attach(Array(paths.dropFirst())) })
     }
 
+    /// Opens or closes a reasoning row, which keeps the choice when its view is rebuilt.
+    func setExpanded(_ id: Int, _ expanded: Bool) {
+        guard let index = rows.firstIndex(where: { $0.id == id }) else { return }
+        rows[index].expanded = expanded
+    }
+
     private func submit(_ line: String, origin: Origin, history: Bool, onDone: (() -> Void)?) {
         nextId += 1
         origins[nextId] = origin
@@ -191,16 +249,17 @@ final class Session: ObservableObject {
         switch event {
         case let .hello(hello):
             self.hello = hello
+            checkVersion(hello.minxVersion)
         case let .history(items):
             inputHistory = items
         case let .out(kind, text):
             out(kind: kind, text: text)
         case .reply:
-            flush()
+            endStream()
             openStream("reply")
         case let .delta(text):
             if stream?.kind != "reply" {
-                flush()
+                endStream()
                 openStream("reply")
             }
             pendingText += text
@@ -236,6 +295,16 @@ final class Session: ObservableObject {
         }
     }
 
+    /// Notes a window built for another minx than the one it runs, which install.sh rebuilds; a bundle-less run has nothing to compare.
+    private func checkVersion(_ version: String) {
+        let built = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        guard let built, !version.isEmpty, built != version else {
+            mismatch = nil
+            return
+        }
+        mismatch = "This window was built for minx \(built) and runs minx \(version); run ./install.sh to rebuild it."
+    }
+
     private func out(kind: String, text: String) {
         if !ready { startupLines.append(text) }
         if closing { closingNote = text }
@@ -243,7 +312,8 @@ final class Session: ObservableObject {
             toast = Toast(text: text)
             return
         }
-        endStream()
+        if kind == "status" { statusLines += 1 }
+        // minx breaks the line before a line of its own, so one arriving mid-stream came from another thread: the stream keeps growing
         if Row.merged.contains(kind), let last = rows.indices.last,
            case let .line(previous, existing) = rows[last].kind, previous == kind {
             rows[last].kind = .line(kind: kind, text: existing + "\n" + text)
@@ -259,7 +329,7 @@ final class Session: ObservableObject {
                 stream = ("shell", index)
             }
         } else if stream?.kind != kind {
-            flush()
+            endStream()
             openStream(kind)
         }
         pendingText += text
@@ -274,7 +344,7 @@ final class Session: ObservableObject {
         case "reasoning":
             index = append(.markdown(MarkdownDocument(), reasoning: true))
         case "code":
-            index = append(.code(language: "python", text: ""))
+            index = append(.code(text: ""))
         default:
             index = append(.terminal(TermText()))
         }
@@ -293,6 +363,11 @@ final class Session: ObservableObject {
     /// Ends the row a stream was growing; the next text starts a new one.
     private func endStream() {
         flush()
+        // a terminal row's held escape is released as text once nothing more can complete it
+        if let stream, rows.indices.contains(stream.index), case var .terminal(term) = rows[stream.index].kind {
+            term.finish()
+            rows[stream.index].kind = .terminal(term)
+        }
         stream = nil
     }
 
@@ -304,8 +379,8 @@ final class Session: ObservableObject {
         case .markdown(var document, let reasoning):
             document.append(text)
             rows[stream.index].kind = .markdown(document, reasoning: reasoning)
-        case let .code(language, existing):
-            rows[stream.index].kind = .code(language: language, text: existing + text)
+        case let .code(existing):
+            rows[stream.index].kind = .code(text: existing + text)
         case var .terminal(term):
             term.feed(text)
             rows[stream.index].kind = .terminal(term)
@@ -349,13 +424,14 @@ final class Session: ObservableObject {
         gates.removeAll()
     }
 
-    private func endShell(outcome: ShellOutcome, interrupted: Bool) {
+    private func endShell(outcome: ShellOutcome?, interrupted: Bool, lost: String? = nil) {
         flush()
         guard let index = shell, rows.indices.contains(index),
               case var .shell(run) = rows[index].kind else { return }
         run.output.finish()
         run.outcome = outcome
         run.interrupted = interrupted
+        run.lost = lost
         rows[index].kind = .shell(run)
         shell = nil
         if stream?.index == index { stream = nil }
@@ -365,6 +441,7 @@ final class Session: ObservableObject {
         current = id.flatMap { origins.removeValue(forKey: $0) } ?? .chat
         if let text {  // a --prompt from the command line
             append(.user(text: text, attachments: [], command: false))
+            arguments = Switches.withoutPrompt(arguments)  // sent now, so a restart does not send it again
         }
         busy = true
     }
@@ -380,6 +457,7 @@ final class Session: ObservableObject {
             ready = true
             phase = .chat
         }
+        idles += 1
         if let id, let onDone = completions.removeValue(forKey: id) { onDone() }
     }
 
@@ -395,7 +473,7 @@ final class Session: ObservableObject {
 
     private func exited(_ code: Int32) {
         endStream()
-        shell = nil
+        endShell(outcome: nil, interrupted: false, lost: "minx exited")
         let hadSession = ready
         origins.removeAll()
         completions.removeAll()
@@ -415,8 +493,9 @@ final class Session: ObservableObject {
         }
         let tail = String(diagnostics.dropFirst(sessionDiagnostics))
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        phase = .failed(([startupLines.joined(separator: "\n"), tail, "exit code \(code)"])
-            .filter { !$0.isEmpty }.joined(separator: "\n"))
+        let report = [startupLines.joined(separator: "\n"), tail, "exit code \(code)"]
+            .filter { !$0.isEmpty }.joined(separator: "\n")
+        phase = .failed(TermText(report).text)  // stderr can carry escapes, which the page must not show raw
     }
 
     @discardableResult

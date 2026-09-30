@@ -15,9 +15,10 @@ public enum JSONValue: Equatable, Sendable {
     public var array: [JSONValue]? { if case let .array(value) = self { return value } else { return nil } }
     public var object: [String: JSONValue]? { if case let .object(value) = self { return value } else { return nil } }
 
+    /// The number as an Int when it is one exactly; nil past Int's range or with a fraction, where Int(_:) would trap.
     public var int: Int? {
-        guard let double, double.isFinite else { return nil }
-        return Int(double)
+        guard let double else { return nil }
+        return Int(exactly: double)
     }
 
     public subscript(key: String) -> JSONValue? { object?[key] }

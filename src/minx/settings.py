@@ -125,11 +125,14 @@ EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 VERBOSITIES = ("low", "medium", "high")
 SUMMARIES = ("auto", "concise", "detailed")
 REASONING_CONTEXTS = ("auto", "current_turn", "all_turns")
-# fast and priority both select Fast mode; scale is separate purchased quota.
-SERVICE_TIERS = ("auto", "default", "flex", "scale", "priority", "fast", "ultrafast")
+# fast and priority both select Fast mode; scale is absent, rejected by every Responses model (verified 2026-09-30).
+SERVICE_TIERS = ("auto", "default", "flex", "priority", "fast", "ultrafast")
 CACHE_RETENTIONS = ("in_memory", "24h")
 TOOL_CHOICES = ("auto", "required", "none")
 SEARCH_CONTEXT_SIZES = ("low", "medium", "high")
+
+# the API's own floor for max_output_tokens: 15 is rejected as below its minimum (verified 2026-09-30)
+MIN_OUTPUT_TOKENS = 16
 
 IMAGE_SIZES = ("auto", "1024x1024", "1024x1536", "1536x1024")
 IMAGE_QUALITIES = ("auto", "low", "medium", "high")
@@ -163,12 +166,13 @@ DEFAULT_ENABLED = (
 )
 
 # the date PRICES/CONTEXT_WINDOWS mirror developers.openai.com; bump on refresh
-MODEL_DATA_VERIFIED = "2026-09-22"
+MODEL_DATA_VERIFIED = "2026-09-30"
 
 # USD per 1M tokens (input, cached input, cache write, output); None bills at the input rate: a free write or an unpublished rate.
 PRICES: dict[str, tuple[float, float | None, float | None, float]] = {
     "gpt-5.1": (1.25, 0.125, None, 10.00),
     "gpt-5.2": (1.75, 0.175, None, 14.00),
+    "gpt-5.2-pro": (21.00, None, None, 168.00),
     "gpt-5.4": (2.50, 0.25, None, 15.00),
     "gpt-5.4-mini": (0.75, 0.075, None, 4.50),
     "gpt-5.4-nano": (0.20, 0.02, None, 1.25),
@@ -215,7 +219,6 @@ NARROW_VALUES: dict[str, dict[str, str]] = {
     "reasoning_context": {"all_turns": "is rejected by gpt-5.1"},
     "cache_retention": {"in_memory": "is rejected by gpt-5.5 and later"},
     "service_tier": {
-        "scale": "is rejected by the Responses API on gpt-5.6 and later",
         "ultrafast": "is access-controlled and serves gpt-5.6-sol only",
     },
 }
@@ -230,6 +233,7 @@ def narrow_value_note(field: str, value: str | None) -> str | None:
 CONTEXT_WINDOWS: dict[str, int] = {
     "gpt-5.1": 400_000,
     "gpt-5.2": 400_000,
+    "gpt-5.2-pro": 400_000,
     "gpt-5.4": 1_050_000,
     "gpt-5.4-mini": 400_000,
     "gpt-5.4-nano": 400_000,
@@ -268,8 +272,15 @@ def window_for(model: str) -> int | None:
 def bounded_float(number: float, low: float, high: float | None, label: str) -> float:
     """Finite and in range for a field both a flag and /set write; a nan would make every guard it feeds fall through."""
     if not math.isfinite(number) or number < low or (high is not None and number > high):
-        ceiling = f" and {high:g}" if high is not None else ""
-        raise ValueError(f"{label} must be a number of at least {low:g}{ceiling}")
+        span = f"from {low:g} to {high:g}" if high is not None else f"of at least {low:g}"
+        raise ValueError(f"{label} must be a number {span}")
+    return number
+
+
+def output_tokens(number: int, label: str) -> int:
+    """A max_output_tokens value the API takes, for a field both a flag and /set write."""
+    if number < MIN_OUTPUT_TOKENS:
+        raise ValueError(f"{label} must be at least {MIN_OUTPUT_TOKENS}, the API's own floor")
     return number
 
 
@@ -354,8 +365,8 @@ class Settings:
     usertools: bool = True  # model may create new local tools (creation always prompts)
 
     def sampling_allowed(self) -> bool:
-        """temperature/top_p only pass through when reasoning is off."""
-        return self.effort in (None, "none")
+        """temperature/top_p pass through at effort none alone; an omitted effort is the model default, which reasoning models reject them at."""
+        return self.effort == "none"
 
     def enable_tool(self, key: str) -> str | None:
         """Enables a group and displaces its API rival, returning the displaced key; the one place the exclusion lives."""
@@ -366,3 +377,10 @@ class Settings:
             displaced = rival
         self.enabled_tools.add(key)
         return displaced
+
+    def add_mcp_server(self, server: McpServer) -> bool:
+        """Adds a server, replacing one under the same label, which the API would refuse twice; returns whether one was replaced."""
+        kept = [s for s in self.mcp_servers if s.label != server.label]
+        replaced = len(kept) != len(self.mcp_servers)
+        self.mcp_servers = [*kept, server]
+        return replaced

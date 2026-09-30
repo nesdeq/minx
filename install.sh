@@ -10,7 +10,7 @@ BIN_DIR="$HOME/.local/bin"
 LAUNCHER="$BIN_DIR/minx"
 SYSTEM=$(uname -s)
 
-# Linux: the GTK window runs inside the venv, so it needs the system python
+# the python the venv is built on: on Linux the system one, whose PyGObject the GTK window needs; on macOS the first candidate
 SYSTEM_PYTHON="${SYSTEM_PYTHON:-/usr/bin/python3}"
 ICONS="$PROJECT_DIR/src/minx/gtk/icons/hicolor"
 APPS_DIR="$HOME/.local/share/applications"
@@ -57,17 +57,34 @@ if [ "${1:-}" = "--uninstall" ]; then
         Linux)
             rm -f "$DESKTOP" "$COLOR_ICON" "$SYMBOLIC_ICON"
             refresh_icons
-            echo "removed the launcher, the app entry and the icons; the venv at $VENV stays until you delete it"
+            echo "removed the launcher, the app entry and the icons"
             ;;
         Darwin)
             rm -rf "$BUNDLE"
             defaults delete "$APP_ID" 2>/dev/null || true
-            echo "removed the launcher and $BUNDLE; the venv at $VENV stays until you delete it"
+            echo "removed the launcher, $BUNDLE and its settings"
             if [ -d "$OTHER_BUNDLE" ]; then
                 echo "note: a copy of the app is still at $OTHER_BUNDLE"
             fi
             ;;
     esac
+    # what minx made and holds is yours: named here, never deleted by this script
+    echo "left in place, for you to delete if you want every trace gone:"
+    echo "  $VENV (the venv minx ran from)"
+    echo "  $HOME/.minx, or each --memory-dir you used (memory, settings.json, input history, user tools, output)"
+    echo "  $HOME/Offline/MINX (the link to the output folders)"
+    case "$SYSTEM" in
+        Linux)
+            echo "  ${XDG_CONFIG_HOME:-$HOME/.config}/minx/settings.ini (the window's text zoom)"
+            ;;
+        Darwin)
+            echo "  $HOME/Library/Application Support/minx (the window's instance lock)"
+            echo "  the API key in the Keychain: security delete-generic-password -s $APP_ID -a OPENAI_API_KEY"
+            ;;
+    esac
+    if [ -d "$HOME/.mem0" ]; then
+        echo "  $HOME/.mem0 (mem0's own folder from before minx kept it in the memory dir)"
+    fi
     exit 0
 fi
 [ $# -eq 0 ] || fail "usage: $0 [--uninstall]"
@@ -77,11 +94,12 @@ command -v uv >/dev/null 2>&1 || fail "uv not found on PATH"
 case "$SYSTEM" in
     Linux)
         # bare minx opens the window, so the GTK stack is required, not optional
-        "$SYSTEM_PYTHON" - <<'EOF' || fail "$SYSTEM_PYTHON needs PyGObject with GTK 4, libadwaita 1.8 or later and GtkSourceView 5 (Arch: pacman -S python-gobject gtk4 libadwaita gtksourceview5)"
+        "$SYSTEM_PYTHON" - <<'EOF' || fail "$SYSTEM_PYTHON needs PyGObject with GTK 4, libadwaita 1.8 or later, GtkSourceView 5 and GLib's GioUnix typelib (Arch: pacman -S python-gobject gtk4 libadwaita gtksourceview5 glib2)"
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("GtkSource", "5")
+gi.require_version("GioUnix", "2.0")
 from gi.repository import Adw
 if not hasattr(Adw, "ShortcutsDialog"):
     raise SystemExit("libadwaita is older than 1.8")
@@ -119,14 +137,24 @@ uv pip install --python "$VENV/bin/python" -e "$PROJECT_DIR"
 
 # Entity-linking model for the mem0 spaCy pipeline; skipped when already present.
 if ! "$VENV/bin/python" -c "import en_core_web_sm" >/dev/null 2>&1; then
+    # spacy download installs the model with pip, which a uv venv does not carry
+    uv pip install --python "$VENV/bin/python" pip
     "$VENV/bin/python" -m spacy download en_core_web_sm
 fi
 
+# minx looks for the app in both Applications folders by itself; one anywhere else is named in the launcher
+APP_BINARY=""
+if [ "$SYSTEM" = "Darwin" ] && [ "$APP_DIR" != "/Applications" ] && [ "$APP_DIR" != "$HOME/Applications" ]; then
+    APP_BINARY="$BUNDLE/Contents/MacOS/$APP_NAME"
+fi
 mkdir -p "$BIN_DIR"
-cat > "$LAUNCHER" <<EOF
-#!/bin/sh
-exec "$VENV/bin/minx" "\$@"
-EOF
+{
+    echo "#!/bin/sh"
+    if [ -n "$APP_BINARY" ]; then
+        echo "export MINX_APP=\"$APP_BINARY\""
+    fi
+    echo "exec \"$VENV/bin/minx\" \"\$@\""
+} > "$LAUNCHER"
 chmod +x "$LAUNCHER"
 
 case "$SYSTEM" in
@@ -168,17 +196,19 @@ EOF
         echo "$CHECKS" | tail -n 1
 
         VERSION=$("$VENV/bin/python" -c "import minx; print(minx.__version__)")
-        mkdir -p "$APP_DIR"
+        mkdir -p "$APP_DIR" 2>/dev/null \
+            || fail "cannot create $APP_DIR; set MINX_APP_DIR to a folder you own, such as $HOME/Applications"
         [ -w "$APP_DIR" ] || fail "$APP_DIR is not writable; set MINX_APP_DIR to a folder you own, such as $HOME/Applications"
-        # an existing app is replaced whole, never updated in place
-        rm -rf "$BUNDLE" || fail "cannot replace $BUNDLE; remove it by hand and run this again"
-        mkdir -p "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources"
-        cp "$BUILT/$APP_NAME" "$BUNDLE/Contents/MacOS/$APP_NAME"
-        "$BUILT/minx-icon" "$BUNDLE/Contents/Resources/AppIcon.icns"
+        # the new app is assembled beside the old one and swapped in whole, so a failure midway leaves the old app working
+        STAGED="$APP_DIR/.$APP_NAME.app.new"
+        rm -rf "$STAGED"
+        mkdir -p "$STAGED/Contents/MacOS" "$STAGED/Contents/Resources"
+        cp "$BUILT/$APP_NAME" "$STAGED/Contents/MacOS/$APP_NAME"
+        "$BUILT/minx-icon" "$STAGED/Contents/Resources/AppIcon.icns"
         # the window's own face, so it reads the same on a Mac that never saw it
-        mkdir -p "$BUNDLE/Contents/Resources/Fonts"
-        cp "$SWIFT_DIR/Fonts/"*.ttf "$SWIFT_DIR/Fonts/OFL.txt" "$BUNDLE/Contents/Resources/Fonts/"
-        cat > "$BUNDLE/Contents/Info.plist" <<EOF
+        mkdir -p "$STAGED/Contents/Resources/Fonts"
+        cp "$SWIFT_DIR/Fonts/"*.ttf "$SWIFT_DIR/Fonts/OFL.txt" "$STAGED/Contents/Resources/Fonts/"
+        cat > "$STAGED/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -197,6 +227,8 @@ EOF
 </dict>
 </plist>
 EOF
+        rm -rf "$BUNDLE" || fail "cannot replace $BUNDLE; remove it by hand and run this again"
+        mv "$STAGED" "$BUNDLE"
         # Launch Services caches icons per bundle, so the new one is registered outright
         LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks"
         LSREGISTER="$LSREGISTER/LaunchServices.framework/Support/lsregister"

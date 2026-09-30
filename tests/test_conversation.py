@@ -1,28 +1,29 @@
-"""Stateless state: commit ordering, image-call dropping, usage tallies, and ephemeral eviction."""
+"""Stateless state: commit ordering, image-call dropping, alias dumps, usage tallies, and ephemeral eviction."""
 
 from types import SimpleNamespace
 
-from minx.core.conversation import StatelessState
+from openai.types.responses import ResponseFunctionToolCall
+
+from minx.core.conversation import StatelessState, dump_item
 
 
-def _response(response_id: str):
-    return SimpleNamespace(id=response_id, output=[])
+def _response(*output):
+    return SimpleNamespace(output=list(output))
 
 
 def test_stateless_commit_appends_sent_then_output():
     state = StatelessState()
     user = {"role": "user", "content": "hi"}
-    state.commit([user], _response("resp_1"))
+    state.commit([user], _response())
     assert state.history == [user]
-    state.commit([{"type": "function_call_output", "call_id": "c1", "output": "x"}],
-                 _response("resp_2"))
+    state.commit([{"type": "function_call_output", "call_id": "c1", "output": "x"}], _response())
     assert len(state.history) == 2
 
 
 def test_stateless_input_is_history_plus_pending():
     state = StatelessState()
     user = {"role": "user", "content": "hi"}
-    state.commit([user], _response("resp_1"))
+    state.commit([user], _response())
     pending = [{"role": "user", "content": "again"}]
     assert state.build_input(pending) == [user, *pending]
     assert state.request_extras() == {"store": False}
@@ -46,13 +47,22 @@ def test_stateless_drops_image_calls_from_history():
     state = StatelessState()
     state.commit(
         [{"role": "user", "content": "draw"}],
-        SimpleNamespace(id="r1", output=[_Item({"type": "message", "id": "m1"}),
-                                         _img("ig1", "AAA")]),
+        _response(_Item({"type": "message", "id": "m1"}), _img("ig1", "AAA")),
     )
     assert not any(i.get("type") == "image_generation_call" for i in state.history)
     assert any(i.get("type") == "message" for i in state.history)
     assert not any(i.get("type") == "image_generation_call"
                    for i in state.build_input([]))
+
+
+def test_a_dumped_item_uses_the_wire_names():
+    # the SDK holds async as async_; resent under that name the API answers 400 (verified live)
+    call = ResponseFunctionToolCall.model_validate({
+        "type": "function_call", "call_id": "c1", "name": "f", "arguments": "{}", "async": False,
+    })
+    dumped = dump_item(call)
+    assert dumped["async"] is False
+    assert "async_" not in dumped
 
 
 def test_usage_counts_round_trips_without_usage_blocks():
@@ -67,7 +77,7 @@ def test_usage_counts_round_trips_without_usage_blocks():
 
 def test_stateless_evicts_ephemeral_output():
     state = StatelessState()
-    state.commit([{"role": "user", "content": "!news"}], _response("r1"))
+    state.commit([{"role": "user", "content": "!news"}], _response())
     state.history.append({"type": "function_call", "call_id": "n1", "name": "fetch_news"})
     state.history.append({"type": "function_call_output", "call_id": "n1",
                           "output": "Title: A\nTitle: B\n" * 100})

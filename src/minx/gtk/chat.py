@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
+from typing import Protocol
 
 from gi.repository import Adw, GLib, Gtk, Pango
 
@@ -31,6 +32,14 @@ _OUTCOMES = {
 }
 
 
+class _Sink(Protocol):
+    """A row a stream grows: fed text as it arrives, finished when the stream ends."""
+
+    def feed(self, text: str, /) -> None: ...
+
+    def finish(self) -> None: ...
+
+
 def outcome_text(outcome: dict, interrupted: bool) -> str:
     """How a finished shell command ended, in the words minx's shell contract uses."""
     kind = outcome.get("type")
@@ -47,6 +56,7 @@ class LineRow(Gtk.Box):
 
     def __init__(self, kind: str, text: str) -> None:
         super().__init__(spacing=6)
+        self.kind = kind
         self._lines = [text]
         icon = _LINE_ICONS.get(kind)
         if icon:
@@ -163,10 +173,14 @@ class ShellRow(Gtk.Box):
         self._output.feed(text)
 
     def finish(self, outcome: dict, interrupted: bool) -> None:
+        self.end(outcome_text(outcome, interrupted))
+
+    def end(self, text: str) -> None:
+        """Stops the spinner beside the last word on how the command ended."""
         self._output.finish()
         self._output.set_visible(bool(self._output.text))
         self._spinner.set_visible(False)
-        self._outcome.set_text(outcome_text(outcome, interrupted))
+        self._outcome.set_text(text)
 
 
 class CitationsRow(Gtk.Box):
@@ -231,6 +245,8 @@ class NoticeRow(Gtk.Box):
 
 
 class DividerRow(Gtk.Box):
+    """A caption between two rules, marking a break in the conversation such as a restart."""
+
     def __init__(self, text: str) -> None:
         super().__init__(spacing=12)
         self.add_css_class("dim-label")
@@ -254,43 +270,43 @@ class ChatView(Gtk.Box):
         self._on_answer = on_answer
         self._on_open = on_open
         self._on_show_stderr = on_show_stderr
-        self._stream: tuple[str, object] | None = None
+        self._stream: tuple[str, _Sink] | None = None
         self._shell: ShellRow | None = None
-        self._last: tuple[str, Gtk.Widget] | None = None
+        self._last: Gtk.Widget | None = None
         self._gates: dict[int, ApprovalBar] = {}
 
-    def _add(self, kind: str, row: Gtk.Widget) -> None:
+    def _add(self, row: Gtk.Widget) -> None:
         self.append(row)
-        self._last = (kind, row)
+        self._last = row
 
     def split(self) -> None:
         """Ends the row a stream was growing; the next text starts a new one."""
         if self._stream is not None:
-            self._stream[1].finish()  # type: ignore[attr-defined]
+            self._stream[1].finish()
             self._stream = None
 
     def user(self, text: str, attachments: list[str] | None = None, command: bool = False) -> None:
         self.split()
-        self._add("user", UserRow(text, attachments or [], command))
+        self._add(UserRow(text, attachments or [], command))
 
     def out(self, kind: str, text: str) -> None:
-        self.split()
-        if kind in _MERGED and self._last is not None and self._last[0] == kind:
-            self._last[1].add_line(text)  # type: ignore[attr-defined]
+        # minx breaks the line before a line of its own, so one arriving mid-stream came from another thread: the stream keeps growing
+        if kind in _MERGED and isinstance(self._last, LineRow) and self._last.kind == kind:
+            self._last.add_line(text)
             return
-        self._add(kind, LineRow(kind, text))
+        self._add(LineRow(kind, text))
 
     def reply(self) -> None:
         self.split()
         view = MarkdownView()
-        self._add("reply", view)
+        self._add(view)
         self._stream = ("reply", view)
 
     def delta(self, text: str) -> None:
         if self._stream is None or self._stream[0] != "reply":
             self.reply()
         assert self._stream is not None
-        self._stream[1].feed(text)  # type: ignore[attr-defined]
+        self._stream[1].feed(text)
 
     def dim(self, kind: str, text: str) -> None:
         if kind == "shell" and self._shell is not None:
@@ -298,31 +314,34 @@ class ChatView(Gtk.Box):
             return
         if self._stream is None or self._stream[0] != kind:
             self.split()
+            row: Gtk.Widget
+            sink: _Sink
             if kind == "reasoning":
-                row: Gtk.Widget = ReasoningRow()
-                sink: object = row.view
+                reasoning = ReasoningRow()
+                row, sink = reasoning, reasoning.view
             elif kind == "code":
-                row = sink = CodeView("", "python3", "code interpreter")
+                code = CodeView("", "python3", "code interpreter")
+                row, sink = code, code
             else:
-                row = sink = TermView()
-            self._add(kind, row)
+                term = TermView()
+                row, sink = term, term
+            self._add(row)
             self._stream = (kind, sink)
-        self._stream[1].feed(text)  # type: ignore[attr-defined]
+        self._stream[1].feed(text)
 
     def block(self, title: str, body: str) -> None:
         self.split()
-        self._add("block", BlockRow(title, body))
+        self._add(BlockRow(title, body))
 
     def confirm(self, gate_id: int, prompt: str, choices: list[str]) -> None:
         self.split()
         bar = ApprovalBar(prompt, choices, lambda value: self._on_answer(gate_id, value))
         self._gates[gate_id] = bar
-        last = self._last[1] if self._last is not None else None
+        last = self._last
         if isinstance(last, BlockRow) and not last.gated:
             last.attach(bar)
-            self._last = ("gate", last)
         else:
-            self._add("gate", bar)
+            self._add(bar)
 
     def confirm_end(self, gate_id: int, value: str) -> None:
         bar = self._gates.pop(gate_id, None)
@@ -337,31 +356,37 @@ class ChatView(Gtk.Box):
 
     def citations(self, urls: list[dict], files: list[str]) -> None:
         self.split()
-        self._add("citations", CitationsRow(urls, files))
+        self._add(CitationsRow(urls, files))
 
     def image(self, path: str) -> None:
         self.split()
-        self._add("image", ImageRow(path, self._on_open))
+        self._add(ImageRow(path, self._on_open))
 
     def shell_start(self, command: str) -> None:
         self.split()
         self._shell = ShellRow(command)
-        self._add("shell", self._shell)
+        self._add(self._shell)
 
     def shell_end(self, outcome: dict, interrupted: bool) -> None:
         if self._shell is not None:
             self._shell.finish(outcome, interrupted)
             self._shell = None
 
+    def end_shell(self) -> None:
+        """minx exited, so a command still shown running will never report its end."""
+        if self._shell is not None:
+            self._shell.end("minx exited")
+            self._shell = None
+
     def stderr_notice(self) -> None:
-        if self._last is not None and self._last[0] == "notice":
-            self._last[1].bump()  # type: ignore[attr-defined]
+        if isinstance(self._last, NoticeRow):
+            self._last.bump()
             return
-        self._add("notice", NoticeRow(self._on_show_stderr))
+        self._add(NoticeRow(self._on_show_stderr))
 
     def divider(self, text: str) -> None:
         self.split()
-        self._add("divider", DividerRow(text))
+        self._add(DividerRow(text))
 
 
 class ChatScroller(Gtk.Overlay):

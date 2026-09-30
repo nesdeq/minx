@@ -55,10 +55,11 @@ func protocolChecks(_ t: Tester) {
 
     t.test("hello carries the vocabularies") {
         guard case let .hello(hello) = event(
-            #"{"ev":"hello","minx_version":"0.5.0","default_model":"gpt-5.6-luna","models":["a","b"],"#
-                + #""model_data_verified":"2026-08-30","default_instructions":"be terse","#
+            #"{"ev":"hello","minx_version":"0.5.0","default_model":"gpt-6-luna","models":["a","b"],"#
+                + #""model_data_verified":"2026-09-30","default_instructions":"be terse","#
                 + #""vocab":{"effort":["low","high"],"tool_keys":["shell"]}}"#
         ) else { return t.fail("not hello") }
+        t.equal(hello.defaultModel, "gpt-6-luna")
         t.equal(hello.minxVersion, "0.5.0")
         t.equal(hello.models, ["a", "b"])
         t.equal(hello.values("effort"), ["low", "high"])
@@ -67,7 +68,7 @@ func protocolChecks(_ t: Tester) {
     }
 
     t.test("the idle snapshot is read whole") {
-        let line = #"{"ev":"idle","id":3,"state":{"model":"gpt-5.6-luna","effort":"high","#
+        let line = #"{"ev":"idle","id":3,"state":{"model":"gpt-6-luna","effort":"high","#
             + #""verbosity":null,"temperature":0.5,"top_p":null,"max_output_tokens":1000,"#
             + #""tool_choice":"auto","parallel_tool_calls":false,"cache_retention":"24h","#
             + #""cache_key":"minx-abc","enabled_tools":["functions","shell"],"#
@@ -79,14 +80,14 @@ func protocolChecks(_ t: Tester) {
             + #""log_path":"/out/log.jsonl","yes":true,"auto":false,"stall_notice_seconds":5.0,"#
             + #""auto_compact_threshold":0.8,"memory_dir":"/home/.minx","memory_user":"u","#
             + #""memory_digest":"- a fact","usertools":true,"user_tools":["weather"],"#
-            + #""history_items":4,"context_tokens":1234,"context_window":null,"priced":true,"#
-            + #""attachments":[],"usage":{"calls":2,"summary":"2 API calls"},"#
+            + #""history_items":4,"context_tokens":1234,"context_window":null,"#
+            + #""attachments":[],"usage":{"summary":"2 API calls"},"#
             + #""jobs":[{"id":1,"status":"running, 3s","running":true,"commands":["sleep 60"],"#
             + #""log":"/out/j.log"}]}}"#
         guard case let .idle(id, state) = event(line) else { return t.fail("not idle") }
         t.equal(id, 3)
         t.isTrue(state.started)
-        t.equal(state.model, "gpt-5.6-luna")
+        t.equal(state.model, "gpt-6-luna")
         t.isNil(state.verbosity)
         t.equal(state.temperature, 0.5)
         t.equal(state.maxOutputTokens, 1000)
@@ -102,15 +103,27 @@ func protocolChecks(_ t: Tester) {
         t.isNil(state.contextWindow)
         t.equal(state.usage.summary, "2 API calls")
         t.equal(state.jobs.first?.commands, ["sleep 60"])
-        t.equal(state.headline, "gpt-5.6-luna · effort high · approving y/N gates")
+        t.isTrue(state.jobs.first?.running == true)
+        t.equal(state.headline, "gpt-6-luna · effort high · approving y/N gates")
     }
 
-    t.test("an empty snapshot is the state before startup") {
-        guard case let .idle(_, state) = event(#"{"ev":"idle","id":null,"state":{}}"#) else {
+    t.test("only the placeholder before minx's first snapshot is not started") {
+        // minx sends a snapshot only once it has started, so every decoded one is
+        t.isTrue(!StateSnapshot().started)
+        t.equal(StateSnapshot().headline, " · effort model default")
+        guard case let .idle(_, state) = event(#"{"ev":"idle","id":null,"state":{"model":"m"}}"#) else {
             return t.fail("not idle")
         }
-        t.isTrue(!state.started)
-        t.equal(state.headline, " · effort model default")
+        t.isTrue(state.started)
+    }
+
+    t.test("numbers read as Int only when they are one exactly") {
+        t.equal(JSONValue.number(3).int, 3)
+        t.equal(JSONValue.number(-130).int, -130)
+        t.isNil(JSONValue.number(2.5).int)
+        t.isNil(JSONValue.number(1e300).int)  // past Int's range, where Int(_:) traps
+        t.isNil(JSONValue.number(.infinity).int)
+        t.isNil(JSONValue.string("3").int)
     }
 
     t.test("query results carry their data") {
@@ -169,5 +182,14 @@ func protocolChecks(_ t: Tester) {
                 "/mcp add docs https://x approve never")
         t.equal(Command.removeServer("my docs"), "/mcp rm 'my docs'")
         t.equal(Command.quote(""), "''")
+        t.equal(Command.stopJob(3), "/jobs stop 3")
+    }
+
+    t.test("a restart leaves out the prompt already sent") {
+        t.equal(Switches.withoutPrompt(["--prompt", "hi", "--effort", "low"]), ["--effort", "low"])
+        t.equal(Switches.withoutPrompt(["--effort", "low", "--prompt=hi there"]), ["--effort", "low"])
+        t.equal(Switches.withoutPrompt(["--prompt", "-5 apples", "--stats"]), ["--stats"])
+        t.equal(Switches.withoutPrompt(["--system=--prompt", "--stats"]), ["--system=--prompt", "--stats"])
+        t.equal(Switches.withoutPrompt([]), [])
     }
 }

@@ -1,9 +1,9 @@
 import Darwin
 import Foundation
 
-/// One minx process: events and stderr in, requests out, SIGINT for Stop.
+/// One minx process: events and stderr in, requests out, SIGINT for Stop, SIGKILL for Force Quit.
 public final class Backend {
-    // -I keeps the working directory off sys.path, so nothing there can shadow minx
+    // run under -I, so no PYTHON* variable, user site-packages or working directory reaches the bridge
     public static let boot = "from minx.bridge import main; main()"
     public static let requestFD: Int32 = 3
     public static let eventFD: Int32 = 4
@@ -23,6 +23,8 @@ public final class Backend {
     private var pending: Set<String> = []
     private let lock = NSLock()
     private let writer = DispatchQueue(label: "local.minx.requests")
+    private let echoLock = NSLock()  // guards terminal for both reader threads, apart from lock, so a stalled terminal never stalls running
+    private var terminal = TermFilter()
 
     public init(python: String, arguments: [String], environment: [String: String],
                 notify: DispatchQueue = .main, program: String = Backend.boot) {
@@ -86,8 +88,8 @@ public final class Backend {
         }
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)
-        // its own session, so Stop reaches minx and its children, as Ctrl+C does
-        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID))
+        // its own session, so Stop reaches minx and its children; any descriptor not handed over above, the instance lock among them, closes at exec
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
         defer {
             posix_spawn_file_actions_destroy(&actions)
             posix_spawnattr_destroy(&attributes)
@@ -138,8 +140,17 @@ public final class Backend {
 
     /// Ctrl+C for the minx process group.
     public func interrupt() {
+        deliver(SIGINT)
+    }
+
+    /// SIGKILL for the minx process group, for a minx that no longer answers Ctrl+C.
+    public func kill() {
+        deliver(SIGKILL)
+    }
+
+    private func deliver(_ signal: Int32) {
         guard pid > 0, running else { return }
-        killpg(pid, SIGINT)
+        killpg(pid, signal)
     }
 
     /// EOF to the bridge: minx leaves its REPL, flushes memory, and exits.
@@ -158,7 +169,8 @@ public final class Backend {
             guard let self else { return }
             if let event = MinxEvent(line: data) {
                 notify.async { self.onEvent?(event) }
-            } else {
+            } else if (try? JSONValue.parse(data)) == nil {
+                // only a line that is not JSON is a fault; an event this window does not know is skipped, as in the GTK window
                 let text = String(decoding: data, as: UTF8.self)
                     .trimmingCharacters(in: .newlines)
                 report("[minx] unreadable event: \(text)\n")
@@ -190,8 +202,12 @@ public final class Backend {
                         onData(Data(line))
                     }
                 } else {
-                    onData(held)
-                    held.removeAll(keepingCapacity: true)
+                    // whole characters only: one split across reads would decode as replacement marks
+                    let whole = wholeUTF8Prefix(Array(held))
+                    if whole > 0 {
+                        onData(Data(held.prefix(whole)))
+                        held.removeFirst(whole)
+                    }
                 }
             }
             if !held.isEmpty { onData(held) }
@@ -216,11 +232,30 @@ public final class Backend {
 
     private func report(_ text: String) {
         guard !text.isEmpty else { return }
-        FileHandle.standardError.write(Data(text.utf8))  // a shell launch still sees minx's stderr
+        echoLock.lock()
+        echo(terminal.feed(text))  // a shell launch still sees minx's stderr
+        echoLock.unlock()
         notify.async { self.onDiagnostic?(text) }
     }
 
+    /// Mirrors minx's stderr to a launching terminal, escapes and controls dropped, since model text can ride it.
+    private func echo(_ ops: [TermOp]) {
+        let text = ops.map { op -> String in
+            switch op {
+            case let .text(value): return value
+            case .carriageReturn: return "\r"
+            }
+        }.joined()
+        guard !text.isEmpty else { return }
+        try? FileHandle.standardError.write(contentsOf: Data(text.utf8))  // a terminal gone away must not stop the window reading minx
+    }
+
     private func finish(_ part: String) {
+        if part == "diagnostics" {
+            echoLock.lock()
+            echo(terminal.finish())  // an escape stderr ended inside is let go as text
+            echoLock.unlock()
+        }
         lock.lock()
         pending.remove(part)
         let done = pending.isEmpty

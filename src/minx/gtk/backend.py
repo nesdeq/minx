@@ -19,14 +19,15 @@ gi.require_version("GioUnix", "2.0")
 from gi.repository import Gio, GioUnix, GLib, GObject  # noqa: E402
 
 import minx  # noqa: E402
+from minx.gtk.termtext import TermFilter  # noqa: E402
 
-# -c puts the working directory first on sys.path; the bootstrap swaps in this package's root instead
-BOOT = "import sys; sys.path[0] = sys.argv.pop(1); from minx.bridge import main; main()"
+# run under -I, so no PYTHON* variable, user site-packages or working directory reaches the bridge; this package's root goes first
+BOOT = "import sys; sys.path.insert(0, sys.argv.pop(1)); from minx.bridge import main; main()"
 SOURCE_ROOT = str(Path(minx.__file__).resolve().parent.parent)
 
 
 class Backend(GObject.Object):
-    """One minx process: events and stderr in, requests out, SIGINT for Stop."""
+    """One minx process: events and stderr in, requests out, SIGINT for Stop, SIGKILL for Force Quit."""
 
     __gsignals__: ClassVar[dict[str, tuple]] = {
         "event": (GObject.SignalFlags.RUN_FIRST, None, (object,)),
@@ -43,6 +44,7 @@ class Backend(GObject.Object):
         self._pending: set[str] = set()
         self._code = 0
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self._terminal = TermFilter()
 
     @property
     def running(self) -> bool:
@@ -55,14 +57,14 @@ class Backend(GObject.Object):
         error_r, error_w = os.pipe()
         try:
             self._proc = subprocess.Popen(
-                [self.python, "-c", BOOT, SOURCE_ROOT, str(request_r), str(event_w), *self._argv],
+                [self.python, "-I", "-c", BOOT, SOURCE_ROOT, str(request_r), str(event_w), *self._argv],
                 stdin=subprocess.DEVNULL,  # a command minx runs must never read the protocol
                 stdout=error_w,
                 stderr=error_w,
                 pass_fds=(request_r, event_w),
                 start_new_session=True,  # its own group: Stop reaches minx and its children, as Ctrl+C does
             )
-        except OSError:
+        except BaseException:
             for fd in (request_w, event_r, error_r):
                 os.close(fd)
             raise
@@ -89,9 +91,16 @@ class Backend(GObject.Object):
 
     def interrupt(self) -> None:
         """Ctrl+C for the minx process group."""
+        self._signal(signal.SIGINT)
+
+    def kill(self) -> None:
+        """SIGKILL for the minx process group, for a minx that no longer answers Ctrl+C."""
+        self._signal(signal.SIGKILL)
+
+    def _signal(self, sig: signal.Signals) -> None:
         if self._proc is not None and self.running:
             try:
-                os.killpg(self._proc.pid, signal.SIGINT)
+                os.killpg(self._proc.pid, sig)
             except ProcessLookupError:
                 pass
 
@@ -128,6 +137,7 @@ class Backend(GObject.Object):
             data = b""
         if not data:
             self._report(self._decoder.decode(b"", final=True))
+            self._echo(self._terminal.finish())
             stream.close()
             self._finish("stderr")
             return
@@ -137,10 +147,19 @@ class Backend(GObject.Object):
     def _report(self, text: str) -> None:
         if not text:
             return
-        if sys.stderr is not None:
-            sys.stderr.write(text)  # a terminal launch sees minx's stderr as it always did
-            sys.stderr.flush()
+        self._echo(self._terminal.feed(text))
         self.emit("stderr", text)
+
+    @staticmethod
+    def _echo(ops: list[tuple[str, str]]) -> None:
+        """Mirrors minx's stderr to a launching terminal, escapes and controls dropped, since model text can ride it."""
+        if sys.stderr is None or not ops:
+            return
+        try:
+            sys.stderr.write("".join("\r" if op == "cr" else text for op, text in ops))
+            sys.stderr.flush()
+        except (OSError, ValueError):
+            pass  # a terminal that went away must not stop the window reading minx
 
     def _on_exit(self, pid: int, status: int) -> None:
         self._code = os.waitstatus_to_exitcode(status)

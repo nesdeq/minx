@@ -5,15 +5,14 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-# CSI, the string commands (OSC DCS SOS PM APC) through their terminator, and the short escapes
+# CSI, the string commands (OSC DCS SOS PM APC) through their terminator within the line, and the short escapes
 _ESCAPE_RE = re.compile(
     r"\x1b\[[0-?]*[ -/]*[@-~]"
-    r"|\x1b[\]PX^_].*?(?:\x07|\x1b\\)"
-    r"|\x1b[ -/]*[0-OQ-WYZ\\`a-~]",
-    re.DOTALL,
+    r"|\x1b[\]PX^_][^\n]*?(?:\x07|\x1b\\)"
+    r"|\x1b[ -/]*[0-OQ-WYZ\\`a-~]"
 )
-# what an escape cut off by the end of a chunk can still grow into
-_PARTIAL_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*|[\]PX^_].*|[ -/]*)", re.DOTALL)
+# what an escape cut off by the end of a chunk can still grow into; a line break ends a string command's claim, so its text shows
+_PARTIAL_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*|[\]PX^_][^\n]*|[ -/]*)")
 # minx's ui.strip_controls set, in escapes so this source cannot be reordered either
 _CONTROL_RE = re.compile(
     "[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f"

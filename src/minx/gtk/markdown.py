@@ -1,4 +1,4 @@
-"""Markdown as native widgets, re-rendered block by block while a reply streams."""
+"""Markdown as native widgets, re-parsed from the last block and re-rendered block by block while a reply streams."""
 
 from __future__ import annotations
 
@@ -123,6 +123,7 @@ class MarkdownView(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.add_css_class("document")
         self._text = text
+        self._parse = markup.IncrementalParse()
         self._blocks: list[tuple[tuple, _Block]] = []
         self._scheduled = False
         self._monospace = monospace_family()
@@ -172,21 +173,22 @@ class MarkdownView(Gtk.Box):
 
     def _render(self) -> None:
         self._scheduled = False
-        nodes = markup.parse(self._text)
-        signatures = [markup.signature(node) for node in nodes]
+        # closed blocks come back with the same signature objects, so comparing them costs next to nothing
+        parsed = self._parse.blocks(self._text)
         keep = 0
-        shared = min(len(nodes), len(self._blocks))
-        while keep < shared and self._blocks[keep][0] == signatures[keep]:
+        shared = min(len(parsed), len(self._blocks))
+        while keep < shared and self._blocks[keep][0] == parsed[keep][1]:
             keep += 1
         if keep < shared and keep == len(self._blocks) - 1:
             block = self._blocks[keep][1]
-            if block.update is not None and block.update(nodes[keep]):
-                self._blocks[keep] = (signatures[keep], block)
+            node, sig = parsed[keep]
+            if block.update is not None and block.update(node):
+                self._blocks[keep] = (sig, block)
                 keep += 1
         for _, block in self._blocks[keep:]:
             self.remove(block.widget)
         del self._blocks[keep:]
-        for node, sig in zip(nodes[keep:], signatures[keep:], strict=True):
+        for node, sig in parsed[keep:]:
             block = build(node, self._monospace)
             self.append(block.widget)
             self._blocks.append((sig, block))

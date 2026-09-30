@@ -22,8 +22,6 @@ _EOF = object()
 _REASONING_DELTA = "response.reasoning_summary_text.delta"
 _CODE_DELTA = "response.code_interpreter_call_code.delta"
 
-_SIGINT_EXIT = 128 + int(signal.SIGINT)
-
 
 def take(inbox: queue.Queue):
     """Next item; the end marker stays queued so every later reader sees it too."""
@@ -70,28 +68,37 @@ class Inbox:
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self) -> None:
-        with os.fdopen(self._fd, "rb") as stream:
-            for raw in stream:
-                try:
-                    message = json.loads(raw)
-                except ValueError:
-                    continue
-                if not isinstance(message, dict):
-                    continue
-                op = message.get("op")
-                if op == "line":
-                    self.lines.put(message)
-                elif op == "answer":
-                    self.answers.put(message)
-                elif op == "query":
-                    threading.Thread(
-                        target=self._session.answer_query, args=(message,), daemon=True
-                    ).start()
-        self._session.closing = True  # no further request or tool run from here on
-        self.lines.put(_EOF)
-        self.answers.put(_EOF)
-        if self._session.busy:
-            os.kill(os.getpid(), signal.SIGINT)  # breaks whatever blocks now; the closing guards end the rest
+        try:
+            with os.fdopen(self._fd, "rb") as stream:
+                for raw in stream:
+                    try:
+                        self._route(raw)
+                    except Exception as exc:
+                        # one bad request must not end the reading, or the session would never learn the GUI closed
+                        print(f"minx bridge: request skipped ({type(exc).__name__}: {exc})", file=sys.stderr)
+        finally:
+            self._session.closing = True  # no further request or tool run from here on
+            self.lines.put(_EOF)
+            self.answers.put(_EOF)
+            main = threading.main_thread().ident
+            if self._session.busy and main is not None:
+                # at the main thread, whose blocking wait only a signal delivered to it breaks; the closing guards end the rest
+                signal.pthread_kill(main, signal.SIGINT)
+
+    def _route(self, raw: bytes) -> None:
+        try:
+            message = json.loads(raw)
+        except ValueError:
+            return
+        if not isinstance(message, dict):
+            return
+        op = message.get("op")
+        if op == "line":
+            self.lines.put(message)
+        elif op == "answer":
+            self.answers.put(message)
+        elif op == "query":
+            threading.Thread(target=self._session.answer_query, args=(message,), daemon=True).start()
 
 
 class Session:
@@ -141,7 +148,7 @@ class Session:
         self.channel.emit("dim", kind=kind, text=text)
 
     def show_block(self, body: str, title: str) -> None:
-        self.channel.emit("block", title=ui.strip_controls(title), body=ui.strip_controls(body))
+        self.channel.emit("block", title=ui.reveal_controls(title), body=ui.reveal_controls(body))
 
     def confirm(self, prompt: str, auto_yes: bool = False) -> bool:
         if auto_yes:
@@ -205,15 +212,16 @@ class Session:
         self.busy = True
         self.channel.emit("busy", id=self.request_id)
         history = sys.modules.get("readline")
-        if message.get("history") and history is not None and text.strip():
-            history.add_history(text.strip())
+        entry = text.strip()
+        # readline's history file holds one line per entry, so a multi-line message would come back as several
+        if message.get("history") and history is not None and entry and "\n" not in entry:
+            history.add_history(entry)
         return text
 
     def snapshot(self) -> dict:
         """Everything the GUI shows about the session, as plain JSON."""
         repl = self.repl
-        if repl is None:
-            return {}
+        assert repl is not None  # input() asks for it, and runs only once the banner has handed the session over
         s = repl.settings
         if not repl.attachments:
             self.attachment_names.clear()  # sent with the last message
@@ -267,20 +275,8 @@ class Session:
             "history_items": len(repl.state.history),
             "context_tokens": repl.last_context_tokens,
             "context_window": settings.window_for(s.model),
-            "priced": settings.price_for(s.model) is not None,
             "attachments": list(self.attachment_names),
-            "usage": {
-                "calls": usage.calls,
-                "input_tokens": usage.input_tokens,
-                "cached_tokens": usage.cached_tokens,
-                "output_tokens": usage.output_tokens,
-                "reasoning_tokens": usage.reasoning_tokens,
-                "web_calls": usage.web_calls,
-                "images": usage.images,
-                "cost": usage.cost,
-                "cost_complete": usage.cost_complete,
-                "summary": usage.summary(),
-            },
+            "usage": {"summary": usage.summary()},
             "jobs": self.job_list(),
         }
 
@@ -302,9 +298,18 @@ class Session:
         name, arg = message.get("name"), message.get("arg")
         try:
             if name == "memory_list":
-                data: object = memory.list_entries()
+                entries = memory.list_entries()
+                if entries and entries[0].startswith("error:"):
+                    self._failed(message, entries[0])
+                    return
+                # entries can be model or web text; job logs stay raw for the window's own terminal filter
+                data: object = [ui.strip_controls(entry) for entry in entries]
             elif name == "memory_search":
-                data = memory.tool_search(str(arg or ""), None)
+                found = memory.tool_search(str(arg or ""), None)
+                if found.startswith("error:"):
+                    self._failed(message, found)
+                    return
+                data = ui.strip_controls(found)
             elif name == "jobs":
                 data = self.job_list()
             elif name == "job_log":
@@ -315,9 +320,13 @@ class Session:
             else:
                 raise ValueError(f"unknown query {name!r}")
         except Exception as exc:
-            self.channel.emit("result", id=message.get("id"), ok=False, data=f"{type(exc).__name__}: {exc}")
+            self._failed(message, f"{type(exc).__name__}: {exc}")
             return
         self.channel.emit("result", id=message.get("id"), ok=True, data=data)
+
+    def _failed(self, message: dict, text: str) -> None:
+        """A query's failure, as a failure: memory answers its own errors as "error:" text, which must not arrive as data."""
+        self.channel.emit("result", id=message.get("id"), ok=False, data=text.removeprefix("error: "))
 
     def render_stream(self, original):
         """Tags each stream event so dim text knows its source, and announces saved images."""
@@ -466,7 +475,7 @@ class Session:
         for kind in ("status", "info", "plain", "warn", "error"):
             setattr(ui, kind, functools.partial(self.out, kind))
         ui._line = functools.partial(self.out, "line")
-        ui._raw = self.raw
+        ui._raw = self.raw  # every ui writer that calls it is bound here; one added later arrives as a line, not on the stderr pipe
         ui.ensure_line_start = self.split
         ui.newline = self.split
         ui.rule = lambda: None
@@ -532,4 +541,4 @@ def main() -> None:
     try:
         cli.main(sys.argv[3:])
     except KeyboardInterrupt:
-        sys.exit(_SIGINT_EXIT)
+        sys.exit(executors.SIGINT_EXIT)

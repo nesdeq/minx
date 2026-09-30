@@ -5,18 +5,38 @@ import stat
 from types import SimpleNamespace
 
 import httpx2
-from openai import APIError
+from openai import APIError, APIStatusError
 
 from minx import commands, memory
+from minx.core import engine
 from minx.core.conversation import SessionUsage, StatelessState
 from minx.settings import DEFAULT_MODEL, MODEL_DATA_VERIFIED, Settings
+
+
+class _Models:
+    """models.retrieve as the API answers it: any id but the unknown ones."""
+
+    def __init__(self, unknown=()):
+        self.unknown = set(unknown)
+        self.asked: list[str] = []
+
+    def retrieve(self, model):
+        self.asked.append(model)
+        if model in self.unknown:
+            request = httpx2.Request("GET", f"https://api.openai.com/v1/models/{model}")
+            raise APIStatusError("not found", response=httpx2.Response(404, request=request), body=None)
+
+
+def _warnings(out: str) -> list[str]:
+    """The warning lines ui.warn printed, each starting with its "! " mark."""
+    return [line for line in out.splitlines() if line.startswith("! ")]
 
 
 def _repl(state=None):
     return SimpleNamespace(
         settings=Settings(),
         state=state or StatelessState(),
-        client=None,
+        client=SimpleNamespace(models=_Models()),
         transcript=[],
         attachments=[],
         usage=SessionUsage(),
@@ -96,7 +116,7 @@ def test_set_refuses_nonfinite_and_out_of_range_numbers(capsys):
     assert repl.settings.auto_compact_threshold == defaults.auto_compact_threshold
     assert repl.settings.stall_notice_seconds == defaults.stall_notice_seconds
     assert repl.settings.temperature is None and repl.settings.top_p is None
-    assert capsys.readouterr().out.count("!") >= 6
+    assert len(_warnings(capsys.readouterr().out)) == 6  # one warning per refused line
 
 
 # -- choice and bool setters --------------------------------------------------
@@ -145,6 +165,21 @@ def test_model_switch_notes_missing_data(capsys):
     assert repl.settings.model == "mystery-9000"
     out = capsys.readouterr().out
     assert "no local price data" in out and "no context-window data" in out
+
+
+def test_a_model_the_api_does_not_have_is_never_switched_to(capsys):
+    # switched and saved, a typo would fail every turn and the next start with it
+    repl = _repl()
+    repl.client.models.unknown = {"gpt-5.5-typo", "gpt-image-typo"}
+    commands.handle(repl, "/model gpt-5.5-typo")
+    assert repl.settings.model == Settings().model
+    commands.handle(repl, "/image model gpt-image-typo")
+    assert repl.settings.image.model is None
+    out = capsys.readouterr().out
+    assert out.count("the API has no model") == 2
+    commands.handle(repl, "/image model gpt-image-2")
+    assert repl.settings.image.model == "gpt-image-2"
+    assert repl.client.models.asked == ["gpt-5.5-typo", "gpt-image-typo", "gpt-image-2"]
 
 
 # -- /set validation table -----------------------------------------------------
@@ -212,13 +247,16 @@ def test_set_rejects_bad_values(capsys):
     assert s.web_context_size == defaults.web_context_size
     assert s.parallel_tool_calls == defaults.parallel_tool_calls
     assert s.temperature == defaults.temperature
-    assert capsys.readouterr().out.count("!") >= 8  # every one warned
+    assert len(_warnings(capsys.readouterr().out)) == 8  # every one warned, once
 
 
-def test_set_warns_when_sampling_is_ignored(capsys):
+def test_set_warns_when_sampling_is_not_sent(capsys):
     repl = _repl()  # default effort xhigh: temperature will not be sent
     commands.handle(repl, "/set temperature 0.5")
-    assert "honored only at reasoning effort none" in capsys.readouterr().out
+    assert "temperature is sent only at reasoning effort none" in capsys.readouterr().out
+    commands.handle(repl, "/effort off")  # the model default is a reasoning effort too, which rejects sampling
+    commands.handle(repl, "/set top_p 0.5")
+    assert "top_p is sent only at reasoning effort none" in capsys.readouterr().out
 
 
 # -- tools --------------------------------------------------------------------
@@ -249,6 +287,31 @@ def test_tool_rm_unknown_usertool_warns(capsys):
     assert "no user tool" in capsys.readouterr().out
 
 
+def test_tool_takes_only_on_or_off(capsys):
+    # anything but "off" once meant on
+    repl = _repl()
+    before = set(repl.settings.enabled_tools)
+    for line in ("/tool code_interpreter maybe", "/tool shell off now"):
+        commands.handle(repl, line)
+    assert repl.settings.enabled_tools == before
+    assert capsys.readouterr().out.count("usage: /tool") == 2
+
+
+def test_tool_says_when_nothing_changed(capsys):
+    repl = _repl()
+    commands.handle(repl, "/tool shell on")  # on by default
+    out = capsys.readouterr().out
+    assert "shell is already on; nothing changed" in out and "cache resets" not in out
+
+
+def test_toggles_warn_on_a_junk_argument(capsys):
+    repl = _repl()
+    for command in ("stats", "reasoning", "json"):
+        commands.handle(repl, f"/{command} maybe")
+        assert f"usage: /{command} [on|off]" in capsys.readouterr().out
+    assert repl.settings.stats is False and repl.settings.show_reasoning is False and repl.settings.log_json is False
+
+
 # -- image --------------------------------------------------------------------
 
 
@@ -276,7 +339,7 @@ def test_image_rejects_bad_input(capsys):
     assert img.size == "auto"
     commands.handle(repl, "/image sharpness max")
     commands.handle(repl, "/image justonearg")
-    assert capsys.readouterr().out.count("!") == 3
+    assert len(_warnings(capsys.readouterr().out)) == 3
 
 
 # -- mcp and files --------------------------------------------------------------
@@ -293,11 +356,49 @@ def test_mcp_add_and_rm():
     assert "mcp" not in repl.settings.enabled_tools
 
 
+def test_mcp_add_refuses_empty_parts_and_keeps_labels_unique(capsys):
+    repl = _repl()
+    commands.handle(repl, '/mcp add "" https://x')
+    commands.handle(repl, '/mcp add lab ""')
+    assert repl.settings.mcp_servers == []
+    assert capsys.readouterr().out.count("usage: /mcp") == 2
+    commands.handle(repl, "/mcp add lab https://a")
+    commands.handle(repl, "/mcp add lab https://b")
+    assert [(s.label, s.url) for s in repl.settings.mcp_servers] == [("lab", "https://b")]
+    assert "labels are unique" in capsys.readouterr().out
+
+
+def test_mcp_rm_of_an_unknown_label_warns(capsys):
+    repl = _repl()
+    commands.handle(repl, "/mcp rm ghost")
+    assert "! no MCP server labeled 'ghost'" in capsys.readouterr().out
+
+
 def test_files_store_attaches():
     repl = _repl()
     commands.handle(repl, "/files store vs_9")
     assert repl.settings.vector_store_ids == ["vs_9"]
     assert "file_search" in repl.settings.enabled_tools
+    commands.handle(repl, "/files store vs_9")
+    assert repl.settings.vector_store_ids == ["vs_9"]  # the tool would carry it twice
+
+
+def test_set_max_output_tokens_holds_the_apis_floor(capsys):
+    repl = _repl()
+    commands.handle(repl, "/set max_output_tokens 15")
+    assert repl.settings.max_output_tokens is None
+    assert "at least 16, the API's own floor" in capsys.readouterr().out
+
+
+def test_range_messages_say_the_range():
+    import pytest
+
+    from minx.settings import bounded_float
+
+    with pytest.raises(ValueError, match="from 0 to 2"):
+        bounded_float(3.0, 0.0, 2.0, "temperature")
+    with pytest.raises(ValueError, match="of at least 0"):
+        bounded_float(-1.0, 0.0, None, "stall_notice")
 
 
 # -- memory -------------------------------------------------------------------
@@ -322,7 +423,35 @@ def test_memory_subcommands_route(monkeypatch, capsys):
     commands.handle(repl, "/memory search tea")
     commands.handle(repl, "/memory list")
     out = capsys.readouterr().out
-    assert "hit tea" in out and "one" in out and "digest updated" in out
+    assert "hit tea" in out and "one" in out and "digest reloaded (digest changed" in out
+    commands.handle(repl, "/memory reload")
+    assert "digest reloaded; unchanged" in capsys.readouterr().out  # the same bytes cost no cache
+
+
+def test_memory_failures_read_as_failures(monkeypatch, capsys):
+    class _Failing(_FakeBackend):
+        def save(self, text, core, replaces=None):
+            raise RuntimeError("embedding endpoint down")
+
+    monkeypatch.setattr(memory, "_backend", _Failing())
+    repl = _repl()
+    commands.handle(repl, "/memory core name is Q")
+    out = capsys.readouterr().out
+    assert "! error: memory save failed" in out
+    assert "digest changed" not in out  # nothing changed, so nothing is claimed
+
+
+def test_a_core_save_says_the_digest_changed_only_when_it_did(monkeypatch, capsys):
+    monkeypatch.setattr(memory, "_backend", _FakeBackend())
+    repl = _repl()
+    memory.set_digest_listener(lambda text: setattr(repl.settings, "memory_digest", text))
+    try:
+        commands.handle(repl, "/memory core name is Q")
+        assert "(digest changed" in capsys.readouterr().out
+        commands.handle(repl, "/memory core name is Q")
+        assert "digest changed" not in capsys.readouterr().out  # the listener pushed the same digest again
+    finally:
+        memory.set_digest_listener(None)
 
 
 def test_remember_routes_to_add(monkeypatch):
@@ -407,6 +536,25 @@ def test_save_named_writes_where_told_and_never_asks_the_model(tmp_path):
     assert repl.client.sent == {}  # no naming call for a named save
 
 
+def test_save_named_never_overwrites_and_says_where_it_went(tmp_path, capsys):
+    repl = _saving_repl(tmp_path)
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "notes.md").write_text("the user's own notes\n")
+    commands.handle(repl, "/save notes.md")
+    assert (tmp_path / "out" / "notes.md").read_text() == "the user's own notes\n"
+    assert (tmp_path / "out" / "notes-2.md").read_text() == "the last reply\n"
+    assert "(notes.md was taken)" in capsys.readouterr().out
+
+
+def test_a_model_stem_is_only_as_long_as_the_filesystem_takes(tmp_path):
+    from minx.core import content
+
+    repl = _saving_repl(tmp_path, _NamingClient(stem="word " * 400))
+    commands.handle(repl, "/save")
+    [saved] = (tmp_path / "out").iterdir()
+    assert len(saved.name.encode()) <= content.name_max(tmp_path)
+
+
 def test_save_with_no_reply_yet_warns(tmp_path, capsys):
     repl = _saving_repl(tmp_path)
     repl.transcript = [("you", "hi")]
@@ -469,11 +617,16 @@ def test_json_toggle_and_id(capsys):
 # -- the read-only reporters ---------------------------------------------------
 
 
-def test_help_lists_every_registered_command(capsys):
+def test_help_lists_every_registered_command_and_no_other(capsys):
     commands.handle(_repl(), "/help")
-    out = capsys.readouterr().out
-    for name in commands._COMMANDS:
-        assert f"/{name}" in out, name
+    listed = {
+        token.rstrip(",").removeprefix("/")
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("/")
+        for token in line.split("  ")[0].split()
+        if token.startswith("/")
+    }
+    assert listed == set(commands._COMMANDS)  # a substring match would let /tool stand in for /tools
 
 
 def test_tools_marks_each_group_and_notes_what_it_still_needs(capsys):
@@ -501,6 +654,7 @@ def test_usage_prints_the_session_totals(capsys):
     commands.handle(repl, "/usage")
     out = capsys.readouterr().out
     assert "1 API calls" in out and "web 2" in out and "(partial)" in out
+    assert "memory's own calls" in out and "not counted" in out  # mem0 bills through its own clients
 
 
 # -- files and attachments -----------------------------------------------------
@@ -567,9 +721,23 @@ def test_jobs_by_id_shows_the_log_and_warns_on_a_bad_id(monkeypatch, capsys):
     monkeypatch.setattr(commands.jobs, "read_log", lambda j: "")
     commands.handle(repl, "/jobs 4")
     assert "(no output yet)" in capsys.readouterr().out
-    for bad in ("/jobs 99", "/jobs later"):
+    for bad in ("/jobs 99", "/jobs later", "/jobs stop 99"):
         commands.handle(repl, bad)
         assert "no job" in capsys.readouterr().out
+    commands.handle(repl, "/jobs 4 5")
+    assert "usage: /jobs [id | stop <id>]" in capsys.readouterr().out
+
+
+def test_jobs_stop_ends_a_running_job_and_says_when_it_had_finished(monkeypatch, capsys):
+    repl = _repl()
+    job = SimpleNamespace(id=4, commands=["sleep 60"])
+    monkeypatch.setattr(commands.jobs, "get", lambda job_id: job if job_id == 4 else None)
+    answers = iter([True, False])
+    monkeypatch.setattr(commands.jobs, "stop", lambda j: next(answers))
+    commands.handle(repl, "/jobs stop 4")
+    assert "job 4 sent SIGTERM" in capsys.readouterr().out
+    commands.handle(repl, "/jobs stop 4")
+    assert "job 4 has already finished" in capsys.readouterr().out
 
 
 # -- token counting and compaction ---------------------------------------------
@@ -639,6 +807,7 @@ def test_compact_swaps_a_non_empty_history(capsys):
     repl.client = SimpleNamespace(responses=_Responses)
     commands.handle(repl, "/compact")
     assert compact_calls[0]["input"] == [{"role": "user", "content": f"m{i}"} for i in range(4)]
+    assert compact_calls[0]["instructions"] == engine.instructions(repl.settings)
     assert repl.state.history == [{"role": "user", "content": "summary"}]
     assert repl.last_context_tokens == 0
     assert "compacted 4 -> 1 items (99 tokens used)" in capsys.readouterr().out

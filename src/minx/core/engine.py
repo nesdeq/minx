@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import stat
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -15,7 +16,7 @@ from openai import APIError, APIStatusError
 
 from minx import memory, ui
 from minx.core import events, stores, toolkit
-from minx.core.conversation import SessionUsage, StatelessState, dump_item
+from minx.core.conversation import SessionUsage, StatelessState, history_items
 from minx.saved import Saved
 from minx.settings import Settings, window_for
 from minx.tools import executors
@@ -37,9 +38,9 @@ class Repl:
     saved: Saved | None = None  # where slash commands save settings; None keeps them to this session
 
 
-def build_request(settings: Settings, state, input_items: list[dict]) -> dict:
-    """responses.create kwargs in a stable order, durable content byte-identical so the prompt cache hits."""
-    instructions = settings.instructions + (
+def instructions(settings: Settings) -> str:
+    """The system text every call carries, compaction's included: the base, the memory policy, the working directory, the digest."""
+    text = settings.instructions + (
         " You have persistent memory across sessions: a core digest of "
         "durable facts rides these instructions when present, and a "
         "searchable archive holds everything else. Search it to ground your "
@@ -65,23 +66,28 @@ def build_request(settings: Settings, state, input_items: list[dict]) -> dict:
         "contradict the new fact. Core saves update the digest immediately."
     )
     if settings.usertools:
-        instructions += (
+        text += (
             " When a reusable capability is missing, build it with create_tool."
         )
-    instructions += (
+    text += (
         f" Your working directory is {settings.out_dir}: shell commands, Python, "
         "user tools, and patches run there and relative paths resolve against "
         "it, so everything you create or download lands there. Use an absolute "
         "path only for a file that lives elsewhere."
     )
     if settings.memory_digest:
-        instructions += (
+        text += (
             "\n\n# Memory digest (persistent facts about the user)\n"
             + settings.memory_digest
         )
+    return text
+
+
+def build_request(settings: Settings, state, input_items: list[dict], tool_round: bool = False) -> dict:
+    """responses.create kwargs in a stable order, durable content byte-identical so the prompt cache hits."""
     req: dict = {
         "model": settings.model,
-        "instructions": instructions,
+        "instructions": instructions(settings),
         "input": input_items,
     }
     include = toolkit.build_include(settings)
@@ -108,7 +114,8 @@ def build_request(settings: Settings, state, input_items: list[dict]) -> dict:
         req["top_p"] = settings.top_p
     if settings.verbosity:
         req["text"] = {"verbosity": settings.verbosity}
-    if settings.tool_choice != "auto":
+    # required binds the first request only: a tool round answered it, and forcing another would loop (the Agents SDK's reset_tool_choice)
+    if settings.tool_choice != "auto" and not (tool_round and settings.tool_choice == "required"):
         req["tool_choice"] = settings.tool_choice
     tools = toolkit.build_tools(settings)
     if tools:
@@ -176,9 +183,11 @@ def compact_history(repl: Repl) -> tuple[int, int, int]:
     result = repl.client.responses.compact(
         model=repl.settings.model,
         input=repl.state.history,
-        instructions=repl.settings.instructions,
+        instructions=instructions(repl.settings),
+        prompt_cache_key=repl.settings.cache_key,
+        prompt_cache_retention=repl.settings.cache_retention,
     )
-    repl.state.history = [dump_item(item) for item in result.output]
+    repl.state.history = history_items(result.output)
     repl.last_context_tokens = 0  # unknown until the next response reports usage
     return before, len(repl.state.history), result.usage.total_tokens
 
@@ -216,22 +225,63 @@ def maybe_auto_compact(repl: Repl) -> None:
     ui.status(f"history compacted: {before} -> {after} items ({used:,} tokens used{tail})")
 
 
-def run_turn(repl: Repl, pending: list[dict]) -> None:
-    """Runs one turn; one that ends early is preserved, not erased, its dangling calls stubbed so the thread stays valid."""
+_INPUT_PARAM_RE = re.compile(r"input\[(\d+)\]")
+
+
+def _blames_new_input(exc: APIStatusError, history_len: int) -> bool:
+    """True for a 400 that on a turn's first request blames the new message: a param naming an item past the history, or the whole input, as an unreadable attachment is named."""
+    if exc.status_code != HTTPStatus.BAD_REQUEST:
+        return False
+    if exc.param == "input":
+        return True
+    match = _INPUT_PARAM_RE.match(exc.param or "")
+    return match is not None and int(match.group(1)) >= history_len
+
+
+def _create(client, request: dict, ctx: events.StreamContext):
+    """Sends the request under the stall watchdog, which render_stream takes over once a stream exists."""
+    events.start_watchdog(ctx)
+    try:
+        return client.responses.create(**request)
+    except BaseException:
+        events.stop_watchdog(ctx)
+        raise
+
+
+def _reply_text(final) -> str:
+    """The reply as the user read it, messages a blank line apart, where output_text runs them together."""
+    texts = []
+    for item in final.output:
+        if getattr(item, "type", None) != "message":
+            continue
+        text = "".join(
+            part.text
+            for part in getattr(item, "content", None) or ()
+            if getattr(part, "type", None) == "output_text"
+        )
+        if text:
+            texts.append(text)
+    return "\n\n".join(texts)
+
+
+def run_turn(repl: Repl, pending: list[dict]) -> bool:
+    """Runs one turn and says whether it finished; one that ends early is preserved, not erased, its dangling calls stubbed so the thread stays valid."""
     client, settings, state = repl.client, repl.settings, repl.state
     turn_user_text = _user_text(pending)
     committed = False
     clean = False
     pending_committed = False
+    tool_round = False
     stream = None
     overflow_retried = False
     ephemeral_ids: set[str] = set()
     try:
         while True:
-            request = build_request(settings, state, state.build_input(pending))
+            request = build_request(settings, state, state.build_input(pending), tool_round)
             _log(repl, "request", request)
+            ctx = events.StreamContext(settings)
             try:
-                stream = client.responses.create(**request)
+                stream = _create(client, request, ctx)
             except APIStatusError as exc:
                 overflow = _is_context_overflow(exc)
                 reactive = overflow and settings.auto_compact_threshold > 0
@@ -243,7 +293,7 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
                         before, after, _ = compact_history(repl)
                     except APIError as compact_exc:
                         ui.error(f"compact failed: {compact_exc}")
-                        return
+                        return False
                     ui.status(f"history compacted: {before} -> {after} items")
                     continue
                 ui.error(f"API {exc.status_code}: {exc} (request id {exc.request_id})")
@@ -251,23 +301,28 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
                     repl.compact_pending = True  # the finally preserves the turn first
                 elif overflow and overflow_retried:
                     ui.warn("still over the context window after compaction; the message itself may be too large")
+                elif overflow and not state.history:
+                    ui.warn("this message alone exceeds the context window; send it in smaller parts")
                 elif overflow:
                     ui.warn("context window exceeded; /compact or /new can free space")
-                return
+                elif not committed and _blames_new_input(exc, len(state.history)):
+                    # kept, the refused message would ride every later request and fail each one the same way
+                    clean = True
+                    ui.warn("the API refused this message, so it is not kept; fix it, re-attach any file, and send again")
+                return False
             except APIError as exc:
                 ui.error(f"API error: {exc}")
-                return
+                return False
 
-            ctx = events.StreamContext(settings)
             try:
                 final = events.render_stream(stream, ctx)
             except (APIError, httpx2.HTTPError) as exc:
                 # the SDK wraps in-band SSE errors only; transport failures during iteration arrive as httpx2 errors
                 ui.ensure_line_start()
                 ui.error(f"stream failed: {exc}")
-                return
+                return False
             if final is None:
-                return
+                return False
             _log(repl, "response", final.model_dump(mode="json", exclude_none=True, warnings=False))
 
             if final.status == "completed":
@@ -287,22 +342,26 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
                 session_cost = repl.usage.cost if repl.usage.cost_complete else None
                 ui.print_usage(final.usage, settings.model, web_calls, session_cost)
 
-            if final.output_text:
-                repl.transcript.append(("minx", final.output_text))
+            reply = _reply_text(final)
+            if reply:
+                repl.transcript.append(("minx", reply))
 
             if final.status != "completed":
-                return
+                return False
             work = executors.collect_work(final)
             if not work:
-                if turn_user_text and final.output_text:
-                    memory.auto_add(turn_user_text, final.output_text)
+                if turn_user_text and reply:
+                    memory.auto_add(turn_user_text, reply)
                 if state.evict_ephemeral(ephemeral_ids):
                     repl.last_context_tokens = 0
                 clean = True
-                return
+                return True
             ephemeral_ids |= executors.ephemeral_call_ids(work)
-            pending = executors.execute_all(work, settings)
+            # outputs land here one by one, so an interrupt mid-batch keeps every one that finished
+            pending = []
             pending_committed = False
+            tool_round = True
+            executors.execute_all(work, settings, pending)
     except KeyboardInterrupt:
         if stream is not None:
             try:
@@ -311,7 +370,7 @@ def run_turn(repl: Repl, pending: list[dict]) -> None:
                 pass
         ui.ensure_line_start()
         ui.warn("interrupted")
-        return
+        return False
     finally:
         if not clean:
             _preserve_aborted_turn(state, pending, pending_committed)

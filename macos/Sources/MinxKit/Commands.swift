@@ -37,6 +37,7 @@ public enum Command {
         "/memory \(core ? "core" : "add") \(text)"
     }
     public static func forget(_ id: String) -> String { "/memory forget id:\(id)" }
+    public static func stopJob(_ id: Int) -> String { "/jobs stop \(id)" }
 
     public static func addServer(label: String, url: String, token: String, approval: String) -> String {
         var line = "/mcp add \(quote(label)) \(quote(url))"
@@ -55,5 +56,24 @@ public enum Command {
             + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789@%+=:,./-_")
         if value.unicodeScalars.allSatisfy(safe.contains) { return value }
         return "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
+    }
+}
+
+/// minx's own switches, as the window hands them over.
+public enum Switches {
+    /// The switches less --prompt, whose message a restarted minx must not send a second time.
+    public static func withoutPrompt(_ arguments: [String]) -> [String] {
+        var kept: [String] = []
+        var value = false
+        for argument in arguments {
+            if value {
+                value = false
+            } else if argument == "--prompt" {
+                value = true  // the parser takes the next token as the prompt, whatever it looks like
+            } else if !argument.hasPrefix("--prompt=") {
+                kept.append(argument)
+            }
+        }
+        return kept
     }
 }

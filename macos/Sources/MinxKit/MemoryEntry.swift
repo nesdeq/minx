@@ -1,8 +1,8 @@
 import Foundation
 
 /// One line of minx's memory listing, split into the parts the archive shows.
-public struct MemoryEntry: Equatable, Identifiable, Sendable {
-    public let id: String  // empty for a search hit, which carries no id
+public struct MemoryEntry: Equatable, Sendable {
+    public let id: String  // empty for a search hit, which carries no id, so lists identify entries by position
     public let meta: String
     public let text: String
 

@@ -16,11 +16,19 @@ final class MemoryModel: ObservableObject {
     @Published var fact = ""
     @Published var core = false
     @Published var forgetting: MemoryEntry?
+    private var asked = 0
+
+    /// Numbers a lookup; only the newest one's answer is shown, since an older one can arrive after it.
+    private func ask() -> Int {
+        asked += 1
+        return asked
+    }
 
     func refresh(_ session: Session) {
         guard !searching else { return search(session) }
+        let number = ask()
         session.query("memory_list") { [weak self] ok, data in
-            guard let self else { return }
+            guard let self, number == asked else { return }
             guard ok, let lines = data.array?.compactMap(\.string) else {
                 entries = [MemoryEntry(id: "", meta: "", text: "error: \(data.string ?? "failed")")]
                 status = ""
@@ -41,8 +49,9 @@ final class MemoryModel: ObservableObject {
         }
         searching = true
         status = "Searching..."
+        let number = ask()
         session.query("memory_search", arg: .string(text)) { [weak self] ok, data in
-            guard let self else { return }
+            guard let self, number == asked else { return }
             let body = ok ? (data.string ?? "") : "error: \(data.string ?? "failed")"
             entries = body.components(separatedBy: "\n").filter { !$0.isEmpty }.map { line in
                 let parts = MemoryEntry.split(line)
@@ -61,9 +70,10 @@ struct MemoryDialog: View {
     @StateObject private var model = MemoryModel()
 
     var body: some View {
+        // a command's own idle refreshes the dialog, so none of them asks again when done
         DialogFrame(title: "Memory", dismiss: { dismiss() }) {
             Button {
-                session.run(Command.memoryReload) { model.refresh(session) }
+                session.run(Command.memoryReload)
             } label: {
                 Image(systemName: "arrow.clockwise")
             }
@@ -78,6 +88,7 @@ struct MemoryDialog: View {
             .padding(12)
         }
         .onAppear { model.refresh(session) }
+        .onChange(of: session.idles) { _, _ in model.refresh(session) }
         .alert("Forget this memory?", isPresented: Binding(
             get: { model.forgetting != nil },
             set: { shown in if !shown { model.forgetting = nil } }
@@ -85,7 +96,7 @@ struct MemoryDialog: View {
             Button("Cancel", role: .cancel) { model.forgetting = nil }
             Button("Forget", role: .destructive) {
                 if let entry = model.forgetting {
-                    session.run(Command.forget(entry.id)) { model.refresh(session) }
+                    session.run(Command.forget(entry.id))
                 }
                 model.forgetting = nil
             }
@@ -109,7 +120,8 @@ struct MemoryDialog: View {
                 }
             }
             Text(model.status).font(fonts.caption).foregroundStyle(.secondary)
-            List(model.entries) { entry in
+            // by position: search hits carry no id, so every one of theirs is the same empty one
+            List(Array(model.entries.enumerated()), id: \.offset) { _, entry in
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(entry.text).textSelection(.enabled)
@@ -153,10 +165,7 @@ struct MemoryDialog: View {
             Button("Save") {
                 let text = model.fact.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { return }
-                let sent = session.run(Command.remember(text, core: model.core)) {
-                    model.refresh(session)
-                }
-                if sent { model.fact = "" }
+                if session.run(Command.remember(text, core: model.core)) { model.fact = "" }
             }
             .disabled(!session.idle)
         }
@@ -170,23 +179,30 @@ final class JobsModel: ObservableObject {
     @Published var opened: Int?
     @Published var log = ""
 
+    /// A fresh listing; the open job's log reloads once that job has ended, and a running one's on Reload.
+    func show(_ listed: [MinxKit.Job], _ session: Session) {
+        let wasRunning = jobs.first(where: { $0.id == opened })?.running == true
+        jobs = listed
+        if wasRunning, jobs.first(where: { $0.id == opened })?.running != true { load(session) }
+    }
+
     func refresh(_ session: Session) {
         session.query("jobs") { [weak self] ok, data in
             guard let self, ok, let listed = data.array else { return }
-            jobs = listed.map(MinxKit.Job.init)
-            if opened != nil { load(session) }
+            show(listed.map(MinxKit.Job.init), session)
         }
     }
 
     func load(_ session: Session) {
         guard let id = opened else { return }
         session.query("job_log", arg: .number(Double(id))) { [weak self] ok, data in
-            self?.log = ok ? (data.string ?? "") : "error: \(data.string ?? "failed")"
+            // a log is whatever the commands printed, escapes included
+            self?.log = TermText(ok ? (data.string ?? "") : "error: \(data.string ?? "failed")").text
         }
     }
 }
 
-/// Background shell jobs and their logs.
+/// Background shell jobs and their logs, each running one stoppable.
 struct JobsDialog: View {
     @EnvironmentObject private var session: Session
     @Environment(\.dismiss) private var dismiss
@@ -228,6 +244,11 @@ struct JobsDialog: View {
                     HStack {
                         Text("Job \(job.id)").font(fonts.emphasis)
                         Spacer()
+                        if job.running {
+                            Button("Stop", role: .destructive) { session.run(Command.stopJob(job.id)) }
+                                .help("End the job: SIGTERM to its process group")
+                                .disabled(!session.idle)
+                        }
                         Button("Reload") { model.load(session) }
                         Button("Open Log") { openURL(URL(fileURLWithPath: job.log)) }
                     }
@@ -245,6 +266,9 @@ struct JobsDialog: View {
             model.jobs = session.state.jobs
             model.refresh(session)  // a job can end after the last snapshot
         }
+        .onChange(of: session.idles) { _, _ in model.show(session.state.jobs, session) }
+        // a job that ends while minx is idle announces it in a status line, with no idle after it
+        .onChange(of: session.statusLines) { _, _ in model.refresh(session) }
     }
 }
 
@@ -285,11 +309,13 @@ struct DiagnosticsDialog: View {
     @Environment(\.fonts) private var fonts
 
     var body: some View {
+        // stderr can carry escapes and model text, shown the way a terminal would leave them
+        let shown = TermText(session.diagnostics).text
         DialogFrame(title: "minx Stderr", dismiss: { dismiss() }) {
-            CopyButton(text: session.diagnostics)
+            CopyButton(text: shown)
         } content: {
             ScrollView {
-                Text(session.diagnostics.isEmpty ? "(nothing yet)" : session.diagnostics)
+                Text(shown.isEmpty ? "(nothing yet)" : shown)
                     .font(fonts.smallMono)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)

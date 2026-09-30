@@ -1,4 +1,4 @@
-"""The memory facade: error wrapping, guards, stringified errors, the search retry, the digest listener, and flush draining retention."""
+"""The memory facade: error wrapping, guards, stringified errors, the digest listener, and flush draining or abandoning retention."""
 
 import time
 
@@ -61,16 +61,6 @@ class _FakeBackend:
         self.closed = True
 
 
-class _FlakySearchBackend(_FakeBackend):
-    """First search raises, the second succeeds: the transient-failure shape."""
-
-    def search(self, query, max_results):
-        self.search_calls += 1
-        if self.search_calls == 1:
-            raise RuntimeError("embedding endpoint hiccup")
-        return [f"hit for {query}"]
-
-
 def _settings(tmp_path):
     s = Settings()
     s.memory_dir = tmp_path
@@ -96,12 +86,15 @@ def test_configure_wraps_constructor_failures(monkeypatch, tmp_path):
     assert "qdrant locked" in str(exc.value)
 
 
-def test_configure_builds_the_backend(monkeypatch, tmp_path):
+def test_configure_builds_the_backend_and_reads_its_digest(monkeypatch, tmp_path):
     built = {}
 
     class _Fake:
         def __init__(self, directory, user_id):
             built["args"] = (directory, user_id)
+
+        def digest(self):
+            return "- core fact"
 
     monkeypatch.setattr(memory, "Mem0Memory", _Fake)
     settings = _settings(tmp_path)
@@ -109,6 +102,21 @@ def test_configure_builds_the_backend(monkeypatch, tmp_path):
     memory.configure(settings)
     assert built["args"] == (tmp_path, "u9")
     assert isinstance(memory.get(), _Fake)
+    assert memory._last_digest == "- core fact"
+
+
+def test_a_first_digest_that_fails_stops_startup(monkeypatch, tmp_path):
+    # with no earlier digest to keep, going on would start the session as if memory were empty
+    class _Fake:
+        def __init__(self, directory, user_id):
+            pass
+
+        def digest(self):
+            raise RuntimeError("store unreadable")
+
+    monkeypatch.setattr(memory, "Mem0Memory", _Fake)
+    with pytest.raises(MemoryBackendError, match="digest failed to load: RuntimeError: store unreadable"):
+        memory.configure(_settings(tmp_path))
 
 
 def test_unconfigured_backend_guards(monkeypatch):
@@ -141,18 +149,12 @@ def test_tool_wrappers_route_and_stringify_errors(monkeypatch):
     assert memory.list_entries()[0].startswith("error: memory list failed")
 
 
-def test_search_retries_once_on_transient_failure(monkeypatch):
-    flaky = _FlakySearchBackend()
-    monkeypatch.setattr(memory, "_backend", flaky)
-    assert memory.tool_search("q", None) == "hit for q"
-    assert flaky.search_calls == 2  # first raised, retry answered
-
-
-def test_search_error_after_retry_is_reported(monkeypatch):
+def test_a_failed_search_is_reported_once_without_a_retry_of_our_own(monkeypatch):
+    # mem0's OpenAI client already retries a transient failure; any other would fail the same twice under the lock
     failing = _FakeBackend(fail="search")
     monkeypatch.setattr(memory, "_backend", failing)
     assert memory.tool_search("q", None).startswith("error: memory search failed")
-    assert failing.search_calls == 2  # both attempts made
+    assert failing.search_calls == 1
 
 
 def test_empty_query_lists_recent_entries(monkeypatch):
@@ -228,6 +230,73 @@ def test_flush_survives_close_failure(monkeypatch, capsys):
     monkeypatch.setattr(memory, "_backend", fake)
     memory.flush()
     assert "memory close failed" in capsys.readouterr().out
+
+
+def test_a_flushed_backend_is_gone(monkeypatch):
+    # closed, it would answer later calls with errors instead of the plain disabled guard
+    monkeypatch.setattr(memory, "_backend", _FakeBackend())
+    memory.flush()
+    assert memory.get() is None
+    assert memory.tool_search("q", None) == "error: memory is disabled"
+
+
+class _Stuck:
+    """A retention thread still inside its write: alive, and Ctrl+C lands while it is joined."""
+
+    def is_alive(self):
+        return True
+
+    def join(self):
+        raise KeyboardInterrupt
+
+
+def test_ctrl_c_during_the_flush_abandons_without_waiting_for_the_lock(monkeypatch, capsys):
+    # the abandoned write holds the lock; closing under it would wait for that write after all
+    fake = _FakeBackend()
+    monkeypatch.setattr(memory, "_backend", fake)
+    monkeypatch.setattr(memory, "_auto_threads", [_Stuck()])
+    assert memory._lock.acquire()
+    try:
+        memory.flush()  # returns at once: never blocks on the held lock
+    finally:
+        memory._lock.release()
+    assert not fake.closed  # process exit closes the store instead
+    assert memory.get() is None
+    assert "1 memory write(s) abandoned" in capsys.readouterr().out
+
+
+def test_ctrl_c_during_the_close_is_an_abandon_not_a_crash(monkeypatch, capsys):
+    class _Hanging(_FakeBackend):
+        def close(self):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(memory, "_backend", _Hanging())
+    memory.flush()
+    assert "memory close abandoned" in capsys.readouterr().out
+    assert memory._lock.acquire(blocking=False)  # released on the way out
+    memory._lock.release()
+
+
+def test_a_save_that_fails_midway_still_refreshes_and_pushes_the_digest(monkeypatch):
+    # the add may have landed before the failure; a stale digest would keep the old fact in the instructions
+    class _Midway(_FakeBackend):
+        def save(self, text, core, replaces=None):
+            self.saved.append((text, core, replaces))
+            raise RuntimeError("delete failed after the add")
+
+    fake = _Midway()
+    monkeypatch.setattr(memory, "_backend", fake)
+    seen = []
+    memory.set_digest_listener(seen.append)
+    assert memory.tool_save("fact", True, "old").startswith("error: memory save failed")
+    assert seen == ["- fake"]
+
+    def forget_midway(target):
+        raise RuntimeError("delete failed after the first victim")
+
+    fake.forget = forget_midway
+    assert memory.forget("x").startswith("error: memory forget failed")
+    assert seen == ["- fake", "- fake"]
 
 
 def test_backend_access_is_serialized(monkeypatch):

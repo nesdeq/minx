@@ -28,9 +28,9 @@ _PARTIAL_CLOSE_RE = re.compile(r" *`* *")
 # Per header level 1-6; the top two carry color so ## and ### differ on sight.
 _HEADER_STYLES = (ui.BOLD + ui.CYAN, ui.BOLD + ui.CYAN, ui.BOLD, ui.BOLD, ui.BOLD, ui.BOLD)
 
-# OpenAI citation tokens (\ue200 opens, \ue201 closes) render invisibly; drop the span
-_CITE_OPEN, _CITE_CLOSE = "", ""
-_CITE_MARKS = re.compile(r"[-]")  # open, close, and the source separator between them
+# OpenAI citation tokens (U+E200 opens, U+E201 closes, U+E202 separates sources) render invisibly, so the span goes; built from code points so no invisible literal sits in this source
+_CITE_OPEN, _CITE_CLOSE, _CITE_SEP = chr(0xE200), chr(0xE201), chr(0xE202)
+_CITE_MARKS = re.compile(f"[{_CITE_OPEN}{_CITE_CLOSE}{_CITE_SEP}]")
 
 
 def _split_row(line: str) -> list[str]:
@@ -54,7 +54,7 @@ def _alignment(cell: str) -> str:
 
 
 def _visible_len(text: str) -> int:
-    return len(_ANSI_RE.sub("", text))
+    return ui.cell_width(_ANSI_RE.sub("", text))
 
 
 def _ansi_state(text: str) -> str:
@@ -206,13 +206,13 @@ class MarkdownStream:
     # -- output: visible text and zero-width ANSI, routed through the wrapper --
 
     def _emit_char(self, out: list[str], ch: str) -> None:
-        """A single visible character."""
+        """A single visible character, counted in the terminal cells it takes."""
         self._prev = ch
         if self.width is None:
             out.append(ch)
         else:
             self._word += ch
-            self._wordw += 1
+            self._wordw += ui.cell_width(ch)
 
     def _emit_ansi(self, out: list[str], seq: str) -> None:
         """A zero-width styling sequence; travels with the current word."""

@@ -20,8 +20,8 @@ _KEY = "zoom-percent"
 
 
 def snap(percent: int) -> int:
-    """The nearest step inside the range."""
-    return min(MAXIMUM, max(MINIMUM, round(percent / STEP) * STEP))
+    """The nearest step inside the range, a tie going up."""
+    return min(MAXIMUM, max(MINIMUM, (percent + STEP // 2) // STEP * STEP))
 
 
 class Zoom(GObject.Object):
@@ -80,6 +80,10 @@ class Zoom(GObject.Object):
 
     def _save(self) -> None:
         keys = GLib.KeyFile()
+        try:
+            keys.load_from_file(str(self._path), GLib.KeyFileFlags.KEEP_COMMENTS)  # the zoom is rewritten, the rest kept
+        except GLib.Error:
+            pass  # absent, or unreadable as _load reported: the zoom alone is written
         keys.set_integer(_GROUP, _KEY, self.props.percent)
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)

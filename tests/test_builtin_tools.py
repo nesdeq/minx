@@ -1,10 +1,12 @@
-"""read_file bounds, output-folder path resolution, and the calc evaluator's arithmetic-only sandbox."""
+"""read_file bounds and gate, output-folder path resolution, argument shapes, and the calc evaluator's arithmetic-only sandbox."""
 
+import os
 from pathlib import Path
 
 import pytest
 
 from minx.tools import builtin_tools as bt
+from minx.tools.arith import evaluate_expression
 
 
 def _read(tmp_path, start, end):
@@ -67,20 +69,96 @@ def test_calc_rejects_non_arithmetic():
     ]
     for expr in hostile:
         with pytest.raises(ValueError):
-            bt.evaluate_expression(expr)
+            evaluate_expression(expr)
 
 
 def test_calc_rejects_boolean_literals():
     # bool is an int subclass; the arithmetic-only grammar must not admit it.
     for expr in ("True", "False", "True + 1", "-False", "True ** 2"):
         with pytest.raises(ValueError):
-            bt.evaluate_expression(expr)
+            evaluate_expression(expr)
 
 
 def test_calc_correctness_and_zero_division():
-    assert bt.evaluate_expression("(2**10 - 1) // 7") == "146"
-    assert bt.evaluate_expression("2**64") == "18446744073709551616"
+    assert evaluate_expression("(2**10 - 1) // 7") == "146"
+    assert evaluate_expression("2**64") == "18446744073709551616"
     assert "ZeroDivisionError" in bt._calc({"expression": "1/0"})
+
+
+def test_calc_child_is_isolated_from_the_working_directory(tmp_path, monkeypatch):
+    # a module left where minx runs must not shadow what the evaluator imports
+    (tmp_path / "ast.py").write_text("raise SystemExit('shadowed')\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    assert bt._calc({"expression": "6*7"}) == "42"
+
+
+def test_arith_imports_nothing_of_minx():
+    # a leaf, so the calc child starts without loading the tools chain
+    import ast as syntax
+
+    from minx.tools import arith
+
+    tree = syntax.parse(Path(arith.__file__).read_text())
+    imported = [n.module or "" for n in syntax.walk(tree) if isinstance(n, syntax.ImportFrom)]
+    imported += [a.name for n in syntax.walk(tree) if isinstance(n, syntax.Import) for a in n.names]
+    assert not any(name.startswith("minx") for name in imported)
+
+
+def test_arguments_that_are_not_an_object_answer_as_errors():
+    assert bt.call_function("get_local_time", "[1]") == "error: arguments must be a JSON object"
+    assert bt.call_function("get_local_time", "[" * 100_000) == "error: arguments are nested too deeply to parse"
+
+
+def test_read_file_refuses_what_is_not_a_regular_file(tmp_path):
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)  # a writer never comes: a plain open would wait for one forever
+    out = bt.call_function("read_file", f'{{"path": "{fifo}", "start_line": null, "end_line": null}}')
+    assert out.startswith("error:") and "not a regular file" in out
+
+
+def test_only_reads_and_listings_outside_the_output_folder_ask(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    out.mkdir()
+    monkeypatch.setattr(bt, "_workdir", out)
+    assert bt.approval("read_file", '{"path": "x.txt", "start_line": null, "end_line": null}') is None
+    assert bt.approval("list_dir", '{"path": "."}') is None
+    assert bt.approval("list_dir", f'{{"path": "{tmp_path}"}}') == f"list {tmp_path.resolve()}?"
+    assert bt.approval("read_file", '{"path": "../x", "start_line": null, "end_line": null}') == (
+        f"read {(tmp_path / 'x').resolve()}?"
+    )
+    assert bt.approval("get_local_time", '{"timezone": null}') is None
+    assert bt.approval("read_file", '{"path": 5}').startswith("run read_file(")  # undecidable asks
+
+
+def test_with_no_output_folder_every_read_asks(monkeypatch):
+    monkeypatch.setattr(bt, "_workdir", None)
+    assert bt.approval("list_dir", '{"path": "."}') == f"list {Path.cwd()}?"
+
+
+def test_run_python_gets_no_terminal_input(tmp_path, monkeypatch):
+    # a pipe nobody closes stands in for the terminal; reading an inherited one would wait forever
+    monkeypatch.setattr(bt, "_workdir", tmp_path)
+    read_end, write_end = os.pipe()
+    saved = os.dup(0)
+    os.dup2(read_end, 0)
+    try:
+        out = bt.run_python("import sys; print(repr(sys.stdin.read()))")
+    finally:
+        os.dup2(saved, 0)
+        for fd in (saved, read_end, write_end):
+            os.close(fd)
+    assert "exit_code: 0" in out and "stdout:\n''" in out
+
+
+def test_run_python_output_that_is_not_utf8_still_reports(tmp_path, monkeypatch):
+    monkeypatch.setattr(bt, "_workdir", tmp_path)
+    out = bt.run_python("import sys; sys.stdout.buffer.write(b'latin \\xe9 ok')")
+    assert out.startswith("exit_code: 0") and "ok" in out
+
+
+def test_python_source_reads_line_endings_as_python_does():
+    assert bt.python_source("a\r\nb\rc\n") == "a\nb\nc\n"
 
 
 def test_calc_runs_to_completion_with_no_deadline(monkeypatch):

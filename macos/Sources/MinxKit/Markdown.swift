@@ -2,7 +2,7 @@ import Foundation
 
 public enum MDAlign: Equatable, Sendable { case left, center, right }
 
-/// One block of a reply, rebuilt from the whole text as it streams.
+/// One block of a reply.
 public indirect enum MDBlock: Equatable, Sendable {
     case paragraph(String)
     case heading(level: Int, text: String)
@@ -13,10 +13,38 @@ public indirect enum MDBlock: Equatable, Sendable {
     case rule
 }
 
+/// A growing reply's blocks, as `Markdown.blocks` gives them for the whole text, parsed again only from the last point later text cannot reach back past.
+public struct MarkdownStream: Sendable {
+    private var closed: [MDBlock] = []
+    private var tail = ""  // the text from the first block still open
+
+    public init() {}
+
+    /// Takes the next chunk; returns every block of the text so far.
+    public mutating func append(_ chunk: String) -> [MDBlock] {
+        tail += chunk
+        var lines = tail.components(separatedBy: "\n")
+        let complete = lines.count - 1  // the last line is still being written, or empty after a final newline
+        if lines.last == "" { lines.removeLast() }
+        let found = Markdown.located(lines)
+        let blocks = closed + found.map(\.block)
+        // a block on a complete line after a blank one is past every continuation and lookahead, and cannot turn into one
+        let cut = found.indices.dropFirst().last { index in
+            let line = found[index].line
+            return line < complete && Markdown.blank(lines[line - 1])
+        }
+        if let cut {
+            closed += found[..<cut].map(\.block)
+            tail = tail.components(separatedBy: "\n").dropFirst(found[cut].line).joined(separator: "\n")
+        }
+        return blocks
+    }
+}
+
 public enum Markdown {
     public static let linkSchemes = ["http", "https", "mailto"]
 
-    /// The top-level blocks of a markdown document.
+    /// The top-level blocks of a markdown document, by CommonMark's block rules and GFM's tables.
     public static func blocks(_ source: String) -> [MDBlock] {
         var lines = source.components(separatedBy: "\n")
         if lines.last == "" { lines.removeLast() }  // the final newline terminates, it is not a line
@@ -46,53 +74,42 @@ public enum Markdown {
     // -- blocks ------------------------------------------------------------
 
     private static func parse(_ lines: [String]) -> [MDBlock] {
-        var blocks: [MDBlock] = []
+        located(lines).map(\.block)
+    }
+
+    /// Each block with the line it starts on.
+    static func located(_ lines: [String]) -> [(block: MDBlock, line: Int)] {
+        var blocks: [(block: MDBlock, line: Int)] = []
         var index = 0
         while index < lines.count {
-            let line = lines[index]
-            if line.trimmingCharacters(in: .whitespaces).isEmpty {
+            if blank(lines[index]) {
                 index += 1
                 continue
             }
-            if let fence = fence(line) {
-                let (block, next) = readFence(lines, from: index, marker: fence)
-                blocks.append(block)
-                index = next
-                continue
-            }
-            if let heading = heading(line) {
-                blocks.append(heading)
-                index += 1
-                continue
-            }
-            if isRule(line) {
-                blocks.append(.rule)
-                index += 1
-                continue
-            }
-            if quoted(line) != nil {
-                let (block, next) = readQuote(lines, from: index)
-                blocks.append(block)
-                index = next
-                continue
-            }
-            if marker(line) != nil {
-                let (block, next) = readList(lines, from: index)
-                blocks.append(block)
-                index = next
-                continue
-            }
-            if isRow(line), index + 1 < lines.count, isSeparatorRow(lines[index + 1]) {
-                let (block, next) = readTable(lines, from: index)
-                blocks.append(block)
-                index = next
-                continue
-            }
-            let (block, next) = readParagraph(lines, from: index)
-            blocks.append(block)
+            let (block, next) = read(lines, from: index)
+            blocks.append((block, index))
             index = next
         }
         return blocks
+    }
+
+    /// The block starting at a line that is not blank, and the line after it.
+    private static func read(_ lines: [String], from index: Int) -> (MDBlock, Int) {
+        let line = lines[index]
+        if indent(line) >= 4 { return readIndented(lines, from: index) }
+        if let fence = fence(line) { return readFence(lines, from: index, marker: fence) }
+        if let heading = heading(line) { return (heading, index + 1) }
+        if isRule(line) { return (.rule, index + 1) }
+        if quoted(line) != nil { return readQuote(lines, from: index) }
+        if let first = marker(line) { return readList(lines, from: index, first: first) }
+        if let alignment = tableStart(lines, at: index) {
+            return readTable(lines, from: index, alignment: alignment)
+        }
+        return readParagraph(lines, from: index)
+    }
+
+    static func blank(_ line: String) -> Bool {
+        line.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
     private static func indent(_ line: String) -> Int {
@@ -103,8 +120,25 @@ public enum Markdown {
         String(line.drop(while: { $0 == " " }))
     }
 
+    /// Lines four or more spaces in, outside a paragraph: code, with the blank lines inside it kept.
+    private static func readIndented(_ lines: [String], from start: Int) -> (MDBlock, Int) {
+        var code: [String] = []
+        var index = start
+        var end = start
+        while index < lines.count {
+            let line = lines[index]
+            if !blank(line) && indent(line) < 4 { break }
+            code.append(String(line.dropFirst(min(4, indent(line)))))
+            index += 1
+            if !blank(line) { end = index }
+        }
+        // blank lines after the last code line belong to what follows
+        return (.code(language: "", code: code.prefix(end - start).joined(separator: "\n")), end)
+    }
+
     /// A fence marker line, which is markup and never becomes content.
     private static func fence(_ line: String) -> (run: Int, character: Character, info: String)? {
+        guard indent(line) < 4 else { return nil }
         let text = body(line)
         guard let first = text.first, first == "`" || first == "~" else { return nil }
         let run = text.prefix(while: { $0 == first }).count
@@ -124,7 +158,7 @@ public enum Markdown {
             let line = lines[index]
             let text = body(line)
             let run = text.prefix(while: { $0 == marker.character }).count
-            if run >= marker.run, text.dropFirst(run).allSatisfy({ $0 == " " }) {
+            if indent(line) < 4, run >= marker.run, text.dropFirst(run).allSatisfy({ $0 == " " }) {
                 index += 1
                 break
             }
@@ -136,20 +170,42 @@ public enum Markdown {
     }
 
     private static func heading(_ line: String) -> MDBlock? {
+        guard indent(line) < 4 else { return nil }
         let text = body(line)
         let hashes = text.prefix(while: { $0 == "#" }).count
-        guard (1...6).contains(hashes), text.dropFirst(hashes).first == " " else { return nil }
-        let title = String(text.dropFirst(hashes + 1)).trimmingCharacters(in: .whitespaces)
+        guard (1...6).contains(hashes) else { return nil }
+        let rest = text.dropFirst(hashes)
+        guard rest.isEmpty || rest.first == " " || rest.first == "\t" else { return nil }
+        var title = rest.trimmingCharacters(in: .whitespaces)
+        // a closing run of #s goes when a space sets it off, or when it is all there is
+        let closing = title.reversed().prefix(while: { $0 == "#" }).count
+        if closing == title.count {
+            title = ""
+        } else if closing > 0, let before = title.dropLast(closing).last, before == " " || before == "\t" {
+            title = title.dropLast(closing).trimmingCharacters(in: .whitespaces)
+        }
         return .heading(level: hashes, text: title)
     }
 
+    /// The level a setext underline gives the paragraph above it: = for 1, - for 2.
+    private static func underline(_ line: String) -> Int? {
+        guard indent(line) < 4 else { return nil }
+        let text = body(line).trimmingCharacters(in: .whitespaces)
+        guard let first = text.first, first == "=" || first == "-",
+              text.allSatisfy({ $0 == first })
+        else { return nil }
+        return first == "=" ? 1 : 2
+    }
+
     private static func isRule(_ line: String) -> Bool {
-        let text = body(line).replacingOccurrences(of: " ", with: "")
+        guard indent(line) < 4 else { return false }
+        let text = body(line).filter { $0 != " " && $0 != "\t" }
         guard text.count >= 3, let first = text.first, "-*_".contains(first) else { return false }
         return text.allSatisfy { $0 == first }
     }
 
     private static func quoted(_ line: String) -> String? {
+        guard indent(line) < 4 else { return nil }
         let text = body(line)
         guard text.hasPrefix(">") else { return nil }
         let rest = text.dropFirst()
@@ -159,15 +215,31 @@ public enum Markdown {
     private static func readQuote(_ lines: [String], from start: Int) -> (MDBlock, Int) {
         var inner: [String] = []
         var index = start
-        while index < lines.count, let text = quoted(lines[index]) {
-            inner.append(text)
+        while index < lines.count {
+            let line = lines[index]
+            if let text = quoted(line) {
+                inner.append(text)
+            } else if lazy(inner, line) {
+                inner.append(line)
+            } else {
+                break
+            }
             index += 1
         }
         return (.quote(parse(inner)), index)
     }
 
+    /// Whether an unmarked line runs on the paragraph the quote's lines so far end in, as CommonMark's lazy lines do.
+    private static func lazy(_ inner: [String], _ line: String) -> Bool {
+        guard let last = inner.last, !blank(last), !blank(line),
+              case .paragraph? = located(inner).last?.block
+        else { return false }
+        return !interrupts([line], at: 0)
+    }
+
     /// (marker width, ordered, number) for a list line.
     private static func marker(_ line: String) -> (width: Int, ordered: Bool, number: Int)? {
+        guard indent(line) < 4 else { return nil }
         let text = body(line)
         if let first = text.first, "-*+".contains(first), text.dropFirst().first == " " {
             return (indent(line) + 2, false, 1)
@@ -181,8 +253,8 @@ public enum Markdown {
         return (indent(line) + digits.count + 2, true, Int(digits) ?? 1)
     }
 
-    private static func readList(_ lines: [String], from start: Int) -> (MDBlock, Int) {
-        guard let first = marker(lines[start]) else { return (.rule, start + 1) }
+    private static func readList(_ lines: [String], from start: Int,
+                                 first: (width: Int, ordered: Bool, number: Int)) -> (MDBlock, Int) {
         var items: [[MDBlock]] = []
         var index = start
         while index < lines.count {
@@ -191,7 +263,7 @@ public enum Markdown {
             index += 1
             while index < lines.count {
                 let line = lines[index]
-                if line.trimmingCharacters(in: .whitespaces).isEmpty {
+                if blank(line) {
                     // a blank line belongs to the item only when indented content follows it
                     let next = index + 1
                     guard next < lines.count, indent(lines[next]) >= current.width else { break }
@@ -212,50 +284,7 @@ public enum Markdown {
     /// A plain line under a list item continues its paragraph; a new construct does not.
     private static func lazyContinuation(_ line: String) -> Bool {
         marker(line) == nil && heading(line) == nil && fence(line) == nil
-            && quoted(line) == nil && !isRule(line) && !isRow(line)
-    }
-
-    private static func isRow(_ line: String) -> Bool { body(line).hasPrefix("|") }
-
-    private static func cells(_ line: String) -> [String] {
-        var text = body(line).trimmingCharacters(in: .whitespaces)
-        if text.hasPrefix("|") { text.removeFirst() }
-        if text.hasSuffix("|") { text.removeLast() }
-        return text.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
-    }
-
-    private static func isSeparatorRow(_ line: String) -> Bool {
-        guard isRow(line) else { return false }
-        let parts = cells(line)
-        guard !parts.isEmpty else { return false }
-        return parts.allSatisfy { cell in
-            let core = cell.dropFirst(cell.hasPrefix(":") ? 1 : 0)
-            let dashes = core.dropLast(core.hasSuffix(":") ? 1 : 0)
-            return !dashes.isEmpty && dashes.allSatisfy { $0 == "-" }
-        }
-    }
-
-    private static func alignment(_ cell: String) -> MDAlign {
-        if cell.hasPrefix(":") && cell.hasSuffix(":") { return .center }
-        if cell.hasSuffix(":") { return .right }
-        return .left
-    }
-
-    private static func readTable(_ lines: [String], from start: Int) -> (MDBlock, Int) {
-        let header = cells(lines[start])
-        let alignment = cells(lines[start + 1]).map(Self.alignment)
-        var rows: [[String]] = []
-        var index = start + 2
-        while index < lines.count, isRow(lines[index]) {
-            rows.append(cells(lines[index]))
-            index += 1
-        }
-        let width = max(header.count, rows.map(\.count).max() ?? 0)
-        let padded = rows.map { row in row + Array(repeating: "", count: width - row.count) }
-        return (.table(header: header + Array(repeating: "", count: width - header.count),
-                       rows: padded,
-                       alignment: alignment + Array(repeating: .left, count: max(0, width - alignment.count))),
-                index)
+            && quoted(line) == nil && !isRule(line) && !body(line).hasPrefix("|")
     }
 
     private static func readParagraph(_ lines: [String], from start: Int) -> (MDBlock, Int) {
@@ -263,15 +292,111 @@ public enum Markdown {
         var index = start
         while index < lines.count {
             let line = lines[index]
-            if line.trimmingCharacters(in: .whitespaces).isEmpty { break }
-            if index > start, !lazyContinuation(line) { break }
+            if blank(line) { break }
+            if index > start {
+                if let level = underline(line) {
+                    return (.heading(level: level, text: text.joined(separator: "\n")), index + 1)
+                }
+                if interrupts(lines, at: index) { break }
+            }
             text.append(line.trimmingCharacters(in: .whitespaces))
             index += 1
         }
         return (.paragraph(text.joined(separator: "\n")), index)
     }
 
-    // the fence info string as a language name the highlighter knows
+    /// Whether a line ends the paragraph above it; an ordered list does only from 1, and no list does with an empty first item.
+    private static func interrupts(_ lines: [String], at index: Int) -> Bool {
+        let line = lines[index]
+        if let item = marker(line) {
+            return (!item.ordered || item.number == 1) && !blank(String(line.dropFirst(item.width)))
+        }
+        return fence(line) != nil || heading(line) != nil || isRule(line) || quoted(line) != nil
+            || tableStart(lines, at: index) != nil
+    }
+
+    // -- tables, as GFM reads them ----------------------------------------
+
+    /// The column alignments when a header row and its delimiter row start at index, with as many cells as columns.
+    private static func tableStart(_ lines: [String], at index: Int) -> [MDAlign]? {
+        guard index + 1 < lines.count, indent(lines[index]) < 4, lines[index].contains("|"),
+              let alignment = delimiter(lines[index + 1]),
+              cells(lines[index]).count == alignment.count
+        else { return nil }
+        return alignment
+    }
+
+    /// The alignments a delimiter row such as |:--|--:| sets; nil for any other line.
+    private static func delimiter(_ line: String) -> [MDAlign]? {
+        guard indent(line) < 4 else { return nil }
+        let text = body(line)
+        let characters = Array(text)
+        guard characters.count >= 2, "|-:".contains(characters[0]), "|-: \t".contains(characters[1]),
+              !(characters[0] == "-" && (characters[1] == " " || characters[1] == "\t")),
+              characters.allSatisfy({ "|-: \t".contains($0) })
+        else { return nil }
+        let columns = text.components(separatedBy: "|")
+        var alignment: [MDAlign] = []
+        for (position, column) in columns.enumerated() {
+            let cell = column.trimmingCharacters(in: .whitespaces)
+            if cell.isEmpty {
+                // an empty column may only be the outer pipes' own, as in | a |
+                guard position == 0 || position == columns.count - 1 else { return nil }
+                continue
+            }
+            let dashes = cell.dropFirst(cell.hasPrefix(":") ? 1 : 0).dropLast(cell.hasSuffix(":") ? 1 : 0)
+            guard !dashes.isEmpty, dashes.allSatisfy({ $0 == "-" }) else { return nil }
+            alignment.append(cell.hasSuffix(":") ? (cell.hasPrefix(":") ? .center : .right) : .left)
+        }
+        return alignment
+    }
+
+    /// A row's cells: split at every pipe no backslash escapes, a code span's included, the outer pipes optional.
+    private static func cells(_ line: String) -> [String] {
+        var columns: [String] = []
+        var current = ""
+        var escaped = false
+        for character in body(line).trimmingCharacters(in: .whitespaces) {
+            if character == "|" && escaped {
+                current.removeLast()  // the backslash, whose pipe is text
+                current.append("|")
+            } else if character == "|" {
+                columns.append(current)
+                current = ""
+            } else {
+                current.append(character)
+            }
+            escaped = character == "\\"
+        }
+        columns.append(current)
+        if columns.first == "" { columns.removeFirst() }
+        if columns.last == "" { columns.removeLast() }
+        return columns.map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    private static func readTable(_ lines: [String], from start: Int,
+                                  alignment: [MDAlign]) -> (MDBlock, Int) {
+        let width = alignment.count
+        // every row takes the header's width: missing cells are empty, extra ones are dropped
+        func fitted(_ row: [String]) -> [String] {
+            Array((row + Array(repeating: "", count: max(0, width - row.count))).prefix(width))
+        }
+        var rows: [[String]] = []
+        var index = start + 2
+        // rows run to a blank line or the start of another construct
+        while index < lines.count {
+            let line = lines[index]
+            if blank(line) || indent(line) >= 4 || fence(line) != nil || quoted(line) != nil
+                || isRule(line) || marker(line) != nil || heading(line) != nil {
+                break
+            }
+            rows.append(fitted(cells(line)))
+            index += 1
+        }
+        return (.table(header: fitted(cells(lines[start])), rows: rows, alignment: alignment), index)
+    }
+
+    // the fence info string as the name the code card's title shows
     private static let aliases = [
         "py": "python", "python3": "python", "bash": "shell", "zsh": "shell", "sh": "shell",
         "console": "shell", "shellsession": "shell", "js": "javascript", "ts": "typescript",

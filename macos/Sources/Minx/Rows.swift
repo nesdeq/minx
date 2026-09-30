@@ -1,14 +1,13 @@
 import Foundation
 import MinxKit
 
-/// A reply as it streams: the text so far, and the blocks it currently makes.
+/// A reply as it streams, parsed again only from the last block that later text can still change.
 struct MarkdownDocument {
-    var text = ""
-    var blocks: [MDBlock] = []
+    private var stream = MarkdownStream()
+    private(set) var blocks: [MDBlock] = []
 
     mutating func append(_ chunk: String) {
-        text += chunk
-        blocks = Markdown.blocks(text)
+        blocks = stream.append(chunk)
     }
 }
 
@@ -46,18 +45,27 @@ struct ShellRun {
     var output = TermText()
     var outcome: ShellOutcome?
     var interrupted = false
+    /// Why the command will never report its end, when minx itself went away first.
+    var lost: String?
+
+    var finished: Bool { outcome != nil || lost != nil }
+
+    /// How the command ended, in the words minx's shell contract uses.
+    var ending: String? { outcome.map { $0.text(interrupted: interrupted) } ?? lost }
 }
 
 /// One thing minx showed, in the order it showed it.
 struct Row: Identifiable {
     let id: Int
     var kind: Kind
+    /// A reasoning row's disclosure, kept here because its view is rebuilt when it scrolls back in.
+    var expanded = true
 
     enum Kind {
         case user(text: String, attachments: [String], command: Bool)
         case line(kind: String, text: String)
         case markdown(MarkdownDocument, reasoning: Bool)
-        case code(language: String, text: String)
+        case code(text: String)
         case terminal(TermText)
         case block(title: String, body: String, gate: Gate?)
         case gate(Gate)

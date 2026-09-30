@@ -7,9 +7,10 @@ import json
 import re
 import shlex
 import stat
+from http import HTTPStatus
 from pathlib import Path
 
-from openai import APIError
+from openai import APIError, APIStatusError
 
 from minx import memory, saved, ui
 from minx.core import content, engine, stores
@@ -32,19 +33,18 @@ from minx.settings import (
     McpServer,
     bounded_float,
     narrow_value_note,
+    output_tokens,
     price_for,
     window_for,
 )
 from minx.tools import jobs, usertools
 
-# Only the parameters POST /responses/input_tokens accepts.
+# The parameters POST /responses/input_tokens accepts that a stateless request carries.
 _COUNT_KEYS = (
-    "conversation",
     "input",
     "instructions",
     "model",
     "parallel_tool_calls",
-    "previous_response_id",
     "reasoning",
     "text",
     "tool_choice",
@@ -101,16 +101,17 @@ HELP = """\
                             add <text>, core <text>, forget <id:prefix|text>,
                             reload
 /remember <text>            shorthand for /memory add
-/jobs [id]                  background shell jobs; bare lists them, id shows the log
+/jobs [id | stop <id>]      background shell jobs; bare lists them, id shows the
+                            log, stop ends one (SIGTERM to its process group)
 /tokens                     count input tokens for the current prompt prefix
 /compact                    compact the conversation history
 /stats [on|off]             show or hide the per-turn token/cost line
-/usage                      session totals
+/usage                      session totals (memory's own mem0 calls not included)
 /id                         state, response ids, cache key
 /json [on|off]              JSONL request/response logging
 /save [name]                write the last reply to the output folder as
                             <title>.md, titled by the model; a name puts it
-                            where you say
+                            where you say, numbered when the name is taken
 /save all                   write the whole transcript to the output folder as
                             transcript-<stamp>.md, readable by you alone
 """
@@ -173,10 +174,28 @@ def _new(repl, arg: str):
     ui.status("fresh thread started")
 
 
+def _available(repl, model: str) -> bool:
+    """Whether the API serves model to this key, asked before a switch so a typo is never saved; False has said why."""
+    try:
+        repl.client.models.retrieve(model)
+    except APIStatusError as exc:
+        if exc.status_code == HTTPStatus.NOT_FOUND:
+            ui.warn(f"the API has no model {model!r} for this key; nothing changed")
+        else:
+            ui.warn(f"could not check model {model!r} (API {exc.status_code}: {exc}); nothing changed")
+        return False
+    except APIError as exc:
+        ui.warn(f"could not check model {model!r} ({exc}); nothing changed")
+        return False
+    return True
+
+
 def _model(repl, arg: str):
     if not arg:
         ui.info(f"model: {repl.settings.model}")
         ui.info(f"price/window tables verified {MODEL_DATA_VERIFIED}")
+        return
+    if not _available(repl, arg):
         return
     repl.settings.model = arg
     notes = []
@@ -207,11 +226,13 @@ def _choice_setter(attr: str, choices: tuple, clearable: bool = True):
     return setter
 
 
-def _bool_setter(attr: str, label: str):
+def _bool_setter(attr: str, label: str, command: str):
     def setter(repl, arg: str):
         if arg in ("on", "off"):
             setattr(repl.settings, attr, arg == "on")
             ui.status(f"{label} {'shown' if arg == 'on' else 'hidden'}")
+        elif arg:
+            ui.warn(f"usage: /{command} [on|off]")
         else:
             ui.info(f"{label}: {'on' if getattr(repl.settings, attr) else 'off'}")
 
@@ -251,11 +272,14 @@ def _tool(repl, arg: str):
         else:
             ui.warn(f"no user tool named {words[1]!r}")
         return
-    if not words or words[0] not in TOOL_KEYS:
+    if not words or words[0] not in TOOL_KEYS or len(words) > 2 or (len(words) == 2 and words[1] not in ("on", "off")):
         ui.warn(f"usage: /tool <{('|'.join(TOOL_KEYS))}> [on|off] | /tool rm <name>")
         return
     key = words[0]
-    turn_on = words[1] != "off" if len(words) > 1 else key not in repl.settings.enabled_tools
+    turn_on = words[1] == "on" if len(words) > 1 else key not in repl.settings.enabled_tools
+    if turn_on == (key in repl.settings.enabled_tools):
+        ui.status(f"{key} is already {'on' if turn_on else 'off'}; nothing changed")
+        return
     if turn_on:
         displaced = repl.settings.enable_tool(key)
         if displaced:
@@ -287,7 +311,12 @@ def _image(repl, arg: str):
         "fidelity": IMAGE_FIDELITIES,
     }
     if key == "model":
-        img.model = None if value in ("off", "default") else value
+        if value in ("off", "default"):
+            img.model = None
+        elif _available(repl, value):
+            img.model = value
+        else:
+            return
     elif key in valid:
         if value not in valid[key] and not (key == "fidelity" and value in ("off", "default")):
             ui.warn(f"expected one of {', '.join(valid[key])}")
@@ -304,7 +333,7 @@ def _image(repl, arg: str):
 
 def _mcp(repl, arg: str):
     match shlex.split(arg):
-        case ["add", label, url, *options]:
+        case ["add", label, url, *options] if label.strip() and url.strip():
             server = McpServer(label=label, url=url)
             while options:
                 match options:
@@ -315,17 +344,19 @@ def _mcp(repl, arg: str):
                     case [ignored, *rest]:
                         ui.warn(f"ignored: {ignored}")
                 options = rest
-            repl.settings.mcp_servers.append(server)
+            if repl.settings.add_mcp_server(server):
+                ui.warn(f"MCP server {label} replaced: labels are unique")
             repl.settings.enable_tool("mcp")
             ui.status(f"MCP server {label} added ({server.require_approval} approval)")
         case ["rm", label]:
-            before = len(repl.settings.mcp_servers)
-            repl.settings.mcp_servers = [
-                s for s in repl.settings.mcp_servers if s.label != label
-            ]
+            kept = [s for s in repl.settings.mcp_servers if s.label != label]
+            if len(kept) == len(repl.settings.mcp_servers):
+                ui.warn(f"no MCP server labeled {label!r}; bare /mcp lists them")
+                return
+            repl.settings.mcp_servers = kept
             if not repl.settings.mcp_servers:
                 repl.settings.enabled_tools.discard("mcp")
-            ui.status(f"removed {before - len(repl.settings.mcp_servers)} server(s)")
+            ui.status(f"MCP server {label} removed")
         case []:
             for s in repl.settings.mcp_servers:
                 ui.info(f"  {s.label}  {s.url}  approval={s.require_approval}")
@@ -340,6 +371,9 @@ def _files(repl, arg: str):
     if words and words[0] == "add" and len(words) == 2:
         stores.add_file(repl.client, repl.settings, words[1])
     elif words and words[0] == "store" and len(words) == 2:
+        if words[1] in repl.settings.vector_store_ids:
+            ui.status(f"vector store {words[1]} is already attached; nothing changed")
+            return
         repl.settings.vector_store_ids.append(words[1])
         repl.settings.enable_tool("file_search")
         ui.status(f"vector store {words[1]} attached")
@@ -374,11 +408,14 @@ def _auto(repl, arg: str):
 
 
 def _reset(repl) -> None:
+    # the file goes first: a delete that fails leaves the session's settings as they were, never half reset
+    deleted = repl.saved.clear() if repl.saved is not None else False
     saved.restore_defaults(repl.settings)
     usertools.set_auto(repl.settings.auto)
     if repl.saved is not None:
-        repl.saved.clear(repl.settings)
-    ui.status("settings back to the built-in defaults and settings.json deleted; memory, user tools and this thread are kept")
+        repl.saved.track(repl.settings)
+    file_note = "settings.json deleted" if deleted else "no settings.json to delete"
+    ui.status(f"settings back to the built-in defaults, {file_note}; memory, user tools and this thread are kept")
 
 
 def _set(repl, arg: str):
@@ -395,13 +432,13 @@ def _set(repl, arg: str):
         if key == "temperature":
             s.temperature = None if value == "off" else bounded_float(float(value), 0.0, 2.0, key)
             if s.temperature is not None and not s.sampling_allowed():
-                ui.warn("temperature is honored only at reasoning effort none; pre-5.1 reasoning models reject it outright")
+                ui.warn("temperature is sent only at reasoning effort none; /effort none sends it")
         elif key == "top_p":
             s.top_p = None if value == "off" else bounded_float(float(value), 0.0, 1.0, key)
             if s.top_p is not None and not s.sampling_allowed():
-                ui.warn("top_p is honored only at reasoning effort none; pre-5.1 reasoning models reject it outright")
+                ui.warn("top_p is sent only at reasoning effort none; /effort none sends it")
         elif key == "max_output_tokens":
-            s.max_output_tokens = None if value == "off" else int(value)
+            s.max_output_tokens = None if value == "off" else output_tokens(int(value), key)
         elif key == "service_tier":
             if value not in SERVICE_TIERS and value != "off":
                 ui.warn(f"expected one of {', '.join(SERVICE_TIERS)}")
@@ -472,24 +509,40 @@ def _memory(repl, arg: str):
         ui.info("usage: /memory list | search <q> | add <text> | core <text> | forget <id:prefix|text> | reload")
     elif sub == "list":
         lines = memory.list_entries()
+        if lines and lines[0].startswith("error:"):
+            ui.warn(lines[0])
+            return
         for line in lines:
             ui.info(f"  {line}")
         if not lines:
             ui.info("  (no memories)")
     elif sub == "search" and rest:
-        ui.info(memory.tool_search(rest, None))
-    elif sub == "add" and rest:
-        ui.status(memory.tool_save(rest, False, None))
-    elif sub == "core" and rest:
-        # the digest listener already pushed the new digest into the prompt
-        ui.status(memory.tool_save(rest, True, None) + " (digest updated; cache resets next call)")
-    elif sub == "forget" and rest:
-        ui.status(memory.forget(rest))
+        _say(memory.tool_search(rest, None), ui.info)
+    elif sub in ("add", "core", "forget") and rest:
+        before = repl.settings.memory_digest
+        if sub == "forget":
+            result = memory.forget(rest)
+        else:
+            result = memory.tool_save(rest, sub == "core", None)
+        # the digest listener already pushed any new digest into the prompt
+        _say(result + (_DIGEST_CHANGED if repl.settings.memory_digest != before else ""), ui.status)
     elif sub == "reload":
+        before = repl.settings.memory_digest
         repl.settings.memory_digest = memory.digest()
-        ui.status("digest reloaded (prompt prefix changed; cache resets next call)")
+        ui.status("digest reloaded" + (_DIGEST_CHANGED if repl.settings.memory_digest != before else "; unchanged"))
     else:
         ui.warn("usage: /memory [list | search <q> | add <text> | core <text> | forget <id:prefix|text> | reload]")
+
+
+_DIGEST_CHANGED = " (digest changed; prompt prefix and cache reset next call)"
+
+
+def _say(result: str, report) -> None:
+    """A memory result as a warning when it failed, else through report."""
+    if result.startswith("error:"):
+        ui.warn(result)
+    else:
+        report(result)
 
 
 def _remember(repl, arg: str):
@@ -499,17 +552,39 @@ def _remember(repl, arg: str):
     _memory(repl, f"add {arg}")
 
 
+def _job(arg: str):
+    """The job an id names, or None after saying there is none."""
+    try:
+        job = jobs.get(int(arg))
+    except ValueError:
+        job = None
+    if job is None:
+        ui.warn(f"no job {arg!r}; /jobs lists them")
+    return job
+
+
 def _jobs(repl, arg: str):
-    if arg:
-        job = jobs.get(int(arg)) if arg.isdigit() else None
+    words = arg.split()
+    if len(words) == 2 and words[0] == "stop":
+        job = _job(words[1])
         if job is None:
-            ui.warn(f"no job {arg!r}; /jobs lists them")
             return
-        ui.show_block(jobs.read_log(job) or "(no output yet)", f"job {job.id} ({jobs.describe(job)})")
+        if jobs.stop(job):
+            ui.status(f"job {job.id} sent SIGTERM; /jobs {job.id} shows how it ended")
+        else:
+            ui.warn(f"job {job.id} has already finished")
+        return
+    if len(words) == 1:
+        job = _job(words[0])
+        if job is not None:
+            ui.show_block(jobs.read_log(job) or "(no output yet)", f"job {job.id} ({jobs.describe(job)})")
+        return
+    if words:
+        ui.warn("usage: /jobs [id | stop <id>]")
         return
     listed = jobs.listing()
     for job in listed:
-        ui.info(f"  {job.id}  {jobs.describe(job)}  {job.commands[0]}")
+        ui.info(f"  {job.id}  {jobs.describe(job)}  {job.commands[0] if job.commands else ''}")
     if not listed:
         ui.info("  no background jobs (answer a shell approval with 'b' to start one)")
 
@@ -536,6 +611,7 @@ def _compact(repl, arg: str):
 
 def _usage(repl, arg: str):
     ui.info(repl.usage.summary())
+    ui.info("memory's own calls (extraction, embeddings) go through mem0 and are not counted")
 
 
 def _id(repl, arg: str):
@@ -547,6 +623,9 @@ def _id(repl, arg: str):
 def _json(repl, arg: str):
     if arg in ("on", "off"):
         repl.settings.log_json = arg == "on"
+    elif arg:
+        ui.warn("usage: /json [on|off]")
+        return
     ui.info(f"JSON logging: {'on' if repl.settings.log_json else 'off'}")
 
 
@@ -563,19 +642,13 @@ def _name_reply(repl, reply: str) -> str:
         repl.usage.add(response.usage, repl.settings.model, 0, 0)
         raw = json.loads(response.output_text)["stem"]
         stem = _SLUG_RE.sub("-", raw.lower().removesuffix(".md")).strip("-")
+        limit = content.name_max(repl.settings.out_dir)
+        if limit is not None:
+            stem = stem[: limit - len(".md")].rstrip("-")  # the model's stem is only as long as the filesystem takes
     except (APIError, ValueError, KeyError, TypeError, AttributeError) as exc:
         ui.warn(f"could not name the reply ({exc}); using a timestamp")
         stem = ""
     return stem or f"reply-{_stamp()}"
-
-
-def _unclaimed(path: Path) -> Path:
-    """The path itself, or its first numbered sibling when it is already taken."""
-    candidate, n = path, 1
-    while candidate.exists():
-        n += 1
-        candidate = path.with_name(f"{path.stem}-{n}{path.suffix}")
-    return candidate
 
 
 def _stamp() -> str:
@@ -587,7 +660,7 @@ def _save_transcript(repl) -> None:
     if not repl.transcript:
         ui.warn("no transcript to save yet")
         return
-    path = _unclaimed(repl.settings.out_dir / f"transcript-{_stamp()}.md")
+    path = content.unclaimed(repl.settings.out_dir / f"transcript-{_stamp()}.md")
     path.parent.mkdir(parents=True, exist_ok=True)
     # a full unredacted record, like the wire log: owner-only from the first byte
     path.touch(mode=stat.S_IRUSR | stat.S_IWUSR, exist_ok=False)
@@ -607,14 +680,16 @@ def _save(repl, arg: str):
         ui.warn("no reply to save yet")
         return
     if arg:
-        path = Path(arg).expanduser()
-        if not path.is_absolute():
-            path = repl.settings.out_dir / path
+        named = Path(arg).expanduser()
+        if not named.is_absolute():
+            named = repl.settings.out_dir / named
+        path = content.unclaimed(named)  # a name already taken keeps its file; the reply goes beside it
     else:
-        path = _unclaimed(repl.settings.out_dir / f"{_name_reply(repl, reply)}.md")
+        path = content.unclaimed(repl.settings.out_dir / f"{_name_reply(repl, reply)}.md")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(reply if reply.endswith("\n") else reply + "\n", encoding="utf-8")
-    ui.status(f"last reply saved to {path}")
+    taken = f" ({named.name} was taken)" if arg and path != named else ""
+    ui.status(f"last reply saved to {path}{taken}")
 
 
 _COMMANDS = {
@@ -626,7 +701,7 @@ _COMMANDS = {
     "effort": _choice_setter("effort", EFFORTS),
     "verbosity": _choice_setter("verbosity", VERBOSITIES),
     "summary": _choice_setter("summary", SUMMARIES, clearable=False),
-    "reasoning": _bool_setter("show_reasoning", "reasoning summaries"),
+    "reasoning": _bool_setter("show_reasoning", "reasoning summaries", "reasoning"),
     "system": _system,
     "tools": _tools,
     "tool": _tool,
@@ -641,7 +716,7 @@ _COMMANDS = {
     "jobs": _jobs,
     "tokens": _tokens,
     "compact": _compact,
-    "stats": _bool_setter("stats", "per-turn stats"),
+    "stats": _bool_setter("stats", "per-turn stats", "stats"),
     "usage": _usage,
     "id": _id,
     "json": _json,

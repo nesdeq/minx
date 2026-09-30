@@ -1,6 +1,7 @@
 """Flag-to-Settings translation, the one place argv shapes every request, and the startup warning for unknown models."""
 
 import datetime as dt
+import os
 import sys
 import types
 from pathlib import Path
@@ -52,10 +53,67 @@ def test_core_flags_map():
 
 def test_narrowed_cache_retention_warns(capsys):
     # in_memory is in the vocabulary but the default model rejects it, so the request would fail at send time
-    _settings(["--cache-retention", "in_memory"])
+    cli._warn_settings(_settings(["--cache-retention", "in_memory"]))
     assert "rejected by gpt-5.5 and later" in capsys.readouterr().out
-    _settings(["--cache-retention", "24h"])
+    cli._warn_settings(_settings(["--cache-retention", "24h"]))
     assert "rejected" not in capsys.readouterr().out
+
+
+def test_narrow_values_warn_whichever_way_they_arrived(capsys):
+    # a value from settings.json fails at send time as surely as one from a switch
+    base = Settings()
+    base.service_tier = "ultrafast"
+    cli._warn_settings(cli.build_settings(cli.parse_args([]), base))
+    assert "access-controlled" in capsys.readouterr().out
+    cli._warn_settings(Settings())
+    assert capsys.readouterr().out == ""  # the built-in defaults never warn
+
+
+def test_sampling_that_will_not_be_sent_is_said_at_startup(capsys):
+    cli._warn_settings(_settings(["--temperature", "0.5"]))
+    assert "temperature is sent only at reasoning effort none" in capsys.readouterr().out
+    cli._warn_settings(_settings(["--temperature", "0.5", "--effort", "none"]))
+    assert "temperature" not in capsys.readouterr().out
+
+
+def test_empty_text_switches_are_usage_errors():
+    # an empty --model once fell through as unset and the saved or default model ran instead
+    for argv in (
+        ["--model", ""], ["--system", "  "], ["--image-model", ""], ["--memory-user", ""],
+        ["--out-dir", ""], ["--memory-dir", " "],
+    ):
+        with pytest.raises(ValueError, match="needs a value"):
+            _settings(argv)
+
+
+def test_an_empty_entry_of_a_repeatable_switch_is_a_usage_error():
+    # kept, it rode every request as vector_store_ids [""] or a filter on the domain ""
+    for flag in ("--vector-store", "--allow-domain", "--block-domain"):
+        with pytest.raises(ValueError, match=f"{flag} needs a value"):
+            _settings([flag, "kept.example", flag, ""])
+
+
+def test_max_output_tokens_holds_the_apis_floor():
+    assert _settings(["--max-output-tokens", "16"]).max_output_tokens == 16
+    for value in ("15", "0", "-5"):
+        with pytest.raises(ValueError, match="at least 16"):
+            _settings(["--max-output-tokens", value])
+
+
+def test_version_prints_and_exits(capsys):
+    from minx import __version__
+
+    with pytest.raises(SystemExit) as exited:
+        cli.parse_args(["--version"])
+    assert exited.value.code == 0
+    assert capsys.readouterr().out.strip() == f"minx {__version__}"
+
+
+def test_a_repeated_mcp_label_keeps_the_later_server(capsys):
+    s = _settings(["--mcp", "lab=https://a", "--mcp", "lab=https://b"])
+    assert [(m.label, m.url) for m in s.mcp_servers] == [("lab", "https://b")]
+    assert "given again" in capsys.readouterr().out
+    assert _settings(["--vector-store", "vs_1", "--vector-store", "vs_1"]).vector_store_ids == ["vs_1"]
 
 
 def test_system_takes_the_instructions_verbatim():
@@ -85,15 +143,19 @@ def test_programmatic_tool_calling_is_off_until_asked_for():
     assert "shell" in s.enabled_tools  # not a rival of anything
 
 
-def test_service_tier_accepts_fast_and_scale():
+def test_service_tier_accepts_fast_and_refuses_scale():
     assert _settings(["--service-tier", "fast"]).service_tier == "fast"
-    assert _settings(["--service-tier", "scale"]).service_tier == "scale"
     assert _settings(["--service-tier", "priority"]).service_tier == "priority"
+    # every Responses model rejects scale (verified 2026-09-30), so the vocabulary no longer offers it
+    with pytest.raises(SystemExit):
+        cli.parse_args(["--service-tier", "scale"])
 
 
 def test_service_tier_ultrafast_is_accepted_and_warned(capsys):
     # access-controlled and sol-only, so it warns like every other narrow value
-    assert _settings(["--service-tier", "ultrafast"]).service_tier == "ultrafast"
+    settings = _settings(["--service-tier", "ultrafast"])
+    assert settings.service_tier == "ultrafast"
+    cli._warn_settings(settings)
     assert "access-controlled" in capsys.readouterr().out
 
 
@@ -384,3 +446,54 @@ def test_save_history_warns_on_write_error(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli, "readline", fake)
     cli._save_history(tmp_path / "history")
     assert "input history not saved" in capsys.readouterr().out
+
+
+def test_saved_history_is_the_owners_alone(tmp_path, monkeypatch):
+    class _Writing(_FakeReadline):
+        def write_history_file(self, path):
+            path.write_text("secret line\n")
+            path.chmod(0o644)  # what a history library might leave
+
+    monkeypatch.setattr(cli, "readline", _Writing())
+    cli._save_history(tmp_path / "history")
+    assert (tmp_path / "history").stat().st_mode & 0o777 == 0o600
+
+
+def test_one_minx_per_memory_dir(tmp_path):
+    held = cli._claim(tmp_path / "store")
+    try:
+        with pytest.raises(ValueError, match="in use by another minx"):
+            cli._claim(tmp_path / "store")
+    finally:
+        os.close(held)
+    os.close(cli._claim(tmp_path / "store"))  # released with its fd, so the next start takes it
+
+
+def test_the_claim_clears_readline_temp_files_no_live_minx_owns(tmp_path):
+    store = tmp_path / "store"
+    store.mkdir()
+    for name in ("history-08238.tmp", "history-26123.tmp", "history", "notes.tmp"):
+        (store / name).write_text("x")
+    os.close(cli._claim(store))
+    assert sorted(p.name for p in store.iterdir()) == ["history", "lock", "notes.tmp"]
+
+
+def test_a_new_memory_dir_is_created_private(tmp_path):
+    os.close(cli._claim(tmp_path / "fresh"))
+    assert (tmp_path / "fresh").stat().st_mode & 0o777 == 0o700
+
+
+def test_a_background_line_moves_above_an_open_prompt(monkeypatch, capsys):
+    from minx import ui
+
+    monkeypatch.setattr(ui.sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setitem(sys.modules, "readline", types.SimpleNamespace(get_line_buffer=lambda: "half typ"))
+    ui.prompt_open("\001x\002> ")
+    try:
+        ui.status("job 1 finished")
+    finally:
+        ui.prompt_open(None)
+    out = capsys.readouterr().out
+    assert out.startswith("\r\033[K")  # the prompt row is erased first
+    assert out.endswith("> half typ")  # then prompt and typing come back, readline's markers dropped
+    assert "job 1 finished\n" in out

@@ -6,9 +6,10 @@ func termTextChecks(_ t: Tester) {
     let sample = "\u{1b}[1;31mred\u{1b}[0m plain\r\n"
         + "\u{1b}]0;title\u{7}\u{1b}]8;;https://x\u{1b}\\link\u{1b}]8;;\u{1b}\\ done\n"
         + "10%\r50%\r100%\n"
+        + "\u{1b}]0;cut short\nshown\n"
         + "\u{1b}(Bcharset\u{1b}7saved\u{1b}8\n"
         + "tab\there\u{0}\u{7}\u{9b}\u{202e}tail"
-    let expected = "red plain\nlink done\n100%\ncharsetsaved\ntab\theretail"
+    let expected = "red plain\nlink done\n100%\n]0;cut short\nshown\ncharsetsaved\ntab\theretail"
 
     func render(_ chunks: [String]) -> String {
         var term = TermText()
@@ -59,6 +60,14 @@ func termTextChecks(_ t: Tester) {
         var filter = TermFilter()
         t.equal(filter.feed("x\u{1b}]0;never ends"), [.text("x")])
         t.equal(filter.finish(), [.text("]0;never ends")])
+    }
+
+    t.test("a line break ends an unterminated string command") {
+        // held to the end, a stray introducer would swallow every later line of a live command
+        var filter = TermFilter()
+        t.equal(filter.feed("x\u{1b}]0;never"), [.text("x")])
+        t.equal(filter.feed(" ends\nlater"), [.text("]0;never ends\nlater")])
+        t.equal(filter.feed("\u{1b}]0;a\nb\u{7}c"), [.text("]0;a\nbc")])
     }
 
     t.test("the osc introducer is not mistaken for a short escape") {

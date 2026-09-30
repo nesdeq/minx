@@ -5,24 +5,35 @@ from __future__ import annotations
 from pathlib import Path
 
 from minx import ui
-from minx.core.content import safe_name
+from minx.core.content import safe_name, unclaimed
 from minx.settings import Settings
 
 
 def add_file(client, settings: Settings, path: str) -> None:
-    """Uploads a file into the session vector store, creating the store if needed, and turns on file_search."""
+    """Uploads a file into the session vector store, creating the store if needed, and records both only once the upload has landed."""
     p = Path(path).expanduser()
     if not p.is_file():
         ui.warn(f"not a file: {p}")
         return
-    if not settings.vector_store_ids:
-        store = client.vector_stores.create(name="minx")
-        settings.vector_store_ids.append(store.id)
-        ui.status(f"vector store created: {store.id}")
-    with p.open("rb") as fh:
-        vs_file = client.vector_stores.files.upload_and_poll(
-            vector_store_id=settings.vector_store_ids[0], file=fh
-        )
+    created = None
+    if settings.vector_store_ids:
+        store_id = settings.vector_store_ids[0]
+    else:
+        store_id = created = client.vector_stores.create(name="minx").id
+        ui.status(f"vector store created: {created}")
+    try:
+        with p.open("rb") as fh:
+            vs_file = client.vector_stores.files.upload_and_poll(vector_store_id=store_id, file=fh)
+    except BaseException:
+        if created is not None:
+            # a store this call made holds nothing now; kept, it would sit unrecorded and billed
+            try:
+                client.vector_stores.delete(created)
+            except Exception as exc:
+                ui.warn(f"vector store {created} not deleted: {exc}")
+        raise
+    if created is not None:
+        settings.vector_store_ids.append(created)
     settings.enable_tool("file_search")
     ui.status(f"uploaded {p.name}: {vs_file.status}")
 
@@ -30,18 +41,24 @@ def add_file(client, settings: Settings, path: str) -> None:
 def download_container_files(
     client, out_dir: Path, refs: list[tuple[str, str, str]]
 ) -> None:
-    """Fetches cited code_interpreter artifacts before their container expires."""
+    """Streams cited code_interpreter artifacts to disk before their container expires, each under a name nothing holds yet."""
     for container_id, file_id, filename in refs:
         if not (container_id and file_id):
             continue
+        created: Path | None = None
         try:
-            content = client.containers.files.content.retrieve(
-                file_id, container_id=container_id
-            )
             out_dir.mkdir(parents=True, exist_ok=True)
             # both names are API-controlled; neither may escape out_dir
-            target = out_dir / safe_name(filename, safe_name(file_id, "artifact"))
-            target.write_bytes(content.read())
+            target = unclaimed(out_dir / safe_name(filename, safe_name(file_id, "artifact")))
+            with client.containers.files.content.with_streaming_response.retrieve(
+                file_id, container_id=container_id
+            ) as response:
+                with target.open("xb") as fh:  # exclusive: a file that appeared since the name was chosen stays untouched
+                    created = target
+                    for chunk in response.iter_bytes():
+                        fh.write(chunk)
             ui.status(f"container file saved: {target}")
         except Exception as exc:
+            if created is not None:
+                created.unlink(missing_ok=True)  # a half-written artifact would pass for the whole one
             ui.warn(f"could not download {filename or file_id}: {exc}")

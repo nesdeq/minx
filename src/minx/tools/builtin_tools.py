@@ -1,26 +1,19 @@
-"""Local tools the model calls: the strict function tools and the freeform run_python."""
+"""Local tools the model calls: the strict function tools, the freeform run_python, and the approvals they ask for."""
 
 from __future__ import annotations
 
-import ast
 import datetime as dt
 import json
-import operator
+import os
+import stat
 import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 from zoneinfo import ZoneInfo
 
 from minx import memory
-from minx.tools import jobs, news
-
-# the child program _calc runs: evaluate argv[1] and print it, nothing else
-_CALC_CHILD = (
-    "import sys; from minx.tools.builtin_tools import evaluate_expression; "
-    "print(evaluate_expression(sys.argv[1]), end='')"
-)
+from minx.tools import arith, jobs, news
 
 FUNCTION_DEFINITIONS: list[dict] = [
     {
@@ -43,7 +36,11 @@ FUNCTION_DEFINITIONS: list[dict] = [
     {
         "type": "function",
         "name": "read_file",
-        "description": "Read a UTF-8 text file from the user's machine, optionally a line range.",
+        "description": (
+            "Read a UTF-8 text file from the user's machine, optionally a line range. "
+            "Only regular files are read, and one outside the output folder needs the "
+            "user's approval, which they may have given in advance."
+        ),
         "strict": True,
         "parameters": {
             "type": "object",
@@ -65,7 +62,11 @@ FUNCTION_DEFINITIONS: list[dict] = [
     {
         "type": "function",
         "name": "list_dir",
-        "description": "List directory entries, marking subdirectories with a trailing slash.",
+        "description": (
+            "List directory entries, marking subdirectories with a trailing slash. A "
+            "directory outside the output folder needs the user's approval, which they "
+            "may have given in advance."
+        ),
         "strict": True,
         "parameters": {
             "type": "object",
@@ -73,28 +74,6 @@ FUNCTION_DEFINITIONS: list[dict] = [
                 "path": {"type": "string", "description": "Absolute path, or relative to the output folder."},
             },
             "required": ["path"],
-            "additionalProperties": False,
-        },
-    },
-    {
-        "type": "function",
-        "name": "check_job",
-        "description": (
-            "Status and output of a background shell job (created when the user "
-            "answered a shell approval with 'b'). Returns whether it is still "
-            "running, its exit code, and the log."
-        ),
-        "strict": True,
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "job_id": {"type": "integer", "description": "The job number."},
-                "max_output_length": {
-                    "type": ["integer", "null"],
-                    "description": "Return only the last N characters of the log; null returns all of it.",
-                },
-            },
-            "required": ["job_id", "max_output_length"],
             "additionalProperties": False,
         },
     },
@@ -121,9 +100,10 @@ PYTHON_TOOL_DEFINITION: dict = {
     "description": (
         "Run a Python script on the user's machine and get back stdout, stderr and "
         "the exit code. Send raw Python source as the tool input, no markdown fences. "
-        "It runs in the output folder, so relative paths land there. "
-        "The user must approve every run, and runs it to completion; they can "
-        "interrupt it themselves. Use the shell tool for work you want backgrounded."
+        "It runs in the output folder, so relative paths land there, and it reads no "
+        "standard input. Every run is approval-gated, though the user may have "
+        "approved all runs in advance; it runs to completion unless they interrupt "
+        "it. Use the shell tool for work you want backgrounded."
     ),
 }
 
@@ -151,6 +131,47 @@ def resolve_path(raw: str) -> Path:
     return _workdir / path
 
 
+def _outside_output_folder(raw: str) -> Path | None:
+    """The path with symlinks resolved when it lies outside the output folder, else None; with no folder configured, every path does."""
+    target = resolve_path(raw).resolve()
+    if _workdir is not None:
+        root = _workdir.resolve()
+        if target == root or root in target.parents:
+            return None
+    return target
+
+
+def _read_approval(args: dict) -> str | None:
+    target = _outside_output_folder(args["path"])
+    return None if target is None else f"read {target}?"
+
+
+def _list_approval(args: dict) -> str | None:
+    target = _outside_output_folder(args["path"])
+    return None if target is None else f"list {target}?"
+
+
+# the function tools that ask before running, each by its own rule
+_APPROVALS: dict[str, Callable[[dict], str | None]] = {
+    "read_file": _read_approval,
+    "list_dir": _list_approval,
+}
+
+
+def approval(name: str, arguments: str) -> str | None:
+    """The question a function call needs a yes to before it runs, or None when it runs unasked."""
+    rule = _APPROVALS.get(name)
+    if rule is None:
+        return None
+    args = _arguments(arguments)
+    if isinstance(args, str):
+        return None  # nothing runs: call_function answers the malformed arguments
+    try:
+        return rule(args)
+    except (KeyError, TypeError, ValueError, OSError, RuntimeError):
+        return f"run {name}({arguments})?"  # a rule that cannot decide asks rather than lets it through
+
+
 def _get_local_time(args: dict) -> str:
     tz = args.get("timezone")
     now = dt.datetime.now(ZoneInfo(tz)) if tz else dt.datetime.now().astimezone()
@@ -158,7 +179,12 @@ def _get_local_time(args: dict) -> str:
 
 
 def _read_file(args: dict) -> str:
-    text = resolve_path(args["path"]).read_text(encoding="utf-8")
+    # non-blocking, so a FIFO opens at once and the check below refuses it instead of waiting for a writer
+    fd = os.open(resolve_path(args["path"]), os.O_RDONLY | os.O_NONBLOCK)
+    with open(fd, encoding="utf-8") as fh:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("not a regular file; devices, pipes and sockets are not read")
+        text = fh.read()
     start, end = args.get("start_line"), args.get("end_line")
     if start is None and end is None:
         return text
@@ -174,48 +200,16 @@ def _list_dir(args: dict) -> str:
     return "\n".join(e.name + ("/" if e.is_dir() else "") for e in entries) or "(empty)"
 
 
-_BIN_OPS: dict[type[ast.operator], Callable[[Any, Any], Any]] = {
-    ast.Add: operator.add,
-    ast.Sub: operator.sub,
-    ast.Mult: operator.mul,
-    ast.Div: operator.truediv,
-    ast.FloorDiv: operator.floordiv,
-    ast.Mod: operator.mod,
-    ast.Pow: operator.pow,
-}
-_UNARY_OPS: dict[type[ast.unaryop], Callable[[Any], Any]] = {
-    ast.USub: operator.neg,
-    ast.UAdd: operator.pos,
-}
-
-
-def _eval_node(node: ast.AST):
-    # bool is an int subclass, excluded so True and False are not numbers here
-    if (
-        isinstance(node, ast.Constant)
-        and isinstance(node.value, (int, float))
-        and not isinstance(node.value, bool)
-    ):
-        return node.value
-    if isinstance(node, ast.BinOp) and type(node.op) in _BIN_OPS:
-        return _BIN_OPS[type(node.op)](_eval_node(node.left), _eval_node(node.right))
-    if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPS:
-        return _UNARY_OPS[type(node.op)](_eval_node(node.operand))
-    raise ValueError(f"unsupported syntax: {type(node).__name__}")
-
-
-def evaluate_expression(expression: str) -> str:
-    """Pure arithmetic evaluation; exposed for the calc subprocess runner."""
-    return repr(_eval_node(ast.parse(expression, mode="eval").body))
-
-
 def _calc(args: dict) -> str:
     # a subprocess keeps Ctrl+C reachable where an in-process pow() would freeze the REPL; the interrupt is the bound
     try:
         proc = subprocess.run(
-            [sys.executable, "-c", _CALC_CHILD, args["expression"]],
+            # the leaf module as the script, isolated (-I): nothing in the working directory or the environment reaches it
+            [sys.executable, "-I", arith.__file__, args["expression"]],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,  # the caller reports the exit code to the model
         )
     except (OSError, ValueError) as exc:
@@ -227,36 +221,13 @@ def _calc(args: dict) -> str:
     return proc.stdout
 
 
-def _check_job(args: dict) -> str:
-    job = jobs.get(args["job_id"])
-    if job is None:
-        return f"error: no job {args['job_id']}"
-    log = jobs.read_log(job)
-    cap = args.get("max_output_length")  # the model's own bound, the only one there is
-    note = ""
-    if cap is not None:
-        if cap <= 0:  # cap 0 means none, not log[-0:]==all
-            note = f"\n[max_output_length={cap} suppressed {len(log):,} characters]"
-            log = ""
-        elif len(log) > cap:
-            note = f"\n[showing the last {cap:,} of {len(log):,} characters]"
-            log = log[-cap:]
-    body = log or ("" if note else "(no output yet)")
-    return (
-        f"job {job.id}: {jobs.describe(job)}\n"
-        f"commands: {'; '.join(job.commands)}\n"
-        f"output:{note}\n{body}"
-    )
-
-
-_MODULE_TOOLS = (news,)
+_MODULE_TOOLS = (news, jobs)
 
 _HANDLERS = {
     "get_local_time": _get_local_time,
     "read_file": _read_file,
     "list_dir": _list_dir,
     "calc": _calc,
-    "check_job": _check_job,
 }
 _HANDLERS.update(memory.HANDLERS)
 _HANDLERS.update({mod.TOOL["name"]: mod.run for mod in _MODULE_TOOLS})
@@ -266,12 +237,24 @@ EPHEMERAL_TOOLS = frozenset(
 )
 
 
-def call_function(name: str, arguments: str) -> str:
-    """Runs one function call; errors return as strings the model can react to."""
+def _arguments(arguments: str) -> dict | str:
+    """A call's arguments as a dict, or the error text that tells the model why they are not one."""
     try:
         args = json.loads(arguments or "{}")
     except json.JSONDecodeError as exc:
         return f"error: arguments were not valid JSON: {exc}"
+    except RecursionError:
+        return "error: arguments are nested too deeply to parse"
+    if not isinstance(args, dict):
+        return "error: arguments must be a JSON object"
+    return args
+
+
+def call_function(name: str, arguments: str) -> str:
+    """Runs one function call; errors return as strings the model can react to."""
+    args = _arguments(arguments)
+    if isinstance(args, str):
+        return args
     handler = _HANDLERS.get(name)
     if handler is None:
         return f"error: unknown function {name!r}"
@@ -281,13 +264,20 @@ def call_function(name: str, arguments: str) -> str:
         return f"error: {type(exc).__name__}: {exc}"
 
 
+def python_source(code: str) -> str:
+    """Python source with CRLF and lone CR as LF, which is how the interpreter reads them, so the reviewed text is the text that runs."""
+    return code.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def run_python(code: str) -> str:
     """Runs the script executors approved to completion in the output folder; Ctrl+C reaches the child and ends it."""
     try:
         proc = subprocess.run(
             [sys.executable, "-c", code],
+            stdin=subprocess.DEVNULL,  # the terminal's input is the user's, and input() must end rather than wait on it
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",  # output that is not UTF-8 still reports; a strict decode would read as a failed launch
             check=False,
             cwd=workdir(),  # whatever the script writes lands in the output folder
         )

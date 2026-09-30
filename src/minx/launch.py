@@ -17,7 +17,12 @@ def main(argv: list[str] | None = None) -> None:
     if sys.platform == "darwin":
         from minx.macos import main as window
     else:
-        from minx.gtk.app import main as window
+        try:
+            from minx.gtk.app import main as window
+        except (ImportError, ValueError) as exc:
+            # ValueError is gi.require_version naming a GTK library that is not installed
+            print(f"minx: the GTK window cannot load ({exc}); minx --cli runs in this terminal", file=sys.stderr)
+            raise SystemExit(1) from None
 
     raise SystemExit(window(args))
 

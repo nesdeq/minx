@@ -1,16 +1,53 @@
-"""Mem0Memory against a faked mem0 client: tiers, the digest, replaces, recent listing, id: forget; mem0 itself is live-tested."""
+"""Mem0Memory against a faked mem0 client: tiers, the digest, replaces, listing, id: forget, the purge, construction; mem0 itself is live-tested."""
 
+import os
+import sqlite3
+import sys
+import threading
+import time
 from types import SimpleNamespace
 
+import pytest
+
 from minx.memory import backends
-from minx.memory.backends import Mem0Memory
+from minx.memory.backends import Mem0Memory, MemoryBackendError
 
 
-def test_an_extraction_effort_needs_the_reasoning_flag_to_reach_the_wire():
-    # mem0 forwards reasoning_effort on the is_reasoning_model branch alone and its heuristic matches only o1/o3/gpt-5
-    cfg = backends.LLM_CONFIG
-    if cfg.get("reasoning_effort"):
-        assert cfg.get("is_reasoning_model") is True
+@pytest.fixture(autouse=True)
+def _utc():
+    """Stamps render in local time, so the expectations pin the zone; the process's own comes back after."""
+    before = os.environ.get("TZ")
+    os.environ["TZ"] = "UTC"
+    time.tzset()
+    yield
+    if before is None:
+        os.environ.pop("TZ", None)
+    else:
+        os.environ["TZ"] = before
+    time.tzset()
+
+
+def test_the_extraction_call_carries_the_effort_and_no_sampling(monkeypatch):
+    # mem0 forwards reasoning_effort on the is_reasoning_model branch alone; its name heuristic knows only o1/o3/gpt-5
+    from mem0.llms.openai import OpenAILLM
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    params = OpenAILLM(dict(backends.LLM_CONFIG))._get_supported_params(messages=[{"role": "user", "content": "x"}])
+    assert params["reasoning_effort"] == "high"
+    assert not {"temperature", "top_p", "max_tokens", "max_completion_tokens"} & set(params)
+
+
+class _FakeDb:
+    """mem0's SQLiteManager as far as the purge touches it: a lock and a connection holding the history table."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.connection = sqlite3.connect(":memory:", check_same_thread=False)
+        self.connection.execute("CREATE TABLE history (id TEXT, memory_id TEXT, old_memory TEXT)")
+
+    def rows(self):
+        return self.connection.execute("SELECT memory_id, old_memory FROM history ORDER BY id").fetchall()
 
 
 class _FakeStore:
@@ -26,6 +63,7 @@ class _FakeStore:
 class _FakeMem:
     def __init__(self, results=()):
         self.vector_store = _FakeStore(self)
+        self.db = _FakeDb()
         self.results = list(results)
         self.deleted = []
         self.added = []
@@ -128,7 +166,7 @@ def test_save_tags_tier_and_stores_verbatim():
     assert backend.mem.added[1][1]["metadata"] == {"tier": "core"}
 
 
-def test_save_replaces_deletes_matching_entries_first():
+def test_save_replaces_deletes_the_matching_entries():
     backend = _backend([
         _memory("a1", "User lives in the United States", tier="core"),
         _memory("a2", "likes tea", tier="auto"),
@@ -262,3 +300,155 @@ def test_auto_add_tags_the_auto_tier_and_steers_extraction():
     assert kwargs["infer"] is True
     assert kwargs["metadata"] == {"tier": "auto"}
     assert "Ignore everything the assistant said" in kwargs["prompt"]
+
+
+def test_stamps_read_in_local_time():
+    # mem0 stores UTC; shown bare, a 19:00 CEST save read as 17:00 beside get_local_time's clock
+    os.environ["TZ"] = "Europe/Berlin"
+    time.tzset()
+    hits = _backend([_memory("a1", "likes tea", tier="auto", created="2026-07-10T10:00:00+00:00")]).search("q", None)
+    assert hits == ["[2026-07-10 12:00 · auto] likes tea"]
+
+
+def test_the_listing_is_newest_first():
+    backend = _backend([
+        _memory("a1", "middle", created="2026-07-05T10:00:00Z"),
+        _memory("a2", "oldest", created="2026-07-01T10:00:00Z"),
+        _memory("a3", "newest", created="2026-07-09T10:00:00Z"),
+    ])
+    assert [line.rsplit("] ", 1)[1] for line in backend.entries()] == ["newest", "middle", "oldest"]
+
+
+def test_an_entry_with_newlines_stays_one_line():
+    # an extracted fact can carry newlines, which would split it and inflate the hit count the status line reports
+    hits = _backend([_memory("a1", "line one\nline two\n\tthree", tier="auto")]).search("q", None)
+    assert hits == ["[2026-07-10 10:00 · auto] line one line two three"]
+
+
+def test_a_failing_delete_is_reported_and_the_rest_still_go():
+    backend = _backend([
+        _memory("a1", "tea is fine"),
+        _memory("a2", "tea is great"),
+        _memory("a3", "tea again"),
+    ])
+
+    def delete(memory_id):
+        if memory_id == "a2":
+            raise ValueError("Memory with id a2 not found")
+        backend.mem.deleted.append(memory_id)
+
+    backend.mem.delete = delete
+    result = backend.forget("tea")
+    assert result.startswith("deleted 2 memories; could not delete a2: ValueError")
+    assert backend.mem.deleted == ["a1", "a3"]
+
+
+def test_forgetting_purges_the_text_mem0_keeps_in_its_history():
+    # mem0 writes a DELETE row holding the forgotten text; left there, "forget" would keep it on disk
+    backend = _backend([_memory("a1", "lives in Berlin"), _memory("a2", "likes tea")])
+    db = backend.mem.db
+    db.connection.executemany(
+        "INSERT INTO history VALUES (?, ?, ?)",
+        [("h1", "a1", None), ("h2", "a1", "lives in Berlin"), ("h3", "a2", None)],
+    )
+    assert backend.forget("Berlin") == "deleted 1 memory"
+    assert db.rows() == [("a2", None)]
+    assert db.connection.execute("PRAGMA secure_delete").fetchone() == (1,)  # zeroed on disk, not just unlinked
+
+
+def test_replacing_purges_the_history_of_what_it_replaced():
+    backend = _backend([_memory("a1", "lives in Berlin", tier="core")])
+    backend.mem.db.connection.execute("INSERT INTO history VALUES ('h1', 'a1', 'lives in Berlin')")
+    backend.save("lives in Hamburg", core=True, replaces="Berlin")
+    assert backend.mem.db.rows() == []
+
+
+def test_a_purge_that_fails_is_said_not_swallowed():
+    backend = _backend([_memory("a1", "likes tea")])
+    backend.mem.db.connection.execute("DROP TABLE history")
+    result = backend.forget("tea")
+    assert result.startswith("deleted 1 memory; their history was not purged: OperationalError")
+
+
+_CONSTRUCTION_ENV = (
+    "MEM0_DIR", "MEM0_TELEMETRY", "FASTEMBED_CACHE_PATH", "HF_HUB_DISABLE_PROGRESS_BARS", "HF_HUB_VERBOSITY",
+)
+
+
+def _fake_mem0(monkeypatch, seen, nlp=True, bm25=True):
+    """A mem0 stand-in recording the environment it is built in and answering the capability checks as told."""
+    for key in _CONSTRUCTION_ENV:
+        monkeypatch.delenv(key, raising=False)  # the constructor's setdefaults are then undone after the test
+
+    class _Store:
+        def keyword_search(self, query, top_k, filters):
+            return [] if bm25 else None
+
+    class _Mem:
+        vector_store = _Store()
+
+        def search(self, query, **kwargs):
+            return {"results": []}
+
+    class _Memory:
+        @staticmethod
+        def from_config(config):
+            seen.update(
+                config=config,
+                mem0_dir=os.environ.get("MEM0_DIR"),
+                openrouter=os.environ.get("OPENROUTER_API_KEY"),
+            )
+            return _Mem()
+
+    real_find_spec = backends.importlib.util.find_spec
+    # the installed spaCy model is the environment's, which these tests stand in for like mem0 itself
+    monkeypatch.setattr(
+        backends.importlib.util, "find_spec",
+        lambda name, *a: object() if name == backends.SPACY_MODEL else real_find_spec(name, *a),
+    )
+    loaded = object() if nlp else None
+    spacy_models = SimpleNamespace(get_nlp_full=lambda: loaded, get_nlp_lemma=lambda: loaded)
+    monkeypatch.setitem(sys.modules, "mem0", SimpleNamespace(Memory=_Memory))
+    monkeypatch.setitem(sys.modules, "mem0.utils", SimpleNamespace(spacy_models=spacy_models))
+
+
+def test_mem0s_own_folder_lives_in_the_memory_dir_and_the_store_is_private(monkeypatch, tmp_path):
+    seen: dict = {}
+    _fake_mem0(monkeypatch, seen)
+    Mem0Memory(tmp_path, "u1")
+    assert seen["mem0_dir"] == str(tmp_path / "mem0")  # read at mem0's import: --memory-dir moves the lot
+    for folder in ("mem0", "qdrant"):
+        assert (tmp_path / folder).stat().st_mode & 0o777 == 0o700
+    assert (tmp_path / "mem0-history.db").stat().st_mode & 0o777 == 0o600
+
+
+def test_an_openrouter_key_never_reroutes_extraction(monkeypatch, tmp_path):
+    seen: dict = {}
+    _fake_mem0(monkeypatch, seen)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
+    Mem0Memory(tmp_path, "u1")
+    assert seen["openrouter"] is None  # hidden while mem0 builds its client
+    assert os.environ["OPENROUTER_API_KEY"] == "or-key"  # and back for whatever else reads it
+
+
+def test_a_missing_spacy_model_stops_startup_before_mem0_downloads_it(monkeypatch, tmp_path):
+    seen: dict = {}
+    _fake_mem0(monkeypatch, seen)
+    real = backends.importlib.util.find_spec
+    monkeypatch.setattr(
+        backends.importlib.util, "find_spec",
+        lambda name, *a: None if name == backends.SPACY_MODEL else real(name, *a),
+    )
+    with pytest.raises(MemoryBackendError, match=r"install\.sh"):
+        Mem0Memory(tmp_path, "u1")
+    assert seen == {}  # refused before mem0 was touched
+
+
+def test_spacy_or_bm25_that_failed_to_load_stops_startup(monkeypatch, tmp_path):
+    # mem0 swallows both failures with a log line and runs on without lemmas, entities or keyword search
+    _fake_mem0(monkeypatch, {}, nlp=False)
+    with pytest.raises(MemoryBackendError, match="spaCy could not load"):
+        Mem0Memory(tmp_path, "u1")
+    _fake_mem0(monkeypatch, {}, bm25=False)
+    with pytest.raises(MemoryBackendError, match="BM25 keyword search is unavailable"):
+        Mem0Memory(tmp_path, "u1")

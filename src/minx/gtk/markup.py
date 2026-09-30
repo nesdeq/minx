@@ -1,8 +1,9 @@
-"""Markdown to Pango markup, block signatures, and language names; pure, so it tests without a display."""
+"""Markdown parsing, incremental while a reply grows, to Pango markup, block signatures and language names; pure, so it tests without a display."""
 
 from __future__ import annotations
 
 import html
+import re
 from urllib.parse import urlsplit
 
 from markdown_it import MarkdownIt
@@ -29,10 +30,68 @@ _LANGUAGE_ALIASES = {
 
 _ALIGNMENTS = {"left": 0.0, "center": 0.5, "right": 1.0}
 
+# CommonMark's line endings, which the parser numbers its lines by
+_LINE_BREAK = re.compile(r"\r\n?|\n")
+
 
 def parse(text: str) -> list[SyntaxTreeNode]:
     """The top-level blocks of a markdown document."""
     return SyntaxTreeNode(PARSER.parse(text)).children
+
+
+def _line_start(text: str, line: int) -> int:
+    """Where the 0-based line starts in text."""
+    offset = 0
+    for _, found in zip(range(line), _LINE_BREAK.finditer(text), strict=False):
+        offset = found.end()
+    return offset
+
+
+class IncrementalParse:
+    """A growing document's blocks, as a full parse gives them, parsed again only from the last point later text cannot reach back past."""
+
+    def __init__(self) -> None:
+        self._reset()
+
+    def _reset(self) -> None:
+        self._closed = ""  # the text whose blocks no later text can change
+        self._blocks: list[tuple[SyntaxTreeNode, tuple]] = []
+        self._references: dict = {}  # the link reference definitions in that text
+
+    def blocks(self, text: str) -> list[tuple[SyntaxTreeNode, tuple]]:
+        """Every top-level block of text with its signature; a text that does not extend the last one starts over."""
+        if not text.startswith(self._closed):
+            self._reset()
+        tail = text[len(self._closed):]
+        env: dict = {"references": dict(self._references)}
+        nodes = SyntaxTreeNode(PARSER.parse(tail, env)).children
+        new = {label: ref for label, ref in env["references"].items() if label not in self._references}
+        if self._blocks and new:
+            # a definition after the closed blocks can turn a [label] in one of them into a link
+            self._reset()
+            return self.blocks(text)
+        fresh = [(node, signature(node)) for node in nodes]
+        found = self._blocks + fresh
+        self._close(tail, nodes, fresh, new)
+        return found
+
+    def _close(self, tail: str, nodes: list[SyntaxTreeNode], fresh: list[tuple[SyntaxTreeNode, tuple]], new: dict) -> None:
+        """Makes final the blocks before the latest one that starts on a complete line after a blank one, where no later text can reach back."""
+        lines = _LINE_BREAK.split(tail)
+        for k in range(len(nodes) - 1, 0, -1):
+            span = nodes[k].map
+            if span is None:
+                return
+            line = span[0]
+            # a definition from here on can still change or vanish, and a block closed with it would keep what it said
+            if any(ref["map"][0] >= line for ref in new.values()):
+                return
+            # a blank line stops every continuation and lookahead, and a complete line can no longer turn into one
+            if line + 1 < len(lines) and not lines[line - 1].strip(" \t"):
+                self._references.update(new)
+                self._closed += tail[: _line_start(tail, line)]
+                self._blocks += fresh[:k]
+                return
 
 
 def escape(text: str) -> str:

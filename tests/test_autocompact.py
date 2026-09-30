@@ -109,6 +109,39 @@ def test_compact_history_swaps_and_resets_counter():
     assert repl.last_context_tokens == 0
 
 
+def test_compaction_sees_the_instructions_every_turn_carries():
+    # the digest and the working directory ride the instructions, and the cache key keeps the call on the session's cache
+    repl = _repl(memory_digest="- lives in Berlin")
+    repl.state.history = [{"role": "user", "content": "old"}]
+    engine.compact_history(repl)
+    sent = repl.client.responses.compact_calls[0]
+    assert sent["instructions"] == engine.instructions(repl.settings)
+    assert "- lives in Berlin" in sent["instructions"]
+    assert sent["prompt_cache_key"] == repl.settings.cache_key
+    assert sent["prompt_cache_retention"] == repl.settings.cache_retention
+
+
+def test_compaction_drops_an_image_call_as_commit_does():
+    repl = _repl()
+    repl.state.history = [{"role": "user", "content": "old"}]
+    repl.client.responses.compact_result = SimpleNamespace(
+        output=[_Item({"role": "user", "content": "summary"}),
+                _Item({"type": "image_generation_call", "id": "ig1", "result": "AAA"})],
+        usage=SimpleNamespace(total_tokens=5),
+    )
+    engine.compact_history(repl)
+    assert repl.state.history == [{"role": "user", "content": "summary"}]
+
+
+def test_an_overflow_with_no_history_blames_the_message(capsys):
+    repl = _repl(script=[_overflow_error()])
+    engine.run_turn(repl, [{"role": "user", "content": "giant paste"}])
+    out = capsys.readouterr().out
+    assert "this message alone exceeds the context window" in out
+    assert "/compact or /new" not in out  # there is nothing to compact
+    assert repl.client.responses.compact_calls == []
+
+
 def test_maybe_auto_compact_triggers_at_threshold():
     # the model is pinned so the arithmetic holds whatever DEFAULT_MODEL is
     repl = _repl(model="gpt-5.1")

@@ -78,13 +78,10 @@ public struct Job: Equatable, Identifiable, Sendable {
 }
 
 public struct Usage: Equatable, Sendable {
-    public var calls = 0
     public var summary = ""
 
     public init(_ value: JSONValue?) {
-        guard let value else { return }
-        calls = value["calls"]?.int ?? 0
-        summary = value["summary"]?.string ?? ""
+        summary = value?["summary"]?.string ?? ""
     }
 
     public init() {}
@@ -92,6 +89,7 @@ public struct Usage: Equatable, Sendable {
 
 /// Everything the bridge reports about the session, as of the last idle event.
 public struct StateSnapshot: Equatable, Sendable {
+    /// False only for the placeholder that stands in before minx's first snapshot.
     public var started = false
     public var model = ""
     public var instructions = ""
@@ -132,7 +130,6 @@ public struct StateSnapshot: Equatable, Sendable {
     public var historyItems = 0
     public var contextTokens = 0
     public var contextWindow: Int?
-    public var priced = false
     public var attachments: [String] = []
     public var usage = Usage()
     public var jobs: [Job] = []
@@ -140,7 +137,6 @@ public struct StateSnapshot: Equatable, Sendable {
     public init() {}
 
     public init(_ value: JSONValue) {
-        guard value.object?.isEmpty == false else { return }  // {} until minx has started
         started = true
         model = value["model"]?.string ?? ""
         instructions = value["instructions"]?.string ?? ""
@@ -181,7 +177,6 @@ public struct StateSnapshot: Equatable, Sendable {
         historyItems = value["history_items"]?.int ?? 0
         contextTokens = value["context_tokens"]?.int ?? 0
         contextWindow = value["context_window"]?.int
-        priced = value["priced"]?.bool ?? false
         attachments = value["attachments"]?.strings ?? []
         usage = Usage(value["usage"])
         jobs = (value["jobs"]?.array ?? []).map(Job.init)
@@ -238,7 +233,7 @@ public struct ShellOutcome: Equatable, Sendable {
     }
 }
 
-/// One event from the bridge; an unknown one decodes to nil and is ignored.
+/// One event from the bridge; an unknown one decodes to nil and is skipped, as the GTK window skips it.
 public enum MinxEvent: Equatable, Sendable {
     case hello(Hello)
     case history([String])

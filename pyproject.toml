@@ -9,16 +9,16 @@ description = "Gold-standard OpenAI Responses API chat harness, in a GTK4 or Swi
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    # 3.x streams over httpx2; 3.6.0 is what the vocabularies are verified against
-    "openai>=3.6.0",
+    # 3.x streams over httpx2; 3.16.2 is what the vocabularies and the live API checks are verified against
+    "openai>=3.16.2",
     # imported directly: engine catches httpx2.HTTPError on stream transport failures, news fetches feeds through its client
-    "httpx2",
-    # RSS/Atom parsing for the fetch_news tool (curated feeds via bang commands)
-    "feedparser>=6.0",
-    # extras: fastembed for BM25 keyword search; nlp: spaCy entity linking (install.sh fetches en_core_web_sm separately)
-    "mem0ai[extras,nlp]>=2.0.19",
+    "httpx2>=2.13.0",
+    # RSS/Atom parsing for the fetch_news tool, whose stream-only parse is verified against 6.0.14
+    "feedparser>=6.0.14",
+    # extras: fastembed for BM25; nlp: spaCy (install.sh fetches en_core_web_sm); capped, since minx reaches its history db and capabilities as 2.1.0 has them
+    "mem0ai[extras,nlp]>=2.1.0,<2.2",
     # the GTK window renders replies with it, verified against 4.2.0; PyGObject and GTK come from the system, see README
-    "markdown-it-py>=4.2",
+    "markdown-it-py>=4.2.0",
 ]
 
 [project.optional-dependencies]

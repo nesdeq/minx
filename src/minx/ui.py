@@ -6,14 +6,15 @@ import hashlib
 import os
 import re
 import sys
-import textwrap
 import threading
+import unicodedata
 
 from minx.settings import WEB_SEARCH_PRICE_PER_CALL, price_for
 
 _color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 _line_start = True
 _dirty = False  # output printed since the last prompt rule
+_prompt: str | None = None  # the input prompt on screen, which a line printed meanwhile must move above and put back
 # Background threads print too; the RLock keeps whole lines from tearing.
 _write_lock = threading.RLock()
 
@@ -37,6 +38,16 @@ def strip_controls(text: str) -> str:
     return _CONTROL_RE.sub("", text)
 
 
+def _hidden(ch: str) -> bool:
+    """A character that moves or hides text instead of showing: controls but tab and newline, format characters, line and paragraph separators."""
+    return ch not in "\t\n" and unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp")
+
+
+def reveal_controls(text: str) -> str:
+    """Untrusted text with every hidden character written as a visible escape, so an approval shows all that will run."""
+    return "".join(ch.encode("unicode_escape").decode("ascii") if _hidden(ch) else ch for ch in text)
+
+
 def set_color(enabled: bool) -> None:
     global _color
     _color = enabled
@@ -57,26 +68,51 @@ def wrap_width() -> int | None:
     return cols if cols > 0 else None
 
 
+def _char_width(ch: str) -> int:
+    """Terminal cells one character takes: East Asian wide and fullwidth two, combining marks and format characters none."""
+    if unicodedata.category(ch) in ("Mn", "Me", "Cf"):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def cell_width(text: str) -> int:
+    """Terminal cells text takes, which len() overstates for marks and understates for wide characters."""
+    return sum(_char_width(ch) for ch in text)
+
+
 def _wrapped_lines(text: str, width: int | None, initial: str, subsequent: str) -> list[str]:
-    """Word-wraps text with a hanging indent, keeping unbreakable tokens (URLs) whole for the terminal."""
-    if width is None or width <= len(subsequent) + 1:
+    """Word-wraps text by terminal cells with a hanging indent, keeping unbreakable tokens (URLs) whole."""
+    if width is None or width <= cell_width(subsequent) + 1:
         return [initial + text]
-    return textwrap.wrap(
-        text,
-        width=width,
-        initial_indent=initial,
-        subsequent_indent=subsequent,
-        break_long_words=False,
-        break_on_hyphens=False,
-    ) or [initial]
+    lines: list[str] = []
+    line, used, bare = initial, cell_width(initial), True  # bare: nothing past the indent yet
+    for word in text.split():
+        size = cell_width(word)
+        if not bare and used + 1 + size > width:
+            lines.append(line)
+            line, used, bare = subsequent, cell_width(subsequent), True
+        if not bare:
+            line, used = line + " ", used + 1
+        line, used, bare = line + word, used + size, False
+    lines.append(line)
+    return lines
 
 
 def _hard_wrapped(token: str, width: int | None, indent: str) -> list[str]:
-    """Chunks an unbreakable token (a URL) to the width; the caller re-indents each row so continuations hang."""
-    if width is None or width <= len(indent) + 1:
+    """Chunks an unbreakable token (a URL) to the cells under the width; the caller re-indents each row so continuations hang."""
+    if width is None or width <= cell_width(indent) + 1:
         return [token]
-    room = width - len(indent)
-    return [token[i:i + room] for i in range(0, len(token), room)] or [""]
+    room = width - cell_width(indent)
+    chunks: list[str] = []
+    chunk, used = "", 0
+    for ch in token:
+        size = _char_width(ch)
+        if chunk and used + size > room:
+            chunks.append(chunk)
+            chunk, used = "", 0
+        chunk, used = chunk + ch, used + size
+    chunks.append(chunk)
+    return chunks
 
 
 def hyperlink(url: str, label: str) -> str:
@@ -112,8 +148,27 @@ def ensure_line_start() -> None:
 
 def _line(text: str) -> None:
     with _write_lock:
+        if _prompt is not None and sys.stdout.isatty():
+            # a background line lands while the user types: erase the prompt row, print above it, then redraw prompt and typing
+            sys.stdout.write("\r\033[K")
+            _raw(text + "\n")
+            sys.stdout.write(_prompt.replace("\001", "").replace("\002", "") + _typed())
+            sys.stdout.flush()
+            return
         ensure_line_start()
         _raw(text + "\n")
+
+
+def _typed() -> str:
+    """What the user has typed at the open prompt, as readline holds it; nothing without readline."""
+    history = sys.modules.get("readline")
+    return history.get_line_buffer() if history is not None else ""
+
+
+def prompt_open(prompt: str | None) -> None:
+    """Marks an input prompt as on screen, or gone with None, so a line printed meanwhile can move above it."""
+    global _prompt
+    _prompt = prompt
 
 
 # These relay untrusted text, so they strip; plain() stays raw for the banner.
@@ -175,6 +230,7 @@ def rule() -> None:
 
 def _ask(prompt: str, suffix: str) -> str | None:
     """Styled reply prompt shared by the approval gates; None on EOF."""
+    prompt = strip_controls(prompt)  # it carries model-chosen paths and names
     ensure_line_start()
     if _color:
         # \001/\002 mark zero-width spans so readline keeps the prompt width right
@@ -183,10 +239,13 @@ def _ask(prompt: str, suffix: str) -> str | None:
         styled = f"{prompt} {suffix} "
     global _line_start
     _line_start = False  # the prompt leaves the cursor mid-line until Enter
+    prompt_open(styled)
     try:
         reply = input(styled)
     except EOFError:
         return None
+    finally:
+        prompt_open(None)
     _line_start = True
     if not sys.stdin.isatty() and reply:
         info(f"[stdin] {reply}")  # piped input is invisible; echo what was consumed
@@ -222,8 +281,8 @@ def confirm_shell(prompt: str, auto_yes: bool = False, auto_background: bool = F
 
 
 def show_block(body: str, title: str) -> None:
-    """Approval-gate display; stripped so the user reviews the real bytes."""
-    body, title = strip_controls(body), strip_controls(title)
+    """Approval-gate display, every hidden character revealed as an escape so the user reviews the real bytes."""
+    body, title = reveal_controls(body), reveal_controls(title)
     _line(paint(f"--- {title} ---", DIM))
     _raw(body if body.endswith("\n") else body + "\n")
     _line(paint("---", DIM))
@@ -235,13 +294,15 @@ def cited(citations: list[dict]) -> tuple[dict[str, str], dict[str, str]]:
     files: dict[str, str] = {}
     for c in citations:
         kind = c.get("type")
-        if kind == "url_citation" and c.get("url"):
-            # titles and urls are web-controlled; coerce and strip before anyone reads them
-            url = strip_controls(str(c["url"]))
-            urls.setdefault(url, strip_controls(str(c.get("title") or url)))
+        if kind == "url_citation":
+            # web-controlled: a url holds no whitespace and would break its link, a title is one line; coerce and strip first
+            url = "".join(strip_controls(str(c.get("url") or "")).split())
+            if url:
+                urls.setdefault(url, " ".join(strip_controls(str(c.get("title") or "")).split()) or url)
         elif kind in ("file_citation", "container_file_citation"):
-            fid = strip_controls(str(c.get("file_id", "")))
-            files.setdefault(fid, strip_controls(str(c.get("filename") or fid)))
+            fid = strip_controls(str(c.get("file_id") or ""))
+            if fid:
+                files.setdefault(fid, " ".join(strip_controls(str(c.get("filename") or "")).split()) or fid)
     return urls, files
 
 

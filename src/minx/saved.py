@@ -26,6 +26,7 @@ from minx.settings import (
     McpServer,
     Settings,
     bounded_float,
+    output_tokens,
 )
 
 FILE_NAME = "settings.json"
@@ -75,14 +76,21 @@ def _number(low: float, high: float | None, clearable: bool = False) -> Callable
             return None
         if isinstance(value, bool) or not isinstance(value, int | float):
             raise ValueError("expected a number")
-        return bounded_float(float(value), low, high, "the value")
+        try:
+            number = float(value)
+        except OverflowError:
+            # JSON integers have no bound, floats do; one past float range is a bad entry, not a crash
+            raise ValueError("expected a number within float range") from None
+        return bounded_float(number, low, high, "the value")
 
     return check
 
 
 def _count(value: object) -> object:
-    if value is None or (isinstance(value, int) and not isinstance(value, bool)):
-        return value
+    if value is None:
+        return None
+    if isinstance(value, int) and not isinstance(value, bool):
+        return output_tokens(value, "the value")
     raise ValueError("expected a whole number or null")
 
 
@@ -226,37 +234,41 @@ class Saved:
         self._last = snapshot(settings)
 
     def sync(self, settings: Settings) -> None:
-        """Saves what changed since the last sync, dropping what went back to its default; raises OSError when the file cannot be written."""
+        """Saves what changed since the last sync, dropping what went back to its default; raises OSError, keeping the old state, when the file cannot be written."""
         now, defaults = snapshot(settings), snapshot(Settings())
         keys = [*now, *(key for key in self._last if key not in now)]
         changed = [key for key in keys if now.get(key, _ABSENT) != self._last.get(key, _ABSENT)]
         if not changed:
             return
+        values = dict(self.values)
         for key in changed:
             value = now.get(key, _ABSENT)
             if value == defaults.get(key, _ABSENT):
-                self.values.pop(key, None)
+                values.pop(key, None)
             else:
-                self.values[key] = value
-        self._write()
-        self._last = now
+                values[key] = value
+        self._write(values)
+        self.values, self._last = values, now  # committed only once the file holds them
 
-    def clear(self, settings: Settings) -> None:
-        """Empties the file and takes settings as the new starting point."""
+    def clear(self) -> bool:
+        """Deletes the file, then forgets its entries; returns whether there was one, and raises OSError with nothing changed."""
+        existed = self.path.exists()
+        self._write({})
         self.values = {}
-        self._write()
-        self._last = snapshot(settings)
+        return existed
 
-    def _write(self) -> None:
-        """Replaces the file whole through a same-directory temp file, owner-only from its first byte, since MCP tokens ride it; nothing saved removes it."""
-        if not self.values:
+    def _write(self, values: dict[str, object]) -> None:
+        """Replaces the file whole through a synced same-directory temp file, owner-only from its first byte, since MCP tokens ride it; no values removes it."""
+        if not values:
             self.path.unlink(missing_ok=True)
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=f".{self.path.name}.")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(json.dumps(self.values, indent=2) + "\n")
+                fh.write(json.dumps(values, indent=2) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())  # a crash between write and rename must not leave an empty file in its place
             os.replace(tmp, self.path)
         except BaseException:
             try:

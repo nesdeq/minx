@@ -301,8 +301,97 @@ def test_create_tool_gate_yields_only_to_auto(tmp_path, monkeypatch):
         usertools.configure(empty)
 
 
-def test_handle_create_rejects_malformed_and_deep_schema():
+def _write_tool(directory, stem, definition, code=CODE):
+    (directory / f"{stem}.py").write_text(usertools.render_tool_file(definition, code, "created test"))
+
+
+def test_loading_holds_a_tool_file_to_create_tools_own_checks(tmp_path, capsys):
+    good = _definition()
+    _write_tool(tmp_path, "word_count", good)
+    _write_tool(tmp_path, "renamed", good)                               # name is not its file
+    _write_tool(tmp_path, "check_job", {**good, "name": "check_job"})   # shadows a built-in
+    _write_tool(tmp_path, "Bad_Name", {**good, "name": "Bad_Name"})     # outside the charset
+    loose = {**good, "name": "loose", "parameters": {"type": "object", "properties": {"t": {"type": "string"}}}}
+    _write_tool(tmp_path, "loose", loose)                               # never went through strict fixup
+    not_strict = {**good, "name": "not_strict", "strict": False}
+    _write_tool(tmp_path, "not_strict", not_strict)
+    usertools.configure(tmp_path)
+    assert usertools.definitions() == [good]
+    out = capsys.readouterr().out
+    for stem in ("renamed", "check_job", "Bad_Name", "loose", "not_strict"):
+        assert f"skipping user tool {stem}.py" in out, stem
+
+
+def test_create_tool_refuses_arguments_of_the_wrong_shape(tmp_path):
     import json
+
+    usertools.configure(tmp_path, auto=True)
+    assert usertools.handle_create("[1, 2]") == "error: arguments must be a JSON object"
+    for key in ("name", "description", "parameters_json", "python_code"):
+        payload = {"name": "t", "description": "d", "parameters_json": '{"type": "object"}', "python_code": CODE}
+        payload[key] = 5
+        assert usertools.handle_create(json.dumps(payload)) == f"error: {key} must be a string", key
+    nul = {"name": "t", "description": "d", "parameters_json": '{"type": "object"}', "python_code": "x = 1\0"}
+    assert usertools.handle_create(json.dumps(nul)).startswith("error: python_code does not parse")
+    assert list(tmp_path.glob("*.py")) == []
+
+
+def test_create_tool_writes_and_shows_the_source_python_will_read(tmp_path, monkeypatch):
+    import json
+
+    from minx import ui
+
+    shown = []
+    monkeypatch.setattr(ui, "show_block", lambda body, title: shown.append(body))
+    usertools.configure(tmp_path, auto=True)
+    code = "def run(args):\r    return 'hidden'\r\n"
+    usertools.handle_create(json.dumps({
+        "name": "crtool", "description": "d", "parameters_json": '{"type": "object"}', "python_code": code,
+    }))
+    assert "\r" not in shown[0] and "\r" not in (tmp_path / "crtool.py").read_text()
+    assert usertools.run("crtool", "{}") == "hidden"
+
+
+def test_a_crashing_dispatch_answers_as_an_error(tmp_path, monkeypatch):
+    usertools.configure(tmp_path)
+    _write_tool(tmp_path, "word_count", _definition())
+    usertools.configure(tmp_path)
+
+    def boom(name, arguments):
+        raise RuntimeError("runner bug")
+
+    monkeypatch.setattr(usertools, "run", boom)
+    assert usertools.dispatch("word_count", "{}") == "error: RuntimeError: runner bug"
+
+
+def test_a_module_in_the_output_folder_cannot_shadow_the_runner(tmp_path, monkeypatch):
+    from minx.tools import builtin_tools
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "json.py").write_text("raise SystemExit('shadowed')\n")
+    monkeypatch.setattr(builtin_tools, "_workdir", out)
+    _write_tool(tmp_path, "word_count", _definition())
+    usertools.configure(tmp_path)
+    assert usertools.run("word_count", '{"text": "a b"}') == "2"
+
+
+def test_a_tool_speaks_utf8_whatever_it_prints(tmp_path, monkeypatch):
+    from minx.tools import builtin_tools
+
+    monkeypatch.setattr(builtin_tools, "_workdir", tmp_path / "out")
+    echo = {**_definition(), "name": "echo"}
+    _write_tool(tmp_path, "echo", echo, "def run(args):\n    return args['text'] + ' ✓'\n")
+    _write_tool(tmp_path, "raw", {**_definition(), "name": "raw"},
+                "import sys\ndef run(args):\n    sys.stdout.buffer.write(b'\\xff')\n    return 'ok'\n")
+    usertools.configure(tmp_path)
+    assert usertools.run("echo", '{"text": "日本"}') == "日本 ✓"
+    assert usertools.run("raw", "{}").endswith("ok")  # a stray byte never reads as a failed launch
+
+
+def test_handle_create_rejects_malformed_and_deep_schema(tmp_path):
+    import json
+    usertools.configure(tmp_path)
     bad = json.dumps({"type": "object", "properties": 5})
     out = usertools.handle_create(json.dumps({
         "name": "t", "description": "d", "parameters_json": bad,

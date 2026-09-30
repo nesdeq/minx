@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 import types
 
@@ -71,3 +73,31 @@ def test_without_an_argv_it_reads_the_command_line(dispatch, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["minx", "--cli", "--stats"])
     launch.main()
     assert dispatch == [("cli", ["--cli", "--stats"])]
+
+
+def test_a_window_that_cannot_load_says_so_and_points_at_the_terminal(dispatch, monkeypatch, capsys):
+    # without PyGObject or GTK 4 the import dies in gi; a traceback named neither the cause nor the way out
+    monkeypatch.setitem(sys.modules, "minx.gtk.app", None)  # an import of it raises ImportError
+    with pytest.raises(SystemExit) as exited:
+        launch.main([])
+    assert exited.value.code == 1
+    err = capsys.readouterr().err
+    assert "the GTK window cannot load" in err and "minx --cli" in err
+
+
+def test_the_window_without_a_display_says_so_and_points_at_the_terminal():
+    gi = pytest.importorskip("gi")
+    try:
+        gi.require_version("Gtk", "4.0")
+    except ValueError:
+        pytest.skip("GTK 4 is not installed")
+    env = {key: value for key, value in os.environ.items() if key != "DISPLAY"}
+    # an unreachable socket: with WAYLAND_DISPLAY merely unset, GTK tries wayland-0 and opens a real window
+    env |= {"WAYLAND_DISPLAY": "minx-test-no-such-display", "GDK_BACKEND": "wayland"}
+    result = subprocess.run(
+        [sys.executable, "-c", "import sys; from minx.gtk.app import main; sys.exit(main([]))"],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, check=False,
+    )
+    assert result.returncode == 1
+    assert "there is no display" in result.stderr and "minx --cli" in result.stderr
+    assert "Traceback" not in result.stderr

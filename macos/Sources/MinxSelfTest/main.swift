@@ -2,6 +2,7 @@ import Foundation
 
 let tester = Tester()
 termTextChecks(tester)
+carryChecks(tester)
 markdownChecks(tester)
 protocolChecks(tester)
 fontChecks(tester)

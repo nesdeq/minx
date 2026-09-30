@@ -1,7 +1,9 @@
 """Saved settings: what a live change writes, what the next start applies, and what never reaches the file."""
 
 import json
+import os
 import stat
+from types import SimpleNamespace
 
 from minx import cli, commands, saved
 from minx.core import engine
@@ -22,7 +24,8 @@ def _started(tmp_path, argv=()):
 
 def _repl(tmp_path, argv=()):
     store, settings, _ = _started(tmp_path, argv)
-    return engine.Repl(None, settings, StatelessState(), SessionUsage(), saved=store)
+    client = SimpleNamespace(models=SimpleNamespace(retrieve=lambda model: None))  # /model asks it first
+    return engine.Repl(client, settings, StatelessState(), SessionUsage(), saved=store)
 
 
 def _file(store):
@@ -198,7 +201,7 @@ def test_a_failed_write_warns_and_the_next_command_saves_it(tmp_path, monkeypatc
     repl = _repl(tmp_path)
     write = saved.Saved._write
 
-    def fail(self):
+    def fail(self, values):
         raise OSError("disk full")
 
     monkeypatch.setattr(saved.Saved, "_write", fail)
@@ -253,3 +256,75 @@ def test_set_reset_restores_the_defaults_and_clears_the_file(tmp_path, monkeypat
     assert usertools._auto is False
     commands.handle(repl, "/stats on")
     assert _file(repl.saved) == {"stats": True}  # saving goes on from the defaults
+
+
+def test_set_reset_says_whether_there_was_a_file(tmp_path, capsys):
+    repl = _repl(tmp_path)
+    commands.handle(repl, "/set reset")
+    assert "no settings.json to delete" in capsys.readouterr().out
+    commands.handle(repl, "/stats on")
+    commands.handle(repl, "/set reset")
+    assert "settings.json deleted" in capsys.readouterr().out
+
+
+def test_a_reset_whose_delete_fails_changes_nothing(tmp_path, monkeypatch, capsys):
+    # resetting first and failing to delete after would leave the session and the file disagreeing
+    repl = _repl(tmp_path)
+    commands.handle(repl, "/effort low")
+
+    def refuse(self, missing_ok=False):
+        raise PermissionError("read-only folder")
+
+    monkeypatch.setattr(saved.Path, "unlink", refuse)
+    commands.handle(repl, "/set reset")
+    assert repl.settings.effort == "low"
+    assert _file(repl.saved) == {"effort": "low"}
+    assert "read-only folder" in capsys.readouterr().out
+
+
+def test_a_write_that_fails_commits_nothing(tmp_path, monkeypatch):
+    # the values changed before the write once, so a later sync could see no change and drop an entry
+    store, settings, _ = _started(tmp_path)
+    settings.effort = "high"
+    store.sync(settings)
+    write = saved.Saved._write
+
+    def fail(self, values):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(saved.Saved, "_write", fail)
+    settings.effort = Settings().effort
+    try:
+        store.sync(settings)
+    except OSError:
+        pass
+    assert store.values == {"effort": "high"}  # the file still holds it, so the state says so
+    monkeypatch.setattr(saved.Saved, "_write", write)
+    settings.effort = "high"
+    store.sync(settings)
+    assert _file(store) == {"effort": "high"}
+
+
+def test_the_file_is_synced_before_it_replaces_the_old_one(tmp_path, monkeypatch):
+    synced = []
+    real = os.fsync
+    monkeypatch.setattr(saved.os, "fsync", lambda fd: synced.append(fd) or real(fd))
+    store, settings, _ = _started(tmp_path)
+    settings.stats = True
+    store.sync(settings)
+    assert len(synced) == 1
+
+
+def test_numbers_past_float_range_and_below_the_token_floor_are_skipped(tmp_path):
+    (tmp_path / "settings.json").write_text('{"temperature": 1' + "0" * 400 + ', "max_output_tokens": 15}')
+    _, settings, problems = _started(tmp_path)
+    assert settings.temperature is None and settings.max_output_tokens is None
+    assert len(problems) == 2
+    assert "within float range" in problems[0] and "at least 16" in problems[1]
+
+
+def test_scale_from_an_old_file_is_skipped_with_the_standard_warning(tmp_path):
+    (tmp_path / "settings.json").write_text('{"service_tier": "scale"}')
+    _, settings, problems = _started(tmp_path)
+    assert settings.service_tier is None
+    assert len(problems) == 1 and "service_tier skipped" in problems[0]

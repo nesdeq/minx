@@ -12,7 +12,7 @@ let package = Package(
         .library(name: "MinxKit", targets: ["MinxKit"]),
     ],
     targets: [
-        // pure: the protocol, the markdown blocks, the terminal filter, the commands
+        // no UI: the protocol, the minx process, the markdown blocks, the terminal filter, the commands
         .target(name: "MinxKit", swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "Minx", dependencies: ["MinxKit"],
                           swiftSettings: [.swiftLanguageMode(.v5)]),

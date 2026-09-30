@@ -44,7 +44,11 @@ def make(made: list, path, errors: list) -> zoom.Zoom:
 
 @pytest.mark.parametrize(
     ("percent", "snapped"),
-    [(100, 100), (104, 100), (106, 110), (49, 50), (10, 50), (-20, 50), (400, 400), (1234, 400)],
+    [
+        (100, 100), (104, 100), (106, 110), (49, 50), (10, 50), (-20, 50), (400, 400), (1234, 400),
+        # a tie goes up, as in the macOS window; rounding half to even would take 105 and 125 down
+        (105, 110), (115, 120), (125, 130), (95, 100),
+    ],
 )
 def test_snap(percent, snapped):
     assert zoom.snap(percent) == snapped
@@ -122,6 +126,18 @@ def test_a_bad_file_means_normal_size_and_a_report(made, tmp_path):
     path.write_text("[text]\nzoom-percent=1234\n")
     assert make(made, path, errors).props.percent == zoom.MAXIMUM
     assert len(errors) == 1
+
+
+def test_a_save_keeps_whatever_else_the_file_holds(made, tmp_path):
+    path = tmp_path / "settings.ini"
+    path.write_text("# kept\n[other]\nkey=1\n\n[text]\nzoom-percent=100\n")
+    each = make(made, path, [])
+    each.zoom_in()
+    keys = GLib.KeyFile()
+    keys.load_from_file(str(path), GLib.KeyFileFlags.KEEP_COMMENTS)
+    assert keys.get_integer("text", "zoom-percent") == 110
+    assert keys.get_integer("other", "key") == 1
+    assert "# kept" in path.read_text()
 
 
 def test_a_path_under_a_file_is_reported_on_load_and_save(made, tmp_path):

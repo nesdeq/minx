@@ -30,6 +30,8 @@ def _group(tool: dict) -> str:
             return "usertools"
         if name == "fetch_news":
             return "news"
+        if name == "check_job":
+            return "shell"
         return "functions"
     if tool["type"] == "custom":
         return "python"
@@ -41,7 +43,7 @@ def test_request_prefix_bytes_stable_across_turns():
     state = StatelessState()
     pending = [{"role": "user", "content": "hi"}]
     r1 = engine.build_request(s, state, state.build_input(pending))
-    state.commit(pending, SimpleNamespace(id="r1", output=[]))
+    state.commit(pending, SimpleNamespace(output=[]))
     r2 = engine.build_request(s, state, state.build_input([{"role": "user", "content": "more"}]))
     for key in ("model", "instructions", "include", "tools"):
         assert json.dumps(r1[key], sort_keys=False) == json.dumps(r2[key], sort_keys=False)
@@ -57,11 +59,12 @@ def test_tools_follow_tool_keys_order():
     s = _full_settings()
     groups = [_group(t) for t in toolkit.build_tools(s)]
     assert groups == (
-        ["functions"] * 5        # the five builtin function tools
+        ["functions"] * 4        # the four builtin function tools
         + ["memory"] * 2         # always on, after functions
         + ["usertools"]          # create_tool (no user tools registered)
         + ["python", "news", "web_search", "image_generation",
-           "shell", "apply_patch", "file_search", "mcp",
+           "shell", "shell",     # the shell tool, then check_job for what it backgrounds
+           "apply_patch", "file_search", "mcp",
            "programmatic_tool_calling"]  # the hosted runtime is emitted last
     )
 

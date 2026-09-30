@@ -54,6 +54,20 @@ def _menu() -> Gio.Menu:
     return menu
 
 
+def _without_prompt(argv: list[str]) -> list[str]:
+    """minx's switches less --prompt, whose message a restarted minx must not send a second time."""
+    kept: list[str] = []
+    value = False
+    for arg in argv:
+        if value:
+            value = False
+        elif arg == "--prompt":
+            value = True  # the parser takes the next token as the prompt, whatever it looks like
+        elif not arg.startswith("--prompt="):
+            kept.append(arg)
+    return kept
+
+
 def _zoom_controls(zoom: Zoom) -> Gtk.Box:
     """The menu's zoom row: smaller, the current size (a click resets it), larger."""
     smaller = Gtk.Button(icon_name="zoom-out-symbolic", action_name="app.zoom-out",
@@ -93,6 +107,7 @@ class MainWindow(Adw.ApplicationWindow):
         self._queries: dict[int, Callable[[bool, object], None]] = {}
         self._origin: str | None = None
         self._closing = False
+        self._abandoned = False
         self._startup: list[str] = []
         self._stderr: list[str] = []
         self._session_stderr = 0  # where this session's part of _stderr begins
@@ -150,13 +165,11 @@ class MainWindow(Adw.ApplicationWindow):
             title="minx Did Not Start",
             child=Adw.Clamp(maximum_size=layout.COLUMN_WIDTH, child=failure_box),
         )
-        abandon = Gtk.Button(
-            child=Gtk.Label(label="Abandon Memory Writes", wrap=True, justify=Gtk.Justification.CENTER),
-            halign=Gtk.Align.CENTER,
-        )
+        self._abandon_label = Gtk.Label(label="Abandon Memory Writes", wrap=True, justify=Gtk.Justification.CENTER)
+        abandon = Gtk.Button(child=self._abandon_label, halign=Gtk.Align.CENTER)
         abandon.add_css_class("pill")
         abandon.add_css_class("destructive-action")
-        abandon.connect("clicked", lambda _button: self.backend and self.backend.interrupt())
+        abandon.connect("clicked", lambda _button: self._abandon())
         self._closing_page = Adw.StatusPage(title="Closing minx", child=abandon)
 
         # only the shown page sizes the window, so a hidden page's wide button cannot widen it
@@ -314,14 +327,16 @@ class MainWindow(Adw.ApplicationWindow):
         self._queries[request] = callback
         self.backend.send("query", id=request, name=name, arg=arg)
 
-    def _send(self, _composer: Composer, text: str) -> None:
+    def _send(self, _composer: Composer, text: str) -> bool:
+        """Takes the composer's message when minx can run it; a refusal leaves the text in the composer."""
         if not self._can_run():
-            return
+            return False
         line = text.strip()
         command = line.startswith("/")
         self.chat.user(line, [] if command else list(self.state.get("attachments", [])), command)
         self.scroller.scroll_to_end()
         self._submit(line, "chat", True, None)
+        return True
 
     def _answer(self, gate_id: int, value: str) -> None:
         if self.backend is not None:
@@ -401,7 +416,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.composer.set_history([str(item) for item in event.get("items", [])])
 
     def _ev_out(self, event: dict) -> None:
-        kind, text = str(event.get("kind")), str(event.get("text", ""))
+        kind, text = str(event.get("kind", "info")), str(event.get("text", ""))
         if not self.props.ready:
             self._startup.append(text)
         if self._closing:
@@ -420,7 +435,7 @@ class MainWindow(Adw.ApplicationWindow):
         self.chat.delta(str(event.get("text", "")))
 
     def _ev_dim(self, event: dict) -> None:
-        self.chat.dim(str(event.get("kind")), str(event.get("text", "")))
+        self.chat.dim(str(event.get("kind", "dim")), str(event.get("text", "")))
 
     def _ev_break(self, _event: dict) -> None:
         self.chat.split()
@@ -452,6 +467,7 @@ class MainWindow(Adw.ApplicationWindow):
         self._origin = self._origins.pop(request, "chat") if request is not None else "chat"
         if event.get("text") is not None:
             self.chat.user(str(event["text"]))  # a --prompt from the command line
+            self._argv = _without_prompt(self._argv)  # sent now, so a restart does not send it again
         self.props.busy = True
 
     def _ev_idle(self, event: dict) -> None:
@@ -500,6 +516,7 @@ class MainWindow(Adw.ApplicationWindow):
             callback(False, "minx exited")
         self.chat.split()
         self.chat.retract_gates()
+        self.chat.end_shell()
         self.props.busy = False
         self.props.ready = False
         if self._closing or (was_ready and code == 0):
@@ -533,3 +550,14 @@ class MainWindow(Adw.ApplicationWindow):
         self._stack.set_visible_child_name("closing")
         if self.backend is not None:
             self.backend.close()
+
+    def _abandon(self) -> None:
+        """The first press interrupts minx's memory writes; a minx that ignores it is killed by the second."""
+        if self.backend is None:
+            return
+        if self._abandoned:
+            self.backend.kill()
+            return
+        self.backend.interrupt()
+        self._abandoned = True
+        self._abandon_label.set_label("Force Quit")

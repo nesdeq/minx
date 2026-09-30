@@ -34,7 +34,7 @@ _last_digest: str | None = None
 
 
 def configure(settings) -> None:
-    """Builds the mem0 backend; any failure raises MemoryBackendError, which the caller treats as fatal to startup."""
+    """Builds the mem0 backend and reads its first digest; any failure raises MemoryBackendError, fatal to startup."""
     global _backend, _last_digest
     _last_digest = None
     try:
@@ -42,10 +42,15 @@ def configure(settings) -> None:
     except MemoryBackendError:
         raise
     except Exception as exc:
-        # every init failure (a store another minx holds, say) surfaces typed
+        # every init failure surfaces typed
         raise MemoryBackendError(
             f"memory backend failed to initialize: {type(exc).__name__}: {exc}"
         ) from exc
+    try:
+        _last_digest = _backend.digest()
+    except Exception as exc:
+        # with no digest to fall back on, starting would read as an empty memory
+        raise MemoryBackendError(f"memory digest failed to load: {type(exc).__name__}: {exc}") from exc
 
 
 def get() -> Mem0Memory | None:
@@ -97,11 +102,8 @@ def tool_search(query: str, max_results: int | None) -> str:
                 if not results:
                     return "no memories stored yet"
             else:
-                try:
-                    results = _backend.search(query, max_results)
-                except Exception:
-                    # one retry: the query embedding rides a network call, and a transient failure must not read as an empty archive
-                    results = _backend.search(query, max_results)
+                # no retry of our own: mem0's OpenAI client already retries a transient failure, and any other fails the same again
+                results = _backend.search(query, max_results)
     except Exception as exc:
         return f"error: memory search failed: {type(exc).__name__}: {exc}"
     if not results:
@@ -114,10 +116,12 @@ def tool_save(content: str, core: bool, replaces: str | None) -> str:
         return "error: memory is disabled"
     try:
         with _lock:
-            result = _backend.save(content, core, replaces)
-            _refresh_digest_locked()
+            try:
+                result = _backend.save(content, core, replaces)
+            finally:
+                _refresh_digest_locked()  # a failure midway may still have changed the store
     except Exception as exc:
-        return f"error: memory save failed: {type(exc).__name__}: {exc}"
+        result = f"error: memory save failed: {type(exc).__name__}: {exc}"
     _notify_digest()
     return result
 
@@ -137,10 +141,12 @@ def forget(target: str) -> str:
         return "error: memory is disabled"
     try:
         with _lock:
-            result = _backend.forget(target)
-            _refresh_digest_locked()
+            try:
+                result = _backend.forget(target)
+            finally:
+                _refresh_digest_locked()  # a failure midway may still have changed the store
     except Exception as exc:
-        return f"error: memory forget failed: {type(exc).__name__}: {exc}"
+        result = f"error: memory forget failed: {type(exc).__name__}: {exc}"
     _notify_digest()
     return result
 
@@ -169,8 +175,10 @@ def _auto_worker(user_text: str, assistant_text: str) -> None:
 
 
 def flush() -> None:
-    """Waits out the pending auto-retention writes without a deadline (Ctrl+C abandons them), then closes the backend."""
+    """Waits out pending auto-retention writes without a deadline, then closes the backend; Ctrl+C abandons both to process exit."""
+    global _backend
     pending = [t for t in _auto_threads if t.is_alive()]
+    abandoned = False
     if pending:
         ui.status(f"flushing {len(pending)} memory write(s), Ctrl+C to abandon...")
         try:
@@ -181,13 +189,23 @@ def flush() -> None:
             ui.warn(
                 f"{sum(1 for t in pending if t.is_alive())} memory write(s) abandoned"
             )
-    if _backend is not None:
-        # under the lock: an abandoned write must not meet a half-closed backend
+            abandoned = True
+    backend, _backend = _backend, None
+    if backend is None:
+        return
+    try:
+        # an abandoned write holds the lock until it ends, so it is not waited for; process exit closes the store
+        if not _lock.acquire(blocking=not abandoned):
+            return
         try:
-            with _lock:
-                _backend.close()
-        except Exception as exc:
-            ui.warn(f"memory close failed: {type(exc).__name__}: {exc}")
+            backend.close()  # under the lock: a write in flight must not meet a half-closed backend
+        finally:
+            _lock.release()
+    except KeyboardInterrupt:
+        ui.ensure_line_start()
+        ui.warn("memory close abandoned")
+    except Exception as exc:
+        ui.warn(f"memory close failed: {type(exc).__name__}: {exc}")
 
 
 TOOL_DEFINITIONS: list[dict] = [
@@ -196,11 +214,12 @@ TOOL_DEFINITIONS: list[dict] = [
         "name": "search_memory",
         "description": (
             "Search the user's persistent memory archive for facts from past "
-            "sessions. Every result is timestamped and tier-marked: core and "
-            "saved entries were stated by the user; auto entries were "
-            "machine-extracted from conversations and may be wrong, so never "
-            "present one as confirmed fact. An empty query lists the newest "
-            "entries. On conflicts prefer recent entries."
+            "sessions. Every result is timestamped (local time) and tier-marked: "
+            "core and saved entries were saved on purpose, by save_memory or the "
+            "user's own /memory command; auto entries were machine-extracted from "
+            "conversations and may be wrong, so never present one as confirmed "
+            "fact. An empty query lists the newest entries. On conflicts prefer "
+            "recent entries."
         ),
         "strict": True,
         "parameters": {
@@ -258,9 +277,10 @@ TOOL_DEFINITIONS: list[dict] = [
                     "type": ["string", "null"],
                     "description": (
                         "Distinctive text from the outdated memory this fact "
-                        "supersedes; every entry containing it is deleted "
-                        "first, so choose text unique to the outdated fact. "
-                        "Null when nothing is being corrected."
+                        "supersedes; once the new fact is saved, every entry "
+                        "of any tier containing it is deleted, so choose text "
+                        "unique to the outdated fact. Null when nothing is "
+                        "being corrected."
                     ),
                 },
             },

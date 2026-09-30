@@ -85,14 +85,19 @@ struct SettingsPanel: View {
                       selection: state.effort) { session.run(Command.effort($0)) }
             ChoiceRow(title: "Verbosity", options: cleared(hello.values("verbosity")),
                       selection: state.verbosity) { session.run(Command.verbosity($0)) }
-            Toggle("Show Summaries", isOn: bind(state.showReasoning) {
-                session.run(Command.reasoning($0))
-            })
+            Toggle(isOn: bind(state.showReasoning) { session.run(Command.reasoning($0)) }) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Show Summaries")
+                    Text("requests reasoning summaries and shows them")
+                        .font(fonts.caption).foregroundStyle(.secondary)
+                }
+            }
             ChoiceRow(title: "Summary Style", options: plain(hello.values("summary")),
                       selection: state.summary) { session.run(Command.summary($0 ?? "auto")) }
             ChoiceRow(title: "Reasoning Context",
                       options: cleared(hello.values("reasoning_context"), label: "Unset"),
-                      selection: state.reasoningContext) {
+                      selection: state.reasoningContext,
+                      subtitle: "which reasoning items replay on later turns") {
                 session.run(Command.set("reasoning_context", $0))
             }
         }
@@ -112,7 +117,7 @@ struct SettingsPanel: View {
         } header: {
             Text("Sampling")
         } footer: {
-            Text("Honored only at effort none; an empty value clears it")
+            Text("Temperature and Top P are sent only at effort none; an empty value clears a field")
                 .font(fonts.caption).foregroundStyle(.secondary)
         }
     }
@@ -169,10 +174,9 @@ struct SettingsPanel: View {
     }
 
     private var userTools: some View {
-        Section("User Tools") {
-            if !state.usertools {
-                Text("create_tool is off (--no-usertools)").foregroundStyle(.secondary)
-            } else if state.userTools.isEmpty {
+        Section {
+            // with create_tool off there are none to show; the Session group says it is off
+            if !state.usertools || state.userTools.isEmpty {
                 Text("None").foregroundStyle(.secondary)
             } else {
                 ForEach(state.userTools, id: \.self) { name in
@@ -187,6 +191,11 @@ struct SettingsPanel: View {
                     }
                 }
             }
+        } header: {
+            Text("User Tools")
+        } footer: {
+            Text("Tools the model wrote with create_tool")
+                .font(fonts.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -391,9 +400,11 @@ struct SettingsPanel: View {
         [Option(nil, label)] + plain(values)
     }
 
+    /// A reported number at full precision, a whole one without its .0, as the GTK window shows it; no value traps.
     private func number(_ value: Double?) -> String {
         guard let value else { return "" }
-        return value == value.rounded() ? String(Int(value)) : String(value)
+        let text = String(value)
+        return text.hasSuffix(".0") ? String(text.dropLast(2)) : text
     }
 
     private var domains: String {
@@ -430,13 +441,13 @@ struct SettingsPanel: View {
     }
 
     static let toolNotes = [
-        "functions": "get_local_time, read_file, list_dir, check_job, calc",
-        "python": "run_python, asks before every run",
+        "functions": "get_local_time, calc, read_file and list_dir, gated outside the output folder",
+        "python": "run_python, every run gated",
         "news": "fetch_news behind the !news, !games and !finance bangs",
         "web_search": "hosted search; sources listed under the reply",
         "image_generation": "images land in the output folder",
-        "shell": "local shell, asks before every call; excludes code_interpreter",
-        "apply_patch": "file edits, asks before every patch",
+        "shell": "local shell with check_job, every call gated; excludes code_interpreter",
+        "apply_patch": "file edits, every patch gated",
         "code_interpreter": "hosted container billed per minute; excludes shell",
         "file_search": "searches the vector stores below",
         "mcp": "the remote MCP servers below",
@@ -457,16 +468,25 @@ struct Option: Identifiable {
 
 /// A picker over minx's own vocabulary; picking runs the command built from the value.
 struct ChoiceRow: View {
+    @Environment(\.fonts) private var fonts
     let title: String
     let options: [Option]
     let selection: String?
+    var subtitle = ""
     let send: (String?) -> Void
 
     var body: some View {
-        Picker(title, selection: Binding(get: { selection ?? "" },
-                                         set: { send($0.isEmpty ? nil : $0) })) {
+        Picker(selection: Binding(get: { selection ?? "" },
+                                  set: { send($0.isEmpty ? nil : $0) })) {
             ForEach(listed) { option in
                 Text(option.label).tag(option.id)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                if !subtitle.isEmpty {
+                    Text(subtitle).font(fonts.caption).foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -482,6 +502,7 @@ struct ChoiceRow: View {
 
 /// A typed value applied on Return; an empty value clears the setting.
 struct ValueRow: View {
+    @EnvironmentObject private var session: Session
     let title: String
     let value: String
     let send: (String) -> Void
@@ -495,6 +516,10 @@ struct ValueRow: View {
             .onAppear { draft.value = value }
             .onChange(of: value) { _, reported in
                 if !editing { draft.value = reported }  // what minx reports is not an edit
+            }
+            // a value minx refused leaves its report unchanged, so each idle puts the report back
+            .onChange(of: session.idles) { _, _ in
+                if !editing { draft.value = value }
             }
     }
 }

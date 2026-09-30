@@ -82,6 +82,105 @@ func markdownChecks(_ t: Tester) {
             != Markdown.blocks("| a | b |\n|---|--:|\n| 1 | 2 |")[0], "paragraph became a table")
     }
 
+    t.test("four spaces in is code, but not under a paragraph") {
+        t.equal(Markdown.blocks("para\n\n    code\n\n    more\n\nafter\n"),
+                [.paragraph("para"), .code(language: "", code: "code\n\nmore"), .paragraph("after")])
+        t.equal(Markdown.blocks("para\n    runs on\n"), [.paragraph("para\nruns on")])
+        t.equal(Markdown.blocks("    # not a heading\n"), [.code(language: "", code: "# not a heading")])
+    }
+
+    t.test("an ordered list breaks a paragraph only from 1") {
+        t.equal(Markdown.blocks("The year\n2019. was long\n"), [.paragraph("The year\n2019. was long")])
+        t.equal(Markdown.blocks("Steps:\n1. one\n"),
+                [.paragraph("Steps:"), .list(ordered: true, start: 1, items: [[.paragraph("one")]])])
+        t.equal(Markdown.blocks("Items:\n- a\n"),
+                [.paragraph("Items:"), .list(ordered: false, start: 1, items: [[.paragraph("a")]])])
+    }
+
+    t.test("setext underlines make headings") {
+        t.equal(Markdown.blocks("Title\n=====\n\npara\n"),
+                [.heading(level: 1, text: "Title"), .paragraph("para")])
+        t.equal(Markdown.blocks("Two\nlines\n---\n"), [.heading(level: 2, text: "Two\nlines")])
+        t.equal(Markdown.blocks("para\n\n---\n"), [.paragraph("para"), .rule])
+    }
+
+    t.test("an atx heading loses its closing hashes") {
+        t.equal(Markdown.blocks("## Title ##\n"), [.heading(level: 2, text: "Title")])
+        t.equal(Markdown.blocks("# Title#\n"), [.heading(level: 1, text: "Title#")])
+        t.equal(Markdown.blocks("#\n"), [.heading(level: 1, text: "")])
+        t.equal(Markdown.blocks("### ###\n"), [.heading(level: 3, text: "")])
+        t.equal(Markdown.blocks("#hashtag\n"), [.paragraph("#hashtag")])
+    }
+
+    t.test("table cells split at unescaped pipes, a code span's included, as GFM's do") {
+        t.equal(Markdown.blocks("| a \\| b | c |\n|---|---|\n| 1 | 2 |\n"),
+                [.table(header: ["a | b", "c"], rows: [["1", "2"]], alignment: [.left, .left])])
+        t.equal(Markdown.blocks("| `a|b` | c |\n|---|---|---|\n"),
+                [.table(header: ["`a", "b`", "c"], rows: [], alignment: [.left, .left, .left])])
+        t.equal(Markdown.blocks("a | b\n--|:-:\n1 | 2 | 3\n"),
+                [.table(header: ["a", "b"], rows: [["1", "2"]], alignment: [.left, .center])])
+        t.equal(Markdown.blocks("| a | b |\n|---|\n| 1 | 2 |\n"),
+                [.paragraph("| a | b |\n|---|\n| 1 | 2 |")])
+    }
+
+    t.test("a quote's paragraph runs on into unmarked lines") {
+        t.equal(Markdown.blocks("> quoted\nlazy\n"), [.quote([.paragraph("quoted\nlazy")])])
+        t.equal(Markdown.blocks("> quoted\n\nnot lazy\n"),
+                [.quote([.paragraph("quoted")]), .paragraph("not lazy")])
+        t.equal(Markdown.blocks("> ```\n> code\nafter\n"),
+                [.quote([.code(language: "", code: "code")]), .paragraph("after")])
+        t.equal(Markdown.blocks("> quoted\n- item\n"),
+                [.quote([.paragraph("quoted")]), .list(ordered: false, start: 1, items: [[.paragraph("item")]])])
+    }
+
+    t.test("a streamed reply parses as the whole text does, at every length") {
+        let sample = "# Title\n\nSome *text*, then a list:\n\n- one\n- two\n\n  still two\n\n"
+            + "```py\nprint(1)\n```\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n\nSetext\n===\n\n"
+            + "> quoted\nlazy line\n\n1. first\n2. second\n\n    indented code\n\n---\n\n"
+            + "para one\nstill one\n\nThe year\n2019. was long\n\nend"
+        let characters = Array(sample)
+        for step in [1, 7, 64] {
+            var stream = MarkdownStream()
+            var text = ""
+            var end = 0
+            while end < characters.count {
+                let stop = min(characters.count, end + step)
+                let chunk = String(characters[end..<stop])
+                text += chunk
+                end = stop
+                t.equal(stream.append(chunk), Markdown.blocks(text), "step \(step), length \(end)")
+            }
+        }
+    }
+
+    t.test("random documents stream as they parse whole") {
+        let fragments = [
+            "plain text", "*em* `code`", "- item", "  nested", "1. first", "2) second", "> quoted",
+            "lazy", "```", "```py", "    indented", "| a | b |", "|---|--:|", "| 1 | 2 |", "===", "---",
+            "***", "# heading", "## closed ##", "", "", "",
+        ]
+        var seed: UInt64 = 20_260_930
+        func next(_ bound: Int) -> Int {  // a deterministic walk, so a failure reproduces
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int(seed >> 33) % max(1, bound)
+        }
+        for round in 0..<60 {
+            var document = ""
+            for _ in 0..<(5 + next(56)) { document += fragments[next(fragments.count)] + "\n" }
+            let characters = Array(document)
+            var stream = MarkdownStream()
+            var text = ""
+            var end = 0
+            while end < characters.count {
+                let stop = min(characters.count, end + 1 + next(24))
+                let chunk = String(characters[end..<stop])
+                text += chunk
+                end = stop
+                t.equal(stream.append(chunk), Markdown.blocks(text), "round \(round), length \(end)")
+            }
+        }
+    }
+
     t.test("inline styles") {
         let text = Markdown.inline("**b** *i* `c` ~~s~~")
         t.equal(String(text.characters), "b i c s")

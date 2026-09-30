@@ -61,12 +61,57 @@ def test_execute_unknown_type_raises():
         executors._execute(SimpleNamespace(type="alien_call"), Settings())
 
 
+def test_execute_all_appends_each_output_as_it_finishes(monkeypatch):
+    # the list the turn preserves on Ctrl+C must already hold every call that finished
+    done: list[dict] = []
+    held: list[int] = []
+
+    def execute(item, settings):
+        held.append(len(done))
+        if item.call_id == "c3":
+            raise KeyboardInterrupt
+        return {"type": "function_call_output", "call_id": item.call_id, "output": "ok"}
+
+    monkeypatch.setattr(executors, "_execute", execute)
+    work = [SimpleNamespace(type="function_call", call_id=c) for c in ("c1", "c2", "c3")]
+    with pytest.raises(KeyboardInterrupt):
+        executors.execute_all(work, Settings(), done)
+    assert [o["call_id"] for o in done] == ["c1", "c2"]
+    assert held == [0, 1, 2]
+
+
+def test_a_crashed_executor_answers_in_its_call_types_shape(monkeypatch, capsys):
+    def crash(item, settings):
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(executors, "_execute", crash)
+    work = [
+        SimpleNamespace(type="function_call", call_id="f1"),
+        SimpleNamespace(type="custom_tool_call", call_id="k1"),
+        SimpleNamespace(type="shell_call", call_id="s1"),
+        SimpleNamespace(type="apply_patch_call", call_id="a1"),
+        SimpleNamespace(type="mcp_approval_request", id="m1"),
+    ]
+    done: list[dict] = []
+    executors.execute_all(work, Settings(), done)
+    note = "error: RuntimeError: bug"
+    assert done == [
+        {"type": "function_call_output", "call_id": "f1", "output": note},
+        {"type": "custom_tool_call_output", "call_id": "k1", "output": note},
+        {"type": "shell_call_output", "call_id": "s1",
+         "output": [{"stdout": "", "stderr": note, "outcome": {"type": "exit", "exit_code": 1}}]},
+        {"type": "apply_patch_call_output", "call_id": "a1", "status": "failed", "output": note},
+        {"type": "mcp_approval_response", "approval_request_id": "m1", "approve": False, "reason": note},
+    ]
+    assert capsys.readouterr().out.count("failed: RuntimeError: bug") == 5
+
+
 def test_function_call_output_shape():
     item = SimpleNamespace(
         type="function_call", call_id="c9", name="get_local_time",
         arguments='{"timezone": null}',
     )
-    result = executors._function_call(item)
+    result = executors._function_call(item, Settings())
     assert result["type"] == "function_call_output"
     assert result["call_id"] == "c9"
     assert not result["output"].startswith("error:")
@@ -83,7 +128,7 @@ def test_search_memory_error_displays_as_failure_not_zero_hits(monkeypatch, caps
         builtin_tools._HANDLERS, "search_memory",
         lambda args: "error: memory search failed: RuntimeError: boom",
     )
-    executors._function_call(_memory_call("search_memory", '{"query": "x", "max_results": null}'))
+    executors._function_call(_memory_call("search_memory", '{"query": "x", "max_results": null}'), Settings())
     out = capsys.readouterr().out
     assert "memory search failed" in out
     assert "0 hit(s)" not in out  # a failure must never masquerade as empty
@@ -96,7 +141,7 @@ def test_search_memory_hit_count_and_empty_states(monkeypatch, capsys):
         builtin_tools._HANDLERS, "search_memory", lambda args: next(outputs)
     )
     for _ in range(3):
-        executors._function_call(_memory_call("search_memory", '{"query": "x", "max_results": null}'))
+        executors._function_call(_memory_call("search_memory", '{"query": "x", "max_results": null}'), Settings())
     out = capsys.readouterr().out
     assert "memory: 2 hit(s)" in out
     assert out.count("memory: 0 hit(s)") == 2
@@ -110,8 +155,8 @@ def test_save_memory_reports_result_and_failures(monkeypatch, capsys):
         builtin_tools._HANDLERS, "save_memory", lambda args: next(outputs)
     )
     args = '{"content": "x", "core": true, "replaces": "old"}'
-    executors._function_call(_memory_call("save_memory", args))
-    executors._function_call(_memory_call("save_memory", args))
+    executors._function_call(_memory_call("save_memory", args), Settings())
+    executors._function_call(_memory_call("save_memory", args), Settings())
     out = capsys.readouterr().out
     assert "replacing 1 outdated entry" in out
     assert "memory save failed" in out
@@ -328,8 +373,11 @@ def test_patch_update_applies_and_keeps_permissions(monkeypatch, tmp_path):
 
 def test_patch_relative_path_lands_in_the_output_folder(monkeypatch, tmp_path):
     # a rootless path is relative to the output folder, where the shell runs, not to minx's launch directory
+    from minx.tools import builtin_tools
+
     monkeypatch.setattr(ui, "confirm", lambda *a, **k: True)
     settings = _settings(tmp_path)
+    monkeypatch.setattr(builtin_tools, "_workdir", settings.out_dir)  # what startup configures from the same folder
     result = executors._apply_patch_call(
         _patch_item("create_file", "notes/todo.txt", "+hello\n+"), settings
     )
@@ -589,3 +637,190 @@ def test_auto_answers_the_patch_mcp_and_python_gates(monkeypatch, tmp_path):
     settings.out_dir = tmp_path / "out"
     monkeypatch.setattr(jobs, "start", lambda commands, out_dir: SimpleNamespace(id=3, log_path=out_dir / "j.log"))
     assert "job 3" in executors._shell_call(_shell_item(["echo hi"]), settings)["output"][0]["stdout"]
+
+
+# -- the read gate -------------------------------------------------------------
+
+
+def _read_call(path):
+    return SimpleNamespace(type="function_call", call_id="r1", name="read_file",
+                           arguments=f'{{"path": "{path}", "start_line": null, "end_line": null}}')
+
+
+def test_reads_inside_the_output_folder_run_unasked(monkeypatch, tmp_path):
+    from minx.tools import builtin_tools
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "notes.txt").write_text("mine\n")
+    monkeypatch.setattr(builtin_tools, "_workdir", out)
+    monkeypatch.setattr(ui, "_ask", lambda *a: pytest.fail("a read in the output folder must not ask"))
+    assert executors._function_call(_read_call("notes.txt"), Settings())["output"] == "mine\n"
+
+
+def test_reads_elsewhere_ask_and_a_no_reads_nothing(monkeypatch, tmp_path):
+    from minx.tools import builtin_tools
+
+    secret = tmp_path / "secret.txt"
+    secret.write_text("private\n")
+    monkeypatch.setattr(builtin_tools, "_workdir", tmp_path / "out")
+    asked = []
+    monkeypatch.setattr(ui, "confirm", lambda prompt, auto_yes=False: asked.append((prompt, auto_yes)) or False)
+    result = executors._function_call(_read_call(secret), Settings())
+    assert asked == [(f"read {secret.resolve()}?", False)]
+    assert "private" not in result["output"] and "declined" in result["output"]
+
+
+def test_a_symlink_out_of_the_output_folder_is_gated_where_it_points(monkeypatch, tmp_path):
+    from minx.tools import builtin_tools
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (tmp_path / "secret.txt").write_text("private\n")
+    (out / "innocent.txt").symlink_to(tmp_path / "secret.txt")
+    monkeypatch.setattr(builtin_tools, "_workdir", out)
+    asked = []
+    monkeypatch.setattr(ui, "confirm", lambda prompt, auto_yes=False: asked.append(prompt) or False)
+    executors._function_call(_read_call("innocent.txt"), Settings())
+    assert asked == [f"read {(tmp_path / 'secret.txt').resolve()}?"]
+
+
+def test_yes_and_auto_answer_the_read_gate(monkeypatch, tmp_path, capsys):
+    from minx.tools import builtin_tools
+
+    elsewhere = tmp_path / "e.txt"
+    elsewhere.write_text("there\n")
+    monkeypatch.setattr(builtin_tools, "_workdir", tmp_path / "out")
+    monkeypatch.setattr(ui, "_ask", lambda *a: pytest.fail("the gate must not prompt"))
+    for flag in ("yes", "auto"):
+        assert executors._function_call(_read_call(elsewhere), _settings(tmp_path, **{flag: True}))["output"] == "there\n"
+    assert capsys.readouterr().out.count("[auto-approved]") == 2
+
+
+# -- shell: the edges ----------------------------------------------------------
+
+
+def test_an_empty_shell_call_is_answered_without_asking(monkeypatch):
+    monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: pytest.fail("nothing to run, nothing to ask"))
+    result = executors._shell_call(_shell_item([], max_output_length=5), Settings())
+    assert result == {"type": "shell_call_output", "call_id": "s1", "output": [], "max_output_length": 5}
+
+
+def test_a_command_that_never_stops_printing_still_meets_its_deadline(monkeypatch, tmp_path):
+    import time
+
+    monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
+    # a tee slower than yes writes keeps the pipe full, so no pass through the loop is ever a quiet one
+    monkeypatch.setattr(ui, "write_dim", lambda text: time.sleep(0.001))
+    result = executors._shell_call(_shell_item(["yes"], timeout_ms=300, max_output_length=10), _settings(tmp_path))
+    assert result["output"][0]["outcome"] == {"type": "timeout"}
+
+
+def test_a_cut_output_says_so_inside_the_budget(monkeypatch, tmp_path):
+    monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
+    result = executors._shell_call(
+        _shell_item(["printf '%0500d' 0"], max_output_length=200), _settings(tmp_path)
+    )
+    stdout = result["output"][0]["stdout"]
+    assert len(stdout) == 200
+    assert stdout.endswith("[max_output_length=200 reached; the terminal showed the rest]")
+
+
+def test_a_cut_stderr_carries_the_note_when_stdout_fits():
+    out, err = executors._truncate_pair("ok\n", "e" * 500, 120)
+    assert out == "ok\n" and len(out) + len(err) == 120
+    assert err.endswith("the terminal showed the rest]")
+
+
+def test_commands_get_no_terminal_input(monkeypatch, tmp_path):
+    # cat on an inherited stdin would read the user's keystrokes and never return; a pipe nobody closes stands in for the terminal
+    monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
+    read_end, write_end = os.pipe()
+    saved = os.dup(0)
+    os.dup2(read_end, 0)
+    try:
+        result = executors._shell_call(_shell_item(["cat; echo done"]), _settings(tmp_path))
+    finally:
+        os.dup2(saved, 0)
+        for fd in (saved, read_end, write_end):
+            os.close(fd)
+    assert result["output"][0]["stdout"] == "done\n"
+
+
+def test_a_command_killed_by_a_signal_reports_as_the_shell_does(monkeypatch, tmp_path):
+    monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
+    result = executors._shell_call(_shell_item(["kill -9 $$"]), _settings(tmp_path))
+    assert result["output"][0]["outcome"] == {"type": "exit", "exit_code": 137}
+
+
+def test_an_absurd_timeout_is_no_deadline_rather_than_a_crash(monkeypatch, tmp_path):
+    monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
+    result = executors._shell_call(_shell_item(["echo ok"], timeout_ms=10**400), _settings(tmp_path))
+    assert result["output"][0] == {"stdout": "ok\n", "stderr": "", "outcome": {"type": "exit", "exit_code": 0}}
+
+
+def test_the_background_note_names_the_job_without_claiming_who_chose_it(monkeypatch, tmp_path):
+    monkeypatch.setattr(jobs, "start", lambda commands, out_dir: SimpleNamespace(id=5, log_path=out_dir / "j.log"))
+    result = executors._shell_call(_shell_item(["a"]), _settings(tmp_path, auto=True))
+    note = result["output"][0]["stdout"]
+    assert "job 5" in note and "check_job" in note and "each in its own shell" in note
+    assert "user backgrounded" not in note  # --auto sent it there, not the user
+
+
+# -- python and patches: the reviewed bytes are the bytes that act ------------
+
+
+def test_run_python_shows_and_runs_the_same_normalized_source(monkeypatch, tmp_path):
+    from minx.tools import builtin_tools
+
+    shown = []
+    monkeypatch.setattr(ui, "show_block", lambda body, title: shown.append(body))
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: True)
+    monkeypatch.setattr(builtin_tools, "_workdir", tmp_path)
+    item = SimpleNamespace(type="custom_tool_call", call_id="k4", name="run_python",
+                           input="print('a')\rprint('b')\r\n")
+    output = executors._custom_tool_call(item, Settings())["output"]
+    assert shown == ["print('a')\nprint('b')\n"]
+    assert "stdout:\na\nb\n" in output
+
+
+def test_update_keeps_a_crlf_file_crlf(monkeypatch, tmp_path):
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: True)
+    target = tmp_path / "win.txt"
+    target.write_bytes(b"a\r\nb\r\nc\r\n")
+    result = executors._apply_patch_call(_patch_item("update_file", target, "-b\n+B\n"), Settings())
+    assert result["status"] == "completed"
+    assert target.read_bytes() == b"a\r\nB\r\nc\r\n"
+
+
+def test_a_patch_through_a_symlink_writes_its_target(monkeypatch, tmp_path):
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: True)
+    real = tmp_path / "real.txt"
+    real.write_text("a\n")
+    link = tmp_path / "link.txt"
+    link.symlink_to(real)
+    result = executors._apply_patch_call(_patch_item("update_file", link, "-a\n+A\n"), Settings())
+    assert result["status"] == "completed"
+    assert link.is_symlink()  # the link survives
+    assert real.read_text() == "A\n"
+
+
+def test_an_unknown_home_in_a_patch_path_fails_the_patch(monkeypatch):
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: True)
+    result = executors._apply_patch_call(
+        _patch_item("create_file", "~nosuchuser123456xyz/x.txt", "+x"), Settings()
+    )
+    assert result["status"] == "failed" and "RuntimeError" in result["output"]
+
+
+def test_labels_and_mcp_args_of_any_shape_never_raise(monkeypatch):
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: False)
+    for arguments in ("[1, 2]", "[" * 100_000, '{"categories": 5}', "null"):
+        fn = SimpleNamespace(type="function_call", call_id="c", name="fetch_news", arguments=arguments)
+        assert executors._call_label(fn)
+        assert executors._mcp_approval(_mcp_item(arguments), Settings())["approve"] is False
+
+
+def test_a_function_call_with_non_object_arguments_is_answered(monkeypatch):
+    fn = SimpleNamespace(type="function_call", call_id="c", name="create_tool", arguments="[1]")
+    assert executors._function_call(fn, Settings())["output"].startswith("error:")

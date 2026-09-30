@@ -140,9 +140,9 @@ def test_dim_text_names_its_source(session, shell_open, event_type, kind):
     assert session.channel.of("dim") == [{"kind": kind, "text": "x"}]
 
 
-def test_blocks_are_stripped_for_review(session):
+def test_blocks_reveal_hidden_characters_for_review(session):
     ui.show_block("rm -rf x" + RLO + "\n", "shell\x1b")
-    assert session.channel.of("block") == [{"title": "shell", "body": "rm -rf x\n"}]
+    assert session.channel.of("block") == [{"title": "shell\\x1b", "body": "rm -rf x\\u202e\n"}]
 
 
 def test_standing_answers_skip_the_gui(session):
@@ -222,15 +222,18 @@ def test_input_reports_idle_then_takes_a_line(session, monkeypatch):
     session.repl = make_repl()
     session.inbox.lines.put({"op": "line", "id": 7, "text": " hello ", "history": True})
     session.inbox.lines.put({"op": "line", "id": 8, "text": "/tool rm x auth", "history": False})
+    session.inbox.lines.put({"op": "line", "id": 9, "text": "two\nlines ", "history": True})
     assert session.input("> ") == " hello "
     assert session.busy
     assert session.input() == "/tool rm x auth"
-    assert session.channel.kinds() == ["idle", "busy", "idle", "busy"]
-    first, second = session.channel.of("idle")
+    assert session.input() == "two\nlines "
+    assert session.channel.kinds() == ["idle", "busy", "idle", "busy", "idle", "busy"]
+    first, second, _third = session.channel.of("idle")
     assert first["id"] is None
     assert second["id"] == 7
     assert first["state"]["model"] == settings.DEFAULT_MODEL
-    assert session.channel.of("busy") == [{"id": 7}, {"id": 8}]
+    assert session.channel.of("busy") == [{"id": 7}, {"id": 8}, {"id": 9}]
+    # readline's history file keeps one line per entry, so a multi-line message stays out of it
     assert added == ["hello"]
 
 
@@ -263,13 +266,16 @@ def test_the_snapshot_is_plain_json_without_secrets(session):
     assert state["enabled_tools"] == [
         key for key in settings.TOOL_KEYS if key in settings.DEFAULT_ENABLED and key != "shell"
     ] + ["code_interpreter"]
-    assert state["usage"]["calls"] == 0
+    # the windows show the summary alone; the counters behind it stay in minx
+    assert state["usage"] == {"summary": session.repl.usage.summary()}
+    assert "priced" not in state
     assert state["context_window"] == settings.window_for(settings.DEFAULT_MODEL)
     assert state["jobs"] == []
 
 
-def test_the_snapshot_is_empty_before_startup(session):
-    assert session.snapshot() == {}
+def test_the_snapshot_is_asked_for_only_once_minx_has_started(session):
+    with pytest.raises(AssertionError):
+        session.snapshot()
 
 
 def test_minx_repl_loop_runs_on_gui_lines(session, monkeypatch):
@@ -539,6 +545,39 @@ def test_a_gui_leaving_mid_turn_interrupts_the_turn():
         signal.signal(signal.SIGINT, previous)
 
 
+def test_the_interrupt_for_a_closed_gui_goes_to_the_main_thread(monkeypatch):
+    # a process-wide kill lets the kernel pick any thread, and only the main thread's own signal breaks its blocking wait
+    read_end, write_end = os.pipe()
+    os.close(write_end)
+    session = bridge.Session(Recorder())
+    session.busy = True
+    sent: list[tuple[int, int]] = []
+    monkeypatch.setattr(signal, "pthread_kill", lambda thread, sig: sent.append((thread, sig)))
+    monkeypatch.setattr(os, "kill", lambda pid, sig: sent.append((pid, sig)))
+    reader = threading.Thread(target=bridge.Inbox(read_end, session)._run)
+    reader.start()
+    reader.join()
+    assert sent == [(threading.main_thread().ident, signal.SIGINT)]
+
+
+def test_a_request_that_breaks_its_reader_is_skipped_and_the_end_still_arrives(capsys):
+    read_end, write_end = os.pipe()
+    session = bridge.Session(Recorder())
+    inbox = bridge.Inbox(read_end, session)
+    reader = threading.Thread(target=inbox._run)
+    reader.start()
+    # nesting past the parser's stack raises RecursionError, which a reader catching only ValueError dies of
+    with os.fdopen(write_end, "wb") as stream:
+        stream.write(b"[" * 200_000 + b"\n")
+        stream.write(b'{"op":"line","id":2,"text":"after"}\n')
+    reader.join()
+    assert inbox.lines.get_nowait()["id"] == 2
+    assert inbox.lines.get_nowait() is bridge._EOF
+    assert inbox.answers.get_nowait() is bridge._EOF
+    assert session.closing
+    assert "request skipped (RecursionError" in capsys.readouterr().err
+
+
 def test_the_turn_guards_pass_through_until_the_gui_closes(session):
     assert engine.build_request.__qualname__ == "Session.guard.<locals>.run"
     assert executors._execute.__qualname__ == "Session.guard.<locals>.run"
@@ -642,7 +681,7 @@ def test_main_says_hello_binds_and_runs_minx(restore_minx, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["-c", str(request_r), str(event_w), "--effort", "low"])
     with pytest.raises(SystemExit) as exited:
         bridge.main()
-    assert exited.value.code == 128 + signal.SIGINT
+    assert exited.value.code == executors.SIGINT_EXIT == 128 + signal.SIGINT
     assert seen == [["--effort", "low"]]
     assert not os.get_inheritable(event_w)
     os.close(event_w)

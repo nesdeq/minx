@@ -8,15 +8,13 @@ public enum TermOp: Equatable, Sendable {
 
 /// Streaming filter turning output chunks into text and carriage-return operations.
 public struct TermFilter: Sendable {
-    // CSI, the string commands (OSC DCS SOS PM APC) through their terminator, and the short escapes
+    // CSI, the string commands (OSC DCS SOS PM APC) through their terminator within the line, and the short escapes
     static let escape = try! NSRegularExpression(
-        pattern: #"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[\]PX^_].*?(?:\x07|\x1b\\)|\x1b[ -/]*[0-OQ-WYZ\\`a-~]"#,
-        options: [.dotMatchesLineSeparators]
+        pattern: #"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[\]PX^_][^\n]*?(?:\x07|\x1b\\)|\x1b[ -/]*[0-OQ-WYZ\\`a-~]"#
     )
-    // what an escape cut off by the end of a chunk can still grow into
+    // what an escape cut off by the end of a chunk can still grow into; a line break ends a string command's claim, so its text shows
     static let partial = try! NSRegularExpression(
-        pattern: #"\x1b(?:\[[0-?]*[ -/]*|[\]PX^_].*|[ -/]*)"#,
-        options: [.dotMatchesLineSeparators]
+        pattern: #"\x1b(?:\[[0-?]*[ -/]*|[\]PX^_][^\n]*|[ -/]*)"#
     )
     // minx's ui.strip_controls set, in escapes so this source cannot be reordered either
     static let controls = try! NSRegularExpression(

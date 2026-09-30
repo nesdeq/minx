@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from minx import memory
 from minx.settings import Settings
-from minx.tools import builtin_tools, news, usertools
+from minx.tools import builtin_tools, jobs, news, usertools
 
 
 def _program_callable(tool: dict, on: bool) -> dict:
@@ -60,6 +60,8 @@ def build_tools(settings: Settings) -> list[dict]:
         tools.append(
             _program_callable({"type": "shell", "environment": {"type": "local"}}, ptc)
         )
+        # a backgrounded shell call tells the model to call check_job, so the two ride together
+        tools.append(_program_callable(jobs.TOOL, ptc))
 
     if "apply_patch" in on:
         tools.append(_program_callable({"type": "apply_patch"}, ptc))
@@ -97,6 +99,7 @@ def build_tools(settings: Settings) -> list[dict]:
 
 
 def build_include(settings: Settings) -> list[str]:
+    # nothing here reads these back; store=false resends them, and they are the model's own evidence from its hosted tools
     include: list[str] = []
     on = settings.enabled_tools
     if "web_search" in on:

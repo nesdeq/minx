@@ -1,8 +1,8 @@
-# The OpenAI API, in full (verified 2026-08-31, GPT-6 2026-09-22)
+# The OpenAI API, in full (verified 2026-08-31, GPT-6 2026-09-22, probes 2026-09-30)
 
 Complete capability reference for the OpenAI platform. Sources:
 developers.openai.com docs and API reference (platform.openai.com 301s
-there), the `openai` 3.6.0 Python SDK source (OpenAPI-generated, read from
+there), the `openai` 3.16.2 Python SDK source (OpenAPI-generated, read from
 the installed wheel), the `openai-agents` 0.22.0 repo at HEAD, and live probing
 of the production API. Facts observed live are tagged **(live)** and date from
 the 2026-07-31 probe run, or carry their own date. What minx wires:
@@ -49,7 +49,7 @@ Prices in USD per 1M tokens: input / cached input / output.
 | gpt-5.4-nano | 400,000 | 128,000 | 0.20 / 0.02 / 1.25 | | |
 | gpt-5.4-pro | 1,050,000 | 128,000 | 30.00 / n/a / 180.00 | | |
 | gpt-5.2 | 400,000 | 128,000 | 1.75 / 0.175 / 14.00 | none default; +xhigh; previous frontier | 2025-08-31 |
-| gpt-5.2-pro | | | 21.00 / n/a / 168.00 | | |
+| gpt-5.2-pro | 400,000 | | 21.00 / n/a / 168.00 | | |
 | gpt-5.1 | 400,000 | 128,000 | 1.25 / 0.125 / 10.00 | **none default**; low/medium/high; no minimal/xhigh | 2024-09-30 |
 | gpt-5-pro | | | | high only; Responses-only | |
 
@@ -61,7 +61,8 @@ gpt-5.5, gpt-5.4 and their pro variants. gpt-5.6-sol's rates are promotional at
 least through 2026-11-21. Regional processing (a prefixed domain with a
 Global-geography project key) adds a 10% uplift on models released from
 2026-03-05. The gpt-6 models take 922,000 input tokens at most, and there is
-no gpt-6 terra. Astra shipped 2026-09-03, sol and luna 2026-09-22.
+no gpt-6 terra. Astra shipped 2026-09-03, sol and luna 2026-09-22. gpt-5.2-pro
+is served and streams on the Responses API (live 2026-09-30).
 
 Also current: gpt-5.3-codex (2026-02-24), gpt-5.6-cyber behind the Daybreak
 Blue and Red access tiers for approved security defenders (2026-08-07), the
@@ -75,7 +76,10 @@ Video: sora-2, sora-2-pro. Flagged unverified: gpt-5.1-mini
 Parameter compatibility rules:
 
 - gpt-5.1 and later: `temperature`, `top_p`, `logprobs` are honored **only
-  when reasoning effort is none**; `minimal` effort is gpt-5-era only.
+  when reasoning effort is none**; `minimal` effort is gpt-5-era only. With
+  `reasoning` omitted altogether, `temperature` is a 400 on the gpt-6 family
+  and accepted on gpt-5.1 and gpt-5.4, so only an explicit effort `none` is
+  safe everywhere (live 2026-09-30).
 - gpt-5.6 extends the effort scale with `max`, and defaults
   `reasoning.context` to `all_turns` (earlier models default to
   `current_turn`), so prior turns' reasoning renders into each new sample
@@ -120,9 +124,9 @@ Parameter compatibility rules:
 | `store` | Default true, 30-day retention; false for stateless/ZDR flows |
 | `stream`, `stream_options` | SSE semantic events; `{include_obfuscation}` |
 | `background` | Async execution; poll/`cancel()`/re-stream via `retrieve(stream=True, starting_after=n)` |
-| `reasoning` | `{effort: none..xhigh, summary: auto\|concise\|detailed, context: auto\|current_turn\|all_turns}` (`generate_summary` deprecated) |
+| `reasoning` | `{effort: none..max (max from gpt-5.6), summary: auto\|concise\|detailed, context: auto\|current_turn\|all_turns}` (`generate_summary` deprecated) |
 | `text` | `{verbosity: low\|medium\|high, format: {type: text} \| {type: json_schema, name, schema, strict, description} \| {type: json_object}}` |
-| `max_output_tokens` | Min 16, includes reasoning tokens |
+| `max_output_tokens` | Min 16, includes reasoning tokens. (live 2026-09-30) 15 is rejected as below the minimum, 16 accepted |
 | `max_tool_calls` | Cap across built-in tool calls in one response |
 | `include` | `file_search_call.results`, `web_search_call.results`, `web_search_call.action.sources`, `message.input_image.image_url`, `computer_call_output.output.image_url`, `code_interpreter_call.outputs`, `reasoning.encrypted_content`, `message.output_text.logprobs` |
 | `parallel_tool_calls` | Default true; unsupported at gpt-5 `minimal` effort and on o-series; never with custom tools |
@@ -133,7 +137,7 @@ Parameter compatibility rules:
 | `prompt_cache_retention` | `in_memory` or `24h`; deprecated on gpt-5.6+ (section 5) |
 | `prompt_cache_options` | gpt-5.6+: `{mode: implicit\|explicit, ttl: 30m}` (section 5) |
 | `safety_identifier` | Hashed end-user id, max 64 chars (abuse attribution) |
-| `service_tier` | `auto` / `default` / `flex` / `scale` / `priority` / `fast` / `ultrafast`. `fast` and `priority` both select Fast mode, and gpt-5.6 and earlier report `priority` back either way. Fast mode carries prompts over 272K tokens on the gpt-5.6 family. Scale Tier is separate purchased quota, billed apart from Fast mode; the Responses API rejects `scale` on gpt-5.6-luna and gpt-6-luna, listing `auto`, `default`, `fast`, `flex` and `priority` as supported (live 2026-09-22), and points gpt-5.6 and later at Reserved Tier instead. `ultrafast` is access-controlled, currently gpt-5.6-sol only, and a response served through it reports `service_tier=ultrafast` |
+| `service_tier` | `auto` / `default` / `flex` / `scale` / `priority` / `fast` / `ultrafast`. `fast` and `priority` both select Fast mode, and gpt-5.6 and earlier report `priority` back either way. Fast mode carries prompts over 272K tokens on the gpt-5.6 family. Scale Tier is separate purchased quota, billed apart from Fast mode; the Responses API rejects `scale` on every model probed, gpt-5.1 through gpt-6, listing `auto`, `default`, `fast`, `flex` and `priority` as supported (live 2026-09-22 and 2026-09-30), and points gpt-5.6 and later at Reserved Tier instead. `ultrafast` is access-controlled, currently gpt-5.6-sol only, and a response served through it reports `service_tier=ultrafast` |
 | `multi_agent` | Beta: `{enabled, max_concurrent_subagents (default 3)}`, a root agent spawning subagents in parallel. Needs `responses_multi_agent=v1` in the SDK `betas` argument or the `OpenAI-Beta` header. Typed under `client.beta.responses`, whose create params add exactly `multi_agent` and `betas` over the stable surface. Adds `multi_agent_call`, `multi_agent_call_output` and `agent_message` items, driven by hosted actions (`spawn_agent`, `send_message`, `followup_task`, `wait_agent`, `interrupt_agent`, `list_agents`) the client must NOT answer. gpt-5.6 only; works with `store: false` |
 | `metadata` | 16 pairs, key <= 64 chars, value <= 512 chars |
 | `temperature`, `top_p`, `top_logprobs` | Model-conditional (section 2) |
@@ -145,7 +149,9 @@ Parameter compatibility rules:
 Resource methods beyond `create`: `retrieve` (with re-streaming),
 `delete`, `cancel` (background), `parse` (structured outputs into pydantic),
 `stream` (helper manager), `compact` (returns user messages + one compaction
-item), `input_tokens.count` (pre-flight token counting; quirk: accepts a
+item; takes `instructions`, `prompt_cache_key`, `prompt_cache_options`,
+`prompt_cache_retention`, and a `service_tier` whose SDK literal leaves out
+`scale` and `ultrafast`), `input_tokens.count` (pre-flight token counting; quirk: accepts a
 `personality` param that create lacks), `input_items.list` (paginated, limit
 1..100 default 20), and `connect` (a persistent Responses WebSocket where you
 send `response.create` events; auto-reconnect, queue cap 1,048,576).
@@ -365,7 +371,8 @@ outcome: {type: exit, exit_code} | {type: timeout}}], max_output_length?}`.
 Hosted containers execute server-side (both items appear in output).
 Legacy `local_shell` (codex-mini only) is the variant with env/user/
 working_directory. (live) Mutually exclusive with code_interpreter in one
-request: 400 `mutually_exclusive_parameters`. Undocumented.
+request: 400 `mutually_exclusive_parameters`. Undocumented. (live 2026-09-30)
+A negative `exit_code` in `shell_call_output` is accepted.
 
 ### 7.6 apply_patch
 `{type: apply_patch}`. Emits `apply_patch_call {call_id, operation:
@@ -501,7 +508,9 @@ second call onward.
   `audio.translations`.
 - **Embeddings, Files, Uploads (multipart), Batches, Moderations, Models**:
   classic services; files feed vision/vector stores; moderations run
-  omni-moderation-latest.
+  omni-moderation-latest. (live 2026-09-30) `models.retrieve` answers 404 for
+  an id the key cannot use, image model ids included, so it validates an id
+  before a request spends anything on it.
 - **Fine-tuning**: jobs (+pause/resume, checkpoints, permissions), alpha
   graders (supervised/DPO/reinforcement).
 - **Realtime**: `client.realtime.connect()` WebSocket with auto-reconnect,
@@ -527,7 +536,7 @@ second call onward.
 
 ---
 
-## 11. Python SDK mechanics (openai 3.6.0)
+## 11. Python SDK mechanics (openai 3.16.2)
 
 - **The transport is HTTPX2.** `httpx2` installs with the SDK; legacy `httpx`
   does not, so an application that wants it declares it itself. Custom
@@ -557,9 +566,14 @@ second call onward.
   configurable through named endpoints. Async mirror `AsyncOpenAI`; the
   supported aiohttp extra is an HTTPX2-native transport
   (`DefaultAioHttpClient`).
-- Retries: 408/409/429/5xx + connection errors, `x-should-retry` override,
-  `retry-after` honored up to 60s, exponential 0.5s..8s with 25% jitter,
-  idempotency keys on retried POSTs.
+- Retries (`_base_client.py`, `_constants.py`): 408, 409, 429, 5xx,
+  timeouts and connection errors, 2 retries by default; `x-should-retry:
+  true|false` overrides the status rule. `retry-after-ms`, then `retry-after`
+  (seconds or an HTTP date), is honored up to 2 minutes, and a longer one
+  means no retry at all; otherwise the wait is 0.5s doubling per retry, capped
+  at 8s, less a random 0 to 25%. A non-GET request is given an idempotency key
+  reused across its retries, but the OpenAI client names no header to send it
+  in, so a retried POST goes out without one.
 - Errors: `APIStatusError` subtypes (BadRequest 400, Authentication 401
   (+OAuthError), PermissionDenied 403, NotFound 404, Conflict 409,
   UnprocessableEntity 422, RateLimit 429, InternalServerError >= 500),
@@ -572,6 +586,10 @@ second call onward.
 - Sharp edge (live): pydantic `model_dump()` on fresh output items warns
   when the server sends union variants newer than the SDK literals (e.g.
   web-search source `type: "api"`); serialize with `warnings=False`.
+- Sharp edge (live 2026-09-30): the SDK models a wire field named `async` as
+  `async_`, and a plain `model_dump()` keeps the Python name; resending that
+  item is a 400 ("Did you mean 'async'?"). Dump with `by_alias=True` to get
+  the wire's own names back.
 
 ---
 
@@ -618,6 +636,10 @@ by hand:
   terminal status is `failed` or `incomplete`, and counts Responses requests
   that carry no usage block, which is what `SessionUsage.add` does when it
   counts the call and marks the session cost partial.
+- `Agent.reset_tool_choice` defaults to true, so a forced `tool_choice`
+  binds one tool round and the next call goes without it, "so that the agent
+  doesn't enter an infinite loop of tool usage". minx drops
+  `tool_choice: required` after a tool round for the same reason.
 
 ---
 
@@ -642,3 +664,14 @@ by hand:
    false each way), and `APIStatusError` accepts a response object from
    either library at runtime. A test built on the legacy type therefore
    passes against a handler that catches nothing.
+9. (2026-09-30) With `reasoning` omitted, `temperature` is a 400 on the
+   gpt-6 family, and accepted on gpt-5.1 and gpt-5.4.
+10. (2026-09-30) `max_output_tokens` 1 and 15 are rejected as below the
+    minimum; 16 is accepted.
+11. (2026-09-30) `service_tier: scale` is rejected on every model probed,
+    gpt-5.1 through gpt-6.
+12. (2026-09-30) Resending an output item dumped without `by_alias` carries
+    `async_` and is a 400 that names `async`.
+13. (2026-09-30) A negative `exit_code` in a `shell_call_output` is accepted.
+14. (2026-09-30) `models.retrieve` answers 404 for an unknown model id,
+    image model ids included.

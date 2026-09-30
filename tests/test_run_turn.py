@@ -80,6 +80,11 @@ def _fc_item(call_id="c1"):
     })
 
 
+def _message(text, item_id="m1"):
+    return _Item({"type": "message", "id": item_id,
+                  "content": [SimpleNamespace(type="output_text", text=text)]})
+
+
 ORIGINAL = [{"role": "user", "content": "old"}]
 PENDING = [{"role": "user", "content": "hi"}]
 
@@ -110,7 +115,7 @@ def test_interrupt_mid_tool_loop_keeps_executed_outputs(capsys):
 def test_interrupt_during_execution_stubs_the_dangling_call(monkeypatch, capsys):
     from minx.tools import executors
 
-    def boom(work, settings):
+    def boom(work, settings, done):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(executors, "execute_all", boom)
@@ -178,12 +183,11 @@ def test_stream_failure_catches_the_transport_family_the_sdk_raises():
 
 
 def test_clean_tool_loop_commits_in_order():
-    message = _Item({"type": "message", "id": "m1"})
     repl = _repl(script=[
         _Stream(_completed_events(output=[_fc_item("c9")])),
-        _Stream(_completed_events(output=[message], output_text="done")),
+        _Stream(_completed_events(output=[_message("done")], output_text="done")),
     ])
-    engine.run_turn(repl, list(PENDING))
+    assert engine.run_turn(repl, list(PENDING)) is True
     kinds = [item.get("type") or item.get("role") for item in repl.state.history]
     assert kinds == ["user", "user", "function_call", "function_call_output", "message"]
     outputs = [i for i in repl.state.history if i.get("type") == "function_call_output"]
@@ -201,10 +205,9 @@ def test_fetch_news_output_evicted_after_turn(monkeypatch):
     )
     fc = _Item({"type": "function_call", "id": "fc1", "call_id": "n1",
                 "name": "fetch_news", "arguments": '{"categories": ["news"]}'})
-    message = _Item({"type": "message", "id": "m1"})
     repl = _repl(script=[
         _Stream(_completed_events(output=[fc])),
-        _Stream(_completed_events(output=[message], output_text="rundown")),
+        _Stream(_completed_events(output=[_message("rundown")], output_text="rundown")),
     ])
     repl.last_context_tokens = 999  # would arm a spurious auto-compact after eviction
     engine.run_turn(repl, list(PENDING))
@@ -237,6 +240,125 @@ def test_default_instructions_carry_all_39_reasoning_modules():
     assert ("39. Let's make a step by step plan and implement it with good "
             "notion and explanation.") in text
     assert "SELF-DISCOVER" in text
+
+
+def test_an_interrupt_mid_batch_keeps_every_output_that_finished(monkeypatch, capsys):
+    from minx.tools import builtin_tools
+
+    answers = iter(["noon", KeyboardInterrupt()])
+
+    def call_function(name, arguments):
+        answer = next(answers)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(builtin_tools, "call_function", call_function)
+    repl = _repl(script=[_Stream(_completed_events(output=[_fc_item("c1"), _fc_item("c2")]))])
+    assert engine.run_turn(repl, list(PENDING)) is False
+    outputs = {i["call_id"]: i["output"] for i in repl.state.history if i.get("type") == "function_call_output"}
+    assert outputs == {"c1": "noon", "c2": "interrupted by the user before this call finished"}
+    assert "kept in context" in capsys.readouterr().out
+
+
+def test_a_crashing_executor_answers_its_own_call_and_the_turn_goes_on(monkeypatch, capsys):
+    from minx.tools import executors
+
+    def crash(item, settings):
+        raise RuntimeError("executor bug")
+
+    monkeypatch.setattr(executors, "_function_call", crash)
+    repl = _repl(script=[
+        _Stream(_completed_events(output=[_fc_item("c3")])),
+        _Stream(_completed_events(output=[_message("recovered")])),
+    ])
+    assert engine.run_turn(repl, list(PENDING)) is True
+    output = next(i for i in repl.state.history if i.get("type") == "function_call_output")
+    assert output == {"type": "function_call_output", "call_id": "c3", "output": "error: RuntimeError: executor bug"}
+    assert "function_call failed: RuntimeError: executor bug" in capsys.readouterr().out
+
+
+def test_a_required_tool_choice_binds_only_the_first_request():
+    repl = _repl(script=[
+        _Stream(_completed_events(output=[_fc_item()])),
+        _Stream(_completed_events(output=[_message("done")])),
+    ], tool_choice="required")
+    engine.run_turn(repl, list(PENDING))
+    first, second = repl.client.responses.calls
+    assert first["tool_choice"] == "required"
+    assert "tool_choice" not in second  # forcing another call would loop the turn forever
+
+
+def test_sampling_rides_only_an_explicit_effort_none():
+    # an omitted effort is the model default, a reasoning effort on gpt-6, which rejects temperature (verified live)
+    s = Settings()
+    s.temperature, s.top_p = 0.5, 0.9
+    for effort, sent in ((None, False), ("xhigh", False), ("none", True)):
+        s.effort = effort
+        req = engine.build_request(s, StatelessState(), [])
+        assert ("temperature" in req, "top_p" in req) == (sent, sent), effort
+
+
+def _status_error(status, param):
+    from openai import APIStatusError
+
+    request = httpx2.Request("POST", "https://api.openai.com/v1/responses")
+    body = {"message": "bad", "type": "invalid_request_error", "param": param, "code": "invalid_value"}
+    return APIStatusError("bad", response=httpx2.Response(status, request=request), body=body)
+
+
+def test_a_refused_new_message_is_not_kept(capsys):
+    # an unreadable image comes back as param "input", no index (verified live 2026-09-30)
+    for param in ("input[1].content[1].image_url", "input"):
+        repl = _repl(script=[_status_error(400, param)])
+        assert engine.run_turn(repl, list(PENDING)) is False
+        assert repl.state.history == ORIGINAL, param  # kept, it would fail every later request the same way
+        out = capsys.readouterr().out
+        assert "refused this message" in out and "kept in context" not in out
+
+
+def test_a_rejection_that_is_not_the_new_message_keeps_it():
+    for error in (
+        _status_error(400, "input[0].content"),  # the history, not the new message
+        _status_error(400, "temperature"),       # a setting
+        _status_error(500, None),                # the server
+    ):
+        repl = _repl(script=[error])
+        assert engine.run_turn(repl, list(PENDING)) is False
+        assert repl.state.history == ORIGINAL + PENDING, error.param
+
+
+def test_a_stream_without_a_terminal_event_says_so(capsys):
+    repl = _repl(script=[_Stream([SimpleNamespace(type="response.output_text.delta", delta="half")])])
+    assert engine.run_turn(repl, list(PENDING)) is False
+    out = capsys.readouterr().out
+    assert "the stream ended before the response finished" in out
+    assert "half" in out
+    assert repl.state.history == ORIGINAL + PENDING
+
+
+def test_the_messages_of_one_reply_are_kept_apart():
+    output = [_message("first", "m1"), _message("second", "m2")]
+    repl = _repl(script=[_Stream(_completed_events(output=output, output_text="firstsecond"))])
+    engine.run_turn(repl, list(PENDING))
+    assert repl.transcript == [("minx", "first\n\nsecond")]
+
+
+def test_the_stall_notice_covers_the_wait_for_response_headers(capsys):
+    import time
+
+    from minx.core import events
+
+    class _SlowResponses(_FakeResponses):
+        def create(self, **kwargs):
+            time.sleep(0.3)  # the server is thinking before its first byte
+            return super().create(**kwargs)
+
+    repl = _repl(stall_notice_seconds=0.05)
+    repl.client.responses = _SlowResponses([_Stream(_completed_events(output=[_message("hi")]))])
+    engine.run_turn(repl, list(PENDING))
+    out = capsys.readouterr().out
+    assert any(line in out for line in events._STALL_LINES)
 
 
 def test_no_exit_path_sets_compact_pending():

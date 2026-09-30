@@ -38,9 +38,11 @@ struct Composer: View {
                     .font(fonts.body)
                     .lineLimit(1...Layout.composerLines)
                     .focused($typing)
+                    .disabled(!session.ready)  // a minx that exited cannot take the message; the text stays
                     .onSubmit(submit)
-                    .onKeyPress(.upArrow) { walk(-1) ? .handled : .ignored }
-                    .onKeyPress(.downArrow) { walk(1) ? .handled : .ignored }
+                    // an input method composing owns the arrows, which pick among its candidates
+                    .onKeyPress(.upArrow) { !composing && walk(-1) ? .handled : .ignored }
+                    .onKeyPress(.downArrow) { !composing && walk(1) ? .handled : .ignored }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .frame(minHeight: fonts.control)
@@ -63,7 +65,11 @@ struct Composer: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .frame(maxWidth: Layout.columnWidth)
-        .onAppear { typing = true }
+        .onAppear {
+            // minx hands its history over during startup, before this view exists to watch for it
+            input.history = session.inputHistory
+            typing = true
+        }
         .onChange(of: session.inputHistory) { _, items in input.history = items }
         .onChange(of: session.busy) { _, busy in
             if !busy { typing = true }  // the turn is over; the caret belongs back here
@@ -104,11 +110,16 @@ struct Composer: View {
     private func submit() {
         let line = input.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !session.busy, !line.isEmpty else { return }
-        session.send(input.text)
+        guard session.send(input.text) else { return }  // refused, so the text stays to send once minx can take it
         if input.history.last != line { input.history.append(line) }
         input.cursor = nil
         input.text = ""
         typing = true
+    }
+
+    /// Whether an input method has marked text in the focused field.
+    private var composing: Bool {
+        (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() ?? false
     }
 
     /// Up and Down walk past input, the draft coming back at the end; only an empty field starts.

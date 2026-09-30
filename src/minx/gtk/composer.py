@@ -12,10 +12,10 @@ from minx.gtk.widgets import Remeasure, icon_button
 
 
 class Composer(Gtk.Box):
-    """Emits send(text), stop, attach and detach(index); the window decides what they do."""
+    """Emits send(text), answered with whether the window took it, stop, attach and detach(index); the window decides what they do."""
 
     __gsignals__: ClassVar[dict[str, tuple]] = {
-        "send": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+        "send": (GObject.SignalFlags.RUN_LAST, bool, (str,)),
         "stop": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "attach": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "detach": (GObject.SignalFlags.RUN_FIRST, None, (int,)),
@@ -125,7 +125,8 @@ class Composer(Gtk.Box):
         text = self.text
         if self._busy or not text.strip():
             return
-        self.emit("send", text)
+        if not self.emit("send", text):
+            return  # refused, so the text stays to send once the window can take it
         if not self._history or self._history[-1] != text.strip():
             self._history.append(text.strip())
         self._cursor = None

@@ -113,21 +113,41 @@ def _fake_dns(monkeypatch, mapping):
     monkeypatch.setattr(news.socket, "getaddrinfo", getaddrinfo)
 
 
+class _Requests(list):
+    """The (url, headers) pairs fetched, plus the urls whose bodies were read."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads: list[str] = []
+
+
 def _fake_httpx(monkeypatch, routes, max_redirects=3):
-    """Scripts httpx2.Client; returns the (url, headers) pairs actually fetched."""
-    requested: list[tuple[str, dict]] = []
+    """Scripts httpx2.Client's streamed GET; returns what was fetched and read."""
+    requested = _Requests()
 
     class _Response:
-        def __init__(self, spec):
-            self.text = spec.get("text", "")
+        def __init__(self, url, spec):
+            self.url = url
+            self._body = spec.get("text", "").encode()
+            self.headers = {"content-type": "application/rss+xml", **spec.get("headers", {})}
             location = spec.get("redirect")
             self.is_redirect = location is not None
             self.next_request = SimpleNamespace(url=location) if location else None
             self._error = spec.get("error")
 
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
         def raise_for_status(self):
             if self._error is not None:
                 raise self._error
+
+        def read(self):
+            requested.reads.append(self.url)
+            return self._body
 
     class _Client:
         def __init__(self, follow_redirects):
@@ -140,9 +160,10 @@ def _fake_httpx(monkeypatch, routes, max_redirects=3):
         def __exit__(self, *exc):
             return False
 
-        def get(self, url, headers=None):
+        def stream(self, method, url, headers=None):
+            assert method == "GET"
             requested.append((url, headers))
-            return _Response(routes[url])
+            return _Response(url, routes[url])
 
     monkeypatch.setattr(news.httpx2, "Client", _Client)
     return requested
@@ -158,8 +179,11 @@ def test_http_get_rechecks_the_host_on_every_redirect_hop(monkeypatch):
     _fake_dns(monkeypatch, {
         host: ["93.184.216.34"] for host in ("a.example", "b.example", "c.example")
     })
-    assert news._http_get("https://a.example/f") == RSS_BODY
+    body, headers = news._http_get("https://a.example/f")
+    assert body == RSS_BODY.encode()
+    assert headers == {"content-type": "application/rss+xml", "content-location": "https://c.example/f"}
     assert [url for url, _ in requested] == list(hops)
+    assert requested.reads == ["https://c.example/f"]  # a redirect's own body is never read
 
 
 def test_http_get_refuses_a_redirect_into_private_space(monkeypatch):
@@ -211,8 +235,39 @@ def test_http_get_asks_for_an_uncompressed_body(monkeypatch):
     assert headers["User-Agent"] == news.USER_AGENT
 
 
+def test_a_compressed_body_is_refused_before_a_byte_is_read(monkeypatch):
+    # identity is only asked for; a host that compresses anyway could inflate a small reply without bound
+    requested = _fake_httpx(monkeypatch, {
+        "https://a.example/f": {"text": "x", "headers": {"content-encoding": "gzip"}},
+    })
+    _fake_dns(monkeypatch, {"a.example": ["93.184.216.34"]})
+    with pytest.raises(ValueError, match="refusing a gzip-encoded feed body"):
+        news._http_get("https://a.example/f")
+    assert requested.reads == []
+
+
+def _served(body: bytes):
+    return lambda url: (body, {"content-type": "application/rss+xml", "content-location": url})
+
+
+def test_a_body_naming_a_file_is_parsed_as_data_never_opened(monkeypatch, tmp_path):
+    # handed a str or bytes, feedparser opens what the body names; a hostile feed would read the user's files
+    planted = tmp_path / "planted.xml"
+    planted.write_text(RSS_BODY)
+    monkeypatch.setattr(news, "_http_get", _served(str(planted).encode()))
+    assert news._fetch_feed("https://www.example.com/feed") == []
+
+
+def test_a_body_naming_a_url_is_parsed_as_data_never_fetched(monkeypatch):
+    fetched = []
+    monkeypatch.setattr(news.feedparser.api.http, "get", lambda url, *a, **k: fetched.append(url) or b"")
+    monkeypatch.setattr(news, "_http_get", _served(b"http://169.254.169.254/latest/meta-data/"))
+    assert news._fetch_feed("https://www.example.com/feed") == []
+    assert fetched == []
+
+
 def test_fetch_feed_parses_rss(monkeypatch):
-    monkeypatch.setattr(news, "_http_get", lambda url: RSS_BODY)
+    monkeypatch.setattr(news, "_http_get", _served(RSS_BODY.encode()))
     stories = news._fetch_feed("https://www.example.com/feed")
     assert len(stories) == 2
     first = stories[0]
@@ -224,7 +279,7 @@ def test_fetch_feed_parses_rss(monkeypatch):
 
 
 def test_fetch_feed_atom_falls_back_to_updated(monkeypatch):
-    monkeypatch.setattr(news, "_http_get", lambda url: ATOM_BODY)
+    monkeypatch.setattr(news, "_http_get", _served(ATOM_BODY.encode()))
     stories = news._fetch_feed("https://atom.example.org/feed")
     assert len(stories) == 1
     assert stories[0]["published"] == "2026-07-06T00:00:00Z"

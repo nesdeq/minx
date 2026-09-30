@@ -68,6 +68,32 @@ def test_save_image_writes_decoded_bytes(tmp_path):
     assert path.read_bytes() == b"imagebytes"
 
 
+def test_image_types_do_not_depend_on_the_mimetypes_table(tmp_path, monkeypatch):
+    # Python 3.10's table has no webp, and an octet-stream image is one the API refuses
+    monkeypatch.setattr(content.mimetypes, "guess_type", lambda name: (None, None))
+    for suffix, mime in content.IMAGE_TYPES.items():
+        p = tmp_path / f"pic{suffix}"
+        p.write_bytes(b"x")
+        assert content.encode_attachment(p)["image_url"].startswith(f"data:{mime};base64,"), suffix
+
+
+def test_save_image_refuses_bad_base64_before_writing(tmp_path):
+    import pytest
+
+    with pytest.raises(ValueError):
+        content.save_image("not base64 at all!", tmp_path / "out", "img_2", "png")
+    assert not (tmp_path / "out").exists()
+
+
+def test_unclaimed_numbers_a_taken_name(tmp_path):
+    first = tmp_path / "notes.md"
+    assert content.unclaimed(first) == first
+    first.write_text("x")
+    assert content.unclaimed(first) == tmp_path / "notes-2.md"
+    (tmp_path / "notes-2.md").write_text("x")
+    assert content.unclaimed(first) == tmp_path / "notes-3.md"
+
+
 def test_save_image_hostile_stems_stay_inside_out_dir(tmp_path):
     b64 = base64.b64encode(b"x").decode()
     for stem, expected in (

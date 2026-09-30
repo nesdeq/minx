@@ -35,7 +35,7 @@ def test_the_env_names_the_app_outright(monkeypatch):
 def test_the_shared_folder_wins_and_the_users_own_is_found_too(monkeypatch, tmp_path):
     monkeypatch.delenv(macos.APP_ENV, raising=False)
     shared, mine = tmp_path / "system", tmp_path / "home"
-    monkeypatch.setattr(macos, "ROOTS", (shared, mine))
+    monkeypatch.setattr(macos, "roots", lambda: (shared, mine))
     assert macos.binary() is None  # nothing installed in either
     own = _install(mine)
     assert macos.binary() == own  # a copy for this account alone is found
@@ -43,9 +43,44 @@ def test_the_shared_folder_wins_and_the_users_own_is_found_too(monkeypatch, tmp_
     assert macos.binary() == everyones  # and the one install.sh puts in /Applications comes first
 
 
+def test_the_home_folder_is_read_when_asked_not_at_import(monkeypatch, tmp_path):
+    monkeypatch.delenv(macos.APP_ENV, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert macos.bundles()[1] == tmp_path / "Applications" / macos.BUNDLE
+
+
+def test_a_folder_where_the_app_should_be_is_not_the_app(monkeypatch, tmp_path):
+    # a directory passes the executable check, and exec would then fail on it
+    monkeypatch.delenv(macos.APP_ENV, raising=False)
+    monkeypatch.setattr(macos, "roots", lambda: (tmp_path,))
+    (tmp_path / macos.BUNDLE).mkdir(parents=True)
+    assert macos.binary() is None
+
+
+def test_an_unknown_home_in_minx_app_is_reported(monkeypatch, capsys):
+    monkeypatch.setenv(macos.APP_ENV, "~nosuchuser123456xyz/Minx")
+    assert macos.main([]) == 1
+    assert "$MINX_APP does not name a path" in capsys.readouterr().err
+
+
+def test_an_interpreter_that_cannot_name_itself_is_reported(monkeypatch, capsys):
+    monkeypatch.setattr(macos.sys, "executable", "")
+    monkeypatch.setattr(os, "execve", lambda *args: pytest.fail("the app must not start"))
+    assert macos.main([]) == 1
+    assert "cannot name its own interpreter" in capsys.readouterr().err
+
+
+def test_version_prints_instead_of_opening_the_app(monkeypatch, capsys):
+    monkeypatch.setattr(os, "execve", lambda *args: pytest.fail("the app must not start"))
+    with pytest.raises(SystemExit) as exited:
+        macos.main(["--version"])
+    assert exited.value.code == 0
+    assert capsys.readouterr().out.startswith("minx ")
+
+
 def test_a_missing_app_reports_everywhere_it_looked(monkeypatch, tmp_path, capsys):
     monkeypatch.delenv(macos.APP_ENV, raising=False)
-    monkeypatch.setattr(macos, "ROOTS", (tmp_path / "system", tmp_path / "home"))
+    monkeypatch.setattr(macos, "roots", lambda: (tmp_path / "system", tmp_path / "home"))
     assert macos.main([]) == 1
     error = capsys.readouterr().err
     assert str(tmp_path / "home" / macos.BUNDLE) in error

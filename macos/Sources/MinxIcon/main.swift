@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 
-// The app icon, drawn from the same mark as the GTK icons.
+// The app icon: the GTK icon's design, a purple bubble with a white prompt chevron and bar, redrawn for macOS.
 
 let canvas = 128.0
 let sizes = [16, 32, 64, 128, 256, 512, 1024]
@@ -22,7 +22,7 @@ func color(_ hex: UInt32) -> NSColor {
     )
 }
 
-/// The speech bubble with its tail, in the 128-unit space the SVG uses.
+/// The speech bubble with its tail, in a 128-unit space with y up.
 func bubble() -> NSBezierPath {
     let path = NSBezierPath(roundedRect: NSRect(x: 12, y: 42, width: 104, height: 76),
                             xRadius: 18, yRadius: 18)

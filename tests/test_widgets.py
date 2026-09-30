@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import types
 from pathlib import Path
 from typing import ClassVar
 
@@ -22,6 +23,8 @@ if not Gtk.init_check():
     pytest.skip("no display", allow_module_level=True)
 Adw.init()
 
+from minx import bridge  # noqa: E402
+from minx.core import conversation, engine  # noqa: E402
 from minx.gtk import (  # noqa: E402
     APP_ID,
     APP_NAME,
@@ -30,10 +33,12 @@ from minx.gtk import (  # noqa: E402
     markdown,
     markup,
     widgets,
+    window,
 )
 from minx.gtk.composer import Composer  # noqa: E402
 from minx.gtk.settings import SettingsPanel  # noqa: E402
 from minx.gtk.widgets import CodeView, Remeasure, TermView  # noqa: E402
+from minx.settings import McpServer, Settings  # noqa: E402
 
 
 def children(widget: Gtk.Widget) -> list[Gtk.Widget]:
@@ -175,14 +180,42 @@ class Recorded:
 def test_chat_routes_streams_lines_and_splits():
     view = Recorded().view()
     view.delta("a")
+    view.split()  # minx ends the line before a line of its own
     view.out("status", "s1")
     view.out("status", "s2")
     view.delta("b")
+    view.split()
     view.out("warn", "w")
     view.out("warn", "w2")
     rows = children(view)
     assert [type(row).__name__ for row in rows] == ["MarkdownView", "LineRow", "MarkdownView", "LineRow", "LineRow"]
     assert rows[1]._label.get_text() == "s1\ns2"
+
+
+def test_a_line_from_another_thread_leaves_the_reply_whole():
+    # a job's end or a memory warning can land mid-reply; a reply split there would render a fence as two documents
+    view = Recorded().view()
+    view.reply()
+    view.delta("```py\nprint(1)")
+    view.out("status", "job 1 finished (exit 0)")
+    view.out("status", "and another line")
+    view.delta("\nprint(2)\n```\n")
+    view.split()
+    reply, line = children(view)
+    assert reply.text == "```py\nprint(1)\nprint(2)\n```\n"
+    assert line._label.get_text() == "job 1 finished (exit 0)\nand another line"
+    [code] = children(reply)
+    assert code.buffer.text == "print(1)\nprint(2)"
+
+
+def test_lines_merge_only_into_a_line_row_of_their_kind():
+    view = Recorded().view()
+    view.dim("status", "streamed under an unexpected kind")
+    view.out("status", "a line")
+    view.out("status", "another")
+    stream, line = children(view)
+    assert isinstance(stream, TermView)
+    assert line._label.get_text() == "a line\nanother"
 
 
 def test_a_gate_joins_the_block_it_reviews():
@@ -242,6 +275,20 @@ def test_shell_output_stays_with_its_command():
     assert shell._outcome.get_text() == "exit 0"
     assert isinstance(status, chat.LineRow)
     assert isinstance(late, TermView)
+
+
+def test_a_shell_command_minx_left_behind_stops_spinning():
+    view = Recorded().view()
+    view.shell_start("sleep 60")
+    view.dim("shell", "partial")
+    view.end_shell()
+    [shell] = children(view)
+    assert shell._outcome.get_text() == "minx exited"
+    assert not shell._spinner.get_visible()
+    assert shell._output.text == "partial"
+    view.end_shell()  # nothing left to end
+    view.shell_end({"type": "exit", "exit_code": 0}, False)
+    assert shell._outcome.get_text() == "minx exited"
 
 
 def test_reasoning_streams_into_one_row_per_part():
@@ -313,10 +360,20 @@ def press(composer: Composer, keyval: int, state: Gdk.ModifierType = Gdk.Modifie
     return composer._key(None, keyval, 0, state)
 
 
+def taking(sent: list[str]):
+    """A send handler that records the message and takes it, as a window that can run it does."""
+
+    def take(_composer: Composer, text: str) -> bool:
+        sent.append(text)
+        return True
+
+    return take
+
+
 def test_composer_sends_and_walks_history():
     composer = Composer()
     sent: list[str] = []
-    composer.connect("send", lambda _composer, text: sent.append(text))
+    composer.connect("send", taking(sent))
     composer.set_history(["one", "two"])
     assert press(composer, Gdk.KEY_Up)
     assert composer.text == "two"
@@ -340,10 +397,34 @@ def test_composer_sends_and_walks_history():
     assert sent == ["draft"]
 
 
+def test_a_message_the_window_refuses_stays_in_the_composer():
+    composer = Composer()
+    offered: list[str] = []
+
+    def refuse(_composer: Composer, text: str) -> bool:
+        offered.append(text)
+        return False
+
+    handler = composer.connect("send", refuse)
+    composer._buffer.set_text("keep me")
+    assert press(composer, Gdk.KEY_Return)
+    assert offered == ["keep me"]
+    assert composer.text == "keep me"
+    composer._buffer.set_text("")
+    assert not press(composer, Gdk.KEY_Up)  # the refused text never entered the history
+    composer._buffer.set_text("keep me")
+    composer.disconnect(handler)
+    sent: list[str] = []
+    composer.connect("send", taking(sent))
+    assert press(composer, Gdk.KEY_Return)
+    assert sent == ["keep me"]
+    assert composer.text == ""
+
+
 def test_an_input_method_keeps_enter_and_arrows_while_composing():
     composer = Composer()
     sent: list[str] = []
-    composer.connect("send", lambda _composer, text: sent.append(text))
+    composer.connect("send", taking(sent))
     composer.set_history(["earlier"])
     composer._buffer.set_text("ni")
     composer._view.emit("preedit-changed", "你")
@@ -379,7 +460,7 @@ def test_the_composer_scrolls_only_once_its_text_outgrows_the_cap():
 def test_a_busy_composer_keeps_the_text_and_offers_stop():
     composer = Composer()
     events: list[str] = []
-    composer.connect("send", lambda _composer, text: events.append(text))
+    composer.connect("send", taking(events))
     composer.connect("stop", lambda _composer: events.append("stop"))
     composer.set_busy(True)
     composer._buffer.set_text("wait")
@@ -405,71 +486,40 @@ def test_attachment_chips_detach_by_index():
     assert not composer._chips.get_visible()
 
 
-HELLO = {
-    "minx_version": "0.4.1",
-    "default_model": "gpt-5.6-luna",
-    "default_instructions": "terse",
-    "models": ["gpt-5.6-luna", "gpt-5.6-sol"],
-    "model_data_verified": "2026-08-30",
-    "vocab": {
-        "effort": ["none", "low", "high"],
-        "verbosity": ["low", "high"],
-        "summary": ["auto", "concise"],
-        "reasoning_context": ["auto", "all_turns"],
-        "service_tier": ["auto", "flex"],
-        "cache_retention": ["in_memory", "24h"],
-        "tool_choice": ["auto", "none"],
-        "web_context": ["low", "high"],
-        "tool_keys": ["functions", "shell", "file_search", "mcp"],
-        "image_size": ["auto", "1024x1024"],
-        "image_quality": ["auto", "high"],
-        "image_format": ["png", "webp"],
-        "image_background": ["auto", "opaque"],
-        "image_fidelity": ["low", "high"],
-    },
-}
+# the window's fixtures come from the bridge's own emitter, so a field renamed or dropped there fails here
+HELLO = json.loads(json.dumps(bridge.hello()))
 
-STATE = {
-    "model": "gpt-9-custom",
-    "effort": "high",
-    "verbosity": None,
-    "show_reasoning": False,
-    "summary": "auto",
-    "reasoning_context": None,
-    "temperature": 0.5,
-    "top_p": None,
-    "max_output_tokens": 1000,
-    "service_tier": None,
-    "cache_retention": "24h",
-    "tool_choice": "auto",
-    "parallel_tool_calls": False,
-    "web_context_size": None,
-    "stall_notice_seconds": 5.0,
-    "auto_compact_threshold": 0.8,
-    "web_allowed_domains": ["a.org"],
-    "web_blocked_domains": [],
-    "enabled_tools": ["functions", "shell"],
-    "usertools": True,
-    "user_tools": ["weather"],
-    "image": {"model": None, "size": "auto", "quality": "high", "output_format": "png",
-              "background": "auto", "input_fidelity": None},
-    "mcp_servers": [{"label": "docs", "url": "https://d", "require_approval": "never", "authorized": True}],
-    "vector_store_ids": [],
-    "out_dir": "/home/u/.minx/output/20260916",
-    "stats": False,
-    "log_json": True,
-    "log_path": "/home/u/.minx/output/20260916/minx-1.jsonl",
-    "auto": False,
-    "yes": True,
-    "memory_dir": "/home/u/.minx",
-    "memory_user": "u",
-    "cache_key": "minx-abc",
-    "ci_memory_limit": None,
-    "history_items": 4,
-    "context_tokens": 1234,
-    "context_window": None,
-    "usage": {"summary": "1 API calls"},
-}
+
+def live_state(settings: Settings, **fields) -> dict:
+    """The bridge's snapshot of a session under settings, then fields a bare session cannot produce, each one the bridge sends."""
+    session = bridge.Session(None)
+    session.repl = engine.Repl(
+        client=None, settings=settings, state=conversation.StatelessState(), usage=conversation.SessionUsage()
+    )
+    state = json.loads(json.dumps(session.snapshot()))
+    assert set(fields) <= set(state), f"the bridge sends no {sorted(set(fields) - set(state))}"
+    return {**state, **fields}
+
+
+def session_settings() -> Settings:
+    settings = Settings(
+        model="gpt-9-custom", effort="high", verbosity=None, temperature=0.5, max_output_tokens=1000,
+        parallel_tool_calls=False, web_allowed_domains=["a.org"], enabled_tools={"functions", "shell"},
+        mcp_servers=[McpServer(label="docs", url="https://d", authorization="t0ken", require_approval="never")],
+        out_dir=Path("/home/u/.minx/output/20260916"), log_json=True, yes=True,
+        memory_dir=Path("/home/u/.minx"), memory_user="u", cache_key="minx-abc",
+    )
+    settings.image.quality = "high"
+    return settings
+
+
+STATE = live_state(
+    session_settings(),
+    history_items=4,
+    context_tokens=1234,
+    log_path="/home/u/.minx/output/20260916/minx-1.jsonl",
+    user_tools=["weather"],
+)
 
 
 def settings_rows(panel: SettingsPanel) -> dict[str, Gtk.Widget]:
@@ -478,6 +528,12 @@ def settings_rows(panel: SettingsPanel) -> dict[str, Gtk.Widget]:
         for row in descendants(panel)
         if isinstance(row, Adw.PreferencesRow) and row.get_title()
     }
+
+
+def choose(row: Adw.ComboRow, label: str) -> None:
+    """Picks the option shown as label, as a click in the list does."""
+    options = row.get_model()
+    row.set_selected(next(n for n in range(options.get_n_items()) if options.get_string(n) == label))
 
 
 def test_settings_follow_state_and_run_commands():
@@ -511,14 +567,14 @@ def test_settings_follow_state_and_run_commands():
     assert "weather" in rows
     assert "docs" in rows
 
-    rows["Effort"].set_selected(2)
-    rows["Parallel Tool Calls"].set_selected(0)
+    choose(rows["Effort"], "low")
+    choose(rows["Parallel Tool Calls"], "API default")
     rows["shell"].set_active(False)
     rows["Temperature"].set_text("")
     rows["Temperature"].emit("apply")
     rows["Other Model ID"].set_text("")
     rows["Other Model ID"].emit("apply")
-    rows["Input Fidelity"].set_selected(2)
+    choose(rows["Input Fidelity"], "high")
     rows["Upload a File"].emit("activated")
     rows["Answer Every Gate"].set_active(True)
     assert ran == [
@@ -566,6 +622,31 @@ def test_settings_follow_state_and_run_commands():
     assert rows["mcp"].get_subtitle().endswith("(needs a server)")
     assert rows["Answer Every Gate"].get_active()
     assert rows["Answer Every Gate"].get_subtitle() == "shell calls go to the background, every other gate is approved"
+
+
+def test_a_second_hello_rebuilds_the_panel_rather_than_adding_to_it():
+    # every restart of minx says hello again
+    ran: list[str] = []
+    panel = SettingsPanel(ran.append, lambda _on_path: None, lambda *_args: None, lambda _path: None)
+    panel.configure(HELLO)
+    panel.sync(STATE)
+    once = [row.get_title() for row in descendants(panel) if isinstance(row, Adw.PreferencesRow)]
+    panel.configure(HELLO)
+    panel.sync(STATE)
+    assert [row.get_title() for row in descendants(panel) if isinstance(row, Adw.PreferencesRow)] == once
+    assert once.count("Model") == 1
+    assert ran == []
+    assert settings_rows(panel)["Model"].get_selected_item().get_string() == "gpt-9-custom"
+
+
+def test_numbers_show_as_minx_holds_them():
+    panel = SettingsPanel(lambda _line: None, lambda _on_path: None, lambda *_args: None, lambda _path: None)
+    panel.configure(HELLO)
+    panel.sync({**STATE, "temperature": 0.123456789, "stall_notice_seconds": 5.0, "auto_compact_threshold": 0.8})
+    rows = settings_rows(panel)
+    assert rows["Temperature"].get_text() == "0.123456789"
+    assert rows["Stall Notice Seconds (0 disables)"].get_text() == "5"
+    assert rows["Auto-Compact Fraction (0 disables)"].get_text() == "0.8"
 
 
 class FakeSettings(GObject.Object):
@@ -713,6 +794,160 @@ def test_memory_listing_lines_parse():
     assert dialogs.parse_entry("error: memory list failed: boom") is None
     assert dialogs.split_meta("[2026-09-16 10:00 · auto] a ] b") == ("2026-09-16 10:00 · auto", "a ] b")
     assert dialogs.split_meta("no matching memories") == ("", "no matching memories")
+
+
+class FakeWindow(Gtk.Window):
+    """What the dialogs ask of the main window: its state, lookups and commands, recorded."""
+
+    idle = GObject.Property(type=bool, default=True)
+
+    def __init__(self, state: dict | None = None) -> None:
+        super().__init__()
+        self.state = state or {}
+        self.hello = HELLO
+        self.queries: list[tuple] = []
+        self.commands: list[tuple] = []
+
+    def query(self, name, arg, callback) -> None:
+        self.queries.append((name, arg, callback))
+
+    def run_command(self, line, origin="quiet", on_done=None) -> bool:
+        self.commands.append((line, on_done))
+        return True
+
+    def open_file(self, path) -> None:
+        self.commands.append((f"open {path}", None))
+
+    def toast(self, text) -> None:
+        self.commands.append((f"toast {text}", None))
+
+
+def test_the_memory_dialog_shows_only_the_newest_answer_and_refreshes_at_idle_alone():
+    parent = FakeWindow({"memory_digest": "likes tea"})
+    dialog = dialogs.MemoryDialog(parent)
+    dialog.refresh()  # a second lookup, asked before the first answered
+    (_, _, older), (_, _, newer) = parent.queries
+    newer(True, ["id:b  [2026-09-30 10:00 · auto] newer"])
+    older(True, ["id:a  [2026-09-30 09:00 · auto] older"])
+    shown = [row.get_title() for row in descendants(dialog._entries) if isinstance(row, Adw.ActionRow)]
+    assert shown == ["newer"]
+    dialog._fact.set_text("a fact")
+    dialog._save()
+    # the idle after the command refreshes the dialog; a callback on top would ask twice
+    assert parent.commands == [("/memory add a fact", None)]
+
+
+def test_the_jobs_dialog_reloads_a_log_once_its_job_ends_and_stops_a_running_job():
+    running = {"id": 1, "status": "running, 3s", "running": True, "commands": ["sleep 60"], "log": "/logs/job-1.log"}
+    parent = FakeWindow({"jobs": [running]})
+    dialog = dialogs.JobsDialog(parent)
+    dialog._open(running)
+
+    def log_reads() -> int:
+        return sum(1 for name, _arg, _callback in parent.queries if name == "job_log")
+
+    assert log_reads() == 1
+    dialog.refresh([running])
+    dialog.refresh()
+    assert log_reads() == 1  # every status line refreshes the listing; a running job's log waits for Reload
+    assert dialog._stop.get_visible()
+    dialog._stop.emit("clicked")
+    assert parent.commands == [("/jobs stop 1", None)]
+    dialog.refresh([{**running, "status": "exit 143, 4s", "running": False}])
+    assert log_reads() == 2
+    assert not dialog._stop.get_visible()
+    dialog._popped()
+    dialog.refresh([running])
+    assert log_reads() == 2
+
+
+def test_the_stderr_dialog_drops_its_placeholder_for_the_first_output():
+    dialog = dialogs.DiagnosticsDialog(FakeWindow(), "")
+    assert dialog._view.text == "(nothing yet)"
+    dialog.feed("Traceback\n")
+    dialog.feed("boom\n")
+    assert dialog._view.text == "Traceback\nboom\n"
+    kept = dialogs.DiagnosticsDialog(FakeWindow(), "earlier\n")
+    kept.feed("later\n")
+    assert kept._view.text == "earlier\nlater\n"
+
+
+def test_events_without_a_kind_read_as_the_default_kinds():
+    seen: list[tuple] = []
+    fake = types.SimpleNamespace(
+        props=types.SimpleNamespace(ready=True), _closing=False, _origin=None, _jobs=None, _startup=[],
+        chat=types.SimpleNamespace(
+            out=lambda kind, text: seen.append(("out", kind, text)),
+            dim=lambda kind, text: seen.append(("dim", kind, text)),
+        ),
+    )
+    window.MainWindow._ev_out(fake, {"ev": "out", "text": "x"})
+    window.MainWindow._ev_dim(fake, {"ev": "dim", "text": "y"})
+    assert seen == [("out", "info", "x"), ("dim", "dim", "y")]
+
+
+@pytest.mark.parametrize(
+    ("argv", "kept"),
+    [
+        (["--prompt", "hi", "--effort", "low"], ["--effort", "low"]),
+        (["--effort", "low", "--prompt=hi there"], ["--effort", "low"]),
+        (["--prompt", "-5 apples", "--stats"], ["--stats"]),
+        (["--system=--prompt", "--stats"], ["--system=--prompt", "--stats"]),
+        ([], []),
+    ],
+)
+def test_a_restart_leaves_out_the_prompt(argv, kept):
+    assert window._without_prompt(argv) == kept
+
+
+def test_the_prompt_leaves_the_restart_switches_once_it_is_sent():
+    shown: list[str] = []
+    fake = types.SimpleNamespace(
+        _argv=["--prompt", "hi", "--stats"], _origins={}, _origin=None,
+        chat=types.SimpleNamespace(user=shown.append), props=types.SimpleNamespace(busy=False),
+    )
+    window.MainWindow._ev_busy(fake, {"ev": "busy", "id": None, "text": "hi"})
+    assert shown == ["hi"]
+    assert fake._argv == ["--stats"]
+
+
+def test_the_window_takes_a_message_only_when_minx_can_run_it():
+    sent: list[tuple] = []
+    fake = types.SimpleNamespace(
+        _can_run=lambda: False, state={"attachments": []},
+        chat=types.SimpleNamespace(user=lambda *_args: None), scroller=types.SimpleNamespace(scroll_to_end=lambda: None),
+        _submit=lambda line, origin, history, on_done: sent.append((line, origin, history)),
+    )
+    assert window.MainWindow._send(fake, None, " hi ") is False
+    fake._can_run = lambda: True
+    assert window.MainWindow._send(fake, None, " hi ") is True
+    assert sent == [("hi", "chat", True)]
+
+
+def test_abandon_turns_into_force_quit():
+    sent: list[str] = []
+    fake = types.SimpleNamespace(
+        backend=types.SimpleNamespace(interrupt=lambda: sent.append("SIGINT"), kill=lambda: sent.append("SIGKILL")),
+        _abandoned=False, _abandon_label=Gtk.Label(label="Abandon Memory Writes"),
+    )
+    window.MainWindow._abandon(fake)
+    assert sent == ["SIGINT"]
+    assert fake._abandon_label.get_label() == "Force Quit"
+    window.MainWindow._abandon(fake)
+    assert sent == ["SIGINT", "SIGKILL"]
+
+
+def test_an_unexpected_exit_ends_the_shell_card():
+    ended: list[bool] = []
+    backend = object()
+    fake = types.SimpleNamespace(
+        backend=backend, props=types.SimpleNamespace(ready=True, busy=True), _origins={}, _done={}, _queries={},
+        _origin=None, _closing=False,
+        chat=types.SimpleNamespace(split=lambda: None, retract_gates=lambda: None, end_shell=lambda: ended.append(True)),
+        _banner=types.SimpleNamespace(set_title=lambda _title: None, set_revealed=lambda _shown: None),
+    )
+    window.MainWindow._exited(fake, backend, 1)
+    assert ended == [True]
 
 
 def test_the_app_icons_ship_in_the_package():

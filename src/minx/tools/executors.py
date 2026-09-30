@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import array
 import codecs
-import datetime as dt
 import fcntl
 import io
 import json
@@ -31,10 +30,13 @@ LOCAL_TYPES = (
     "mcp_approval_request",
 )
 
-_INTERRUPT_NOTE = "interrupted by the user before this call could run"
+_INTERRUPT_NOTE = "interrupted by the user before this call finished"
 
-# 128 + SIGINT, the shell's convention for a process killed by an interrupt
-_SIGINT_EXIT = 128 + int(signal.SIGINT)
+# the call types answered by call_id; an MCP approval request is answered by its own id
+_CALL_TYPES = ("function_call", "custom_tool_call", "shell_call", "apply_patch_call")
+
+# 128 + SIGINT, the shell's convention for a process killed by an interrupt; the bridge exits with it too
+SIGINT_EXIT = 128 + int(signal.SIGINT)
 
 # what open() asks the kernel for when creating a file, before the umask applies
 _OPEN_CREATION_MODE = (
@@ -55,7 +57,7 @@ def _with_caller(output: dict, item) -> dict:
     if caller is None:
         return output
     if hasattr(caller, "model_dump"):
-        caller = caller.model_dump(mode="json", exclude_none=True, warnings=False)
+        caller = caller.model_dump(mode="json", exclude_none=True, warnings=False, by_alias=True)
     output["caller"] = caller
     return output
 
@@ -86,47 +88,37 @@ def interrupted_outputs(items: list[dict]) -> list[dict]:
         if not isinstance(item, dict):
             continue
         itype = item.get("type")
+        if itype == "mcp_approval_request":
+            if item.get("id") is not None and item.get("id") not in approved:
+                stubs.append(_answer(itype, item["id"], _INTERRUPT_NOTE, SIGINT_EXIT))
+            continue
         call_id = str(item.get("call_id") or "")
-        if not call_id and itype in (
-            "function_call", "custom_tool_call", "shell_call", "apply_patch_call"
-        ):
-            continue  # nothing to answer: an output must name the call it pairs with
-        if itype in ("function_call", "custom_tool_call") and (itype, call_id) not in answered:
-            stubs.append(
-                _stub_caller(
-                    {"type": f"{itype}_output", "call_id": call_id, "output": _INTERRUPT_NOTE},
-                    item,
-                )
-            )
-        elif itype == "shell_call" and (itype, call_id) not in answered:
-            stubs.append(
-                _stub_caller(
-                    {
-                        "type": "shell_call_output",
-                        "call_id": call_id,
-                        "output": [
-                            {
-                                "stdout": "",
-                                "stderr": _INTERRUPT_NOTE,
-                                "outcome": {"type": "exit", "exit_code": _SIGINT_EXIT},
-                            }
-                        ],
-                    },
-                    item,
-                )
-            )
-        elif itype == "apply_patch_call" and (itype, call_id) not in answered:
-            stubs.append(_stub_caller(_patch_output(call_id, "failed", _INTERRUPT_NOTE), item))
-        elif itype == "mcp_approval_request" and item.get("id") is not None and item.get("id") not in approved:
-            stubs.append(
-                {
-                    "type": "mcp_approval_response",
-                    "approval_request_id": item["id"],
-                    "approve": False,
-                    "reason": _INTERRUPT_NOTE,
-                }
-            )
+        # a call with no id has nothing to answer: an output must name the call it pairs with
+        if itype in _CALL_TYPES and call_id and (itype, call_id) not in answered:
+            stubs.append(_stub_caller(_answer(itype, call_id, _INTERRUPT_NOTE, SIGINT_EXIT), item))
     return stubs
+
+
+def _answer(itype: str, ident: str, note: str, exit_code: int) -> dict:
+    """The output answering a call of itype that produced none of its own; ident is the call id, or an MCP request's own id."""
+    if itype == "shell_call":
+        return {
+            "type": "shell_call_output",
+            "call_id": ident,
+            "output": [{"stdout": "", "stderr": note, "outcome": {"type": "exit", "exit_code": exit_code}}],
+        }
+    if itype == "apply_patch_call":
+        return _patch_output(ident, "failed", note)
+    if itype == "mcp_approval_request":
+        return {"type": "mcp_approval_response", "approval_request_id": ident, "approve": False, "reason": note}
+    return {"type": f"{itype}_output", "call_id": ident, "output": note}
+
+
+def _failed(item, note: str) -> dict:
+    """The answer for a call whose executor raised, exit 1 being the conventional generic failure."""
+    if item.type == "mcp_approval_request":
+        return _answer(item.type, item.id, note, 1)
+    return _with_caller(_answer(item.type, item.call_id, note, 1), item)
 
 
 def ephemeral_call_ids(work: list) -> set[str]:
@@ -137,13 +129,22 @@ def ephemeral_call_ids(work: list) -> set[str]:
     }
 
 
-def execute_all(work: list, settings: Settings) -> list[dict]:
-    return [_execute(item, settings) for item in work]
+def execute_all(work: list, settings: Settings, done: list[dict]) -> None:
+    """Answers the work in order into done, each output appended as it exists, so an interrupt keeps every finished one."""
+    for item in work:
+        try:
+            output = _execute(item, settings)
+        except Exception as exc:
+            # errors are values: a crashed executor answers its own call and the rest still run
+            ui.ensure_line_start()
+            ui.warn(f"{item.type} failed: {type(exc).__name__}: {exc}")
+            output = _failed(item, f"error: {type(exc).__name__}: {exc}")
+        done.append(output)
 
 
 def _execute(item, settings: Settings) -> dict:
     if item.type == "function_call":
-        return _with_caller(_function_call(item), item)
+        return _with_caller(_function_call(item, settings), item)
     if item.type == "custom_tool_call":
         return _with_caller(_custom_tool_call(item, settings), item)
     if item.type == "shell_call":
@@ -155,9 +156,12 @@ def _execute(item, settings: Settings) -> dict:
     raise ValueError(f"no executor for item type {item.type!r}")
 
 
-def _function_call(item) -> dict:
+def _function_call(item, settings: Settings) -> dict:
     ui.status(_call_label(item))
-    if usertools.handles(item.name):
+    question = builtin_tools.approval(item.name, item.arguments)
+    if question is not None and not ui.confirm(question, settings.yes or settings.auto):
+        output = f"user declined this {item.name} call"
+    elif usertools.handles(item.name):
         output = usertools.dispatch(item.name, item.arguments)
     else:
         output = builtin_tools.call_function(item.name, item.arguments)
@@ -178,10 +182,12 @@ def _function_call(item) -> dict:
 
 
 def _call_label(item) -> str:
-    """Human-readable status line; memory tools get friendlier phrasing."""
+    """Human-readable status line; memory tools get friendlier phrasing, and arguments of any shape still label."""
     try:
         args = json.loads(item.arguments or "{}")
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
+        args = {}
+    if not isinstance(args, dict):
         args = {}
     if item.name == "save_memory" and "content" in args:
         target = "core memory" if args.get("core") else "memory"
@@ -191,8 +197,8 @@ def _call_label(item) -> str:
         return label
     if item.name == "search_memory" and "query" in args:
         return f"memory ? {args['query']}"
-    if item.name == "fetch_news" and args.get("categories"):
-        return f"fetching feeds: {', '.join(args['categories'])}"
+    if item.name == "fetch_news" and isinstance(args.get("categories"), list) and args["categories"]:
+        return f"fetching feeds: {', '.join(map(str, args['categories']))}"
     if item.name == "create_tool" and "name" in args:
         return f"tool creation requested: {args['name']}"
     return f"{item.name}({item.arguments})"
@@ -200,9 +206,10 @@ def _call_label(item) -> str:
 
 def _custom_tool_call(item, settings: Settings) -> dict:
     if item.name == "run_python":
-        ui.show_block(item.input, "python")
+        code = builtin_tools.python_source(item.input)
+        ui.show_block(code, "python")
         if ui.confirm("run this Python script?", settings.yes or settings.auto):
-            output = builtin_tools.run_python(item.input)
+            output = builtin_tools.run_python(code)
         else:
             output = "user declined to run this script"
     else:
@@ -216,12 +223,18 @@ def _shell_call(item, settings: Settings) -> dict:
     timeout_ms = getattr(action, "timeout_ms", None)
     max_len = getattr(action, "max_output_length", None)
 
+    result: dict = {"type": "shell_call_output", "call_id": item.call_id, "output": []}
+    if max_len is not None:
+        result["max_output_length"] = max_len
+    if not commands:
+        return result  # nothing to run, so nothing to approve, and an empty list answers it
+
     ui.show_block("\n".join(commands), "shell")
     decision = ui.confirm_shell(
         f"run {len(commands)} shell command(s)?", settings.yes, settings.auto
     )
 
-    entries: list[dict] = []
+    entries: list[dict] = result["output"]
     if decision == "no":
         # exit 1, the conventional generic failure; the message says why
         entries.append(
@@ -235,26 +248,25 @@ def _shell_call(item, settings: Settings) -> dict:
         job = jobs.start(commands, settings.out_dir)
         ui.status(f"job {job.id} started in background (log: {job.log_path})")
         note = (
-            f"user backgrounded these commands as job {job.id}; they run "
-            "sequentially, detached, with all output in a log. Call check_job "
-            f"with job_id={job.id} for status and output; do not assume they "
-            "finished."
+            f"these commands went to the background as job {job.id}; they run in "
+            "order, each in its own shell, detached, with all output in a log. Call "
+            f"check_job with job_id={job.id} for status and output; do not assume "
+            "they finished."
         )
-        entries = [
+        entries.extend(
             {
                 "stdout": note if i == 0 else "",
                 "stderr": "",
                 "outcome": {"type": "exit", "exit_code": 0},
             }
             for i in range(len(commands))
-        ]
-    else:
-        # timeout_ms is a real bound at 0, not "unset": only None means no deadline
-        budget = (
-            dt.timedelta(milliseconds=timeout_ms).total_seconds()
-            if timeout_ms is not None
-            else None
         )
+    else:
+        # timeout_ms is a real bound at 0, not "unset": only None means no deadline; one past float range is none either
+        try:
+            budget = timeout_ms / 1000 if timeout_ms is not None else None
+        except OverflowError:
+            budget = None
         deadline = time.monotonic() + budget if budget is not None else None
         interrupted = False
         settings.out_dir.mkdir(parents=True, exist_ok=True)  # the commands run in it
@@ -268,7 +280,7 @@ def _shell_call(item, settings: Settings) -> dict:
                     }
                 )
                 continue
-            remaining = deadline - time.monotonic() if deadline else None
+            remaining = deadline - time.monotonic() if deadline is not None else None
             if remaining is not None and remaining <= 0:
                 entries.append({"stdout": "", "stderr": "", "outcome": {"type": "timeout"}})
                 continue
@@ -278,15 +290,11 @@ def _shell_call(item, settings: Settings) -> dict:
             )
             stdout, stderr = _truncate_pair(stdout, stderr, max_len)
             entries.append({"stdout": stdout, "stderr": stderr, "outcome": outcome})
-
-    result: dict = {"type": "shell_call_output", "call_id": item.call_id, "output": entries}
-    if max_len is not None:
-        result["max_output_length"] = max_len
     return result
 
 
 class _Stream:
-    """One pipe of a command, teed live and captured up to the model's own max_output_length, read non-blocking."""
+    """One pipe of a command, teed live and captured up to a limit, read non-blocking."""
 
     def __init__(self, pipe, capture_limit: int | None) -> None:
         self._pipe = pipe
@@ -328,22 +336,13 @@ class _Stream:
         if self._limit is None:
             self._parts.append(text)
             return
-        if self._captured >= self._limit:
-            return
         room = self._limit - self._captured
-        self._parts.append(text[:room])
-        self._captured += min(len(text), room)
-        if self._captured >= self._limit:
-            self._parts.append(
-                f"\n[max_output_length reached at {self._limit:,} characters;"
-                " the terminal saw the rest]\n"
-            )
+        if room > 0:
+            self._parts.append(text[:room])
+            self._captured += min(len(text), room)
 
     def note(self, text: str) -> None:
         self._parts.append(text)
-
-    def close(self) -> None:
-        self._pipe.close()
 
     def finish(self) -> str:
         self._absorb(self._decoder.decode(b"", final=True))
@@ -360,83 +359,116 @@ def _run_live(
     proc = subprocess.Popen(
         cmd,
         shell=True,
+        stdin=subprocess.DEVNULL,  # the terminal's input is the user's; a command reading it would steal keystrokes
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=True,  # its own process group, so _kill reaps children too
         cwd=cwd,
     )
-    out = _Stream(proc.stdout, capture_limit)
-    err = _Stream(proc.stderr, capture_limit)
+    try:
+        return _watch(proc, timeout_s, capture_limit)
+    except BaseException:
+        _kill(proc)  # whatever broke the watch, the command does not outlive it
+        raise
+    finally:
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                pipe.close()
+
+
+def _watch(
+    proc: subprocess.Popen, timeout_s: float | None, capture_limit: int | None
+) -> tuple[str, str, dict, bool]:
+    """Tees and captures proc's output until it exits, its deadline passes, or Ctrl+C kills it."""
+    # one past the model's bound, so a capture that was cut shows as overflow when _truncate_pair fits the pair
+    limit = None if capture_limit is None else capture_limit + 1
+    out = _Stream(proc.stdout, limit)
+    err = _Stream(proc.stderr, limit)
     # readable once wait() returns: reads follow the command's exit, never EOF, which a grandchild holding the pipe withholds
     exited_r, exited_w = os.pipe()
-
-    def _signal_exit() -> None:
-        try:
-            proc.wait()
-            os.write(exited_w, b"\0")
-        except OSError:
-            pass
-        finally:
-            os.close(exited_w)
-
-    threading.Thread(target=_signal_exit, daemon=True).start()
-
+    started = False
     selector = selectors.DefaultSelector()
-    selector.register(out.fd, selectors.EVENT_READ, out)
-    selector.register(err.fd, selectors.EVENT_READ, err)
-    selector.register(exited_r, selectors.EVENT_READ, None)
-
     interrupted = False
-    deadline = time.monotonic() + timeout_s if timeout_s is not None else None
+    outcome: dict = {}
     try:
-        while True:
-            wait = None if deadline is None else max(0.0, deadline - time.monotonic())
-            ready = selector.select(wait)
-            if not ready:  # reachable only with a deadline, and only once it passed
-                _kill(proc)
-                outcome: dict = {"type": "timeout"}
-                break
-            for key, _ in ready:
-                if key.data is not None:
-                    key.data.read_available(io.DEFAULT_BUFFER_SIZE)
-            if any(key.data is None for key, _ in ready):
-                outcome = {"type": "exit", "exit_code": proc.returncode}
-                break
-    except KeyboardInterrupt:
-        _kill(proc)
-        interrupted = True
-        err.note("[interrupted by user]\n")
-        outcome = {"type": "exit", "exit_code": _SIGINT_EXIT}
+
+        def _signal_exit() -> None:
+            try:
+                proc.wait()
+                os.write(exited_w, b"\0")
+            except OSError:
+                pass
+            finally:
+                os.close(exited_w)
+
+        threading.Thread(target=_signal_exit, daemon=True).start()
+        started = True
+        selector.register(out.fd, selectors.EVENT_READ, out)
+        selector.register(err.fd, selectors.EVENT_READ, err)
+        selector.register(exited_r, selectors.EVENT_READ, None)
+        deadline = time.monotonic() + timeout_s if timeout_s is not None else None
+        try:
+            while True:
+                wait = None if deadline is None else max(0.0, deadline - time.monotonic())
+                ready = selector.select(wait)
+                for key, _ in ready:
+                    if key.data is not None:
+                        key.data.read_available(io.DEFAULT_BUFFER_SIZE)
+                if any(key.data is None for key, _ in ready):
+                    outcome = {"type": "exit", "exit_code": jobs.shell_status(proc.wait())}
+                    break
+                # checked every pass, not only on a quiet one: a command that never stops printing still meets its deadline
+                if deadline is not None and time.monotonic() >= deadline:
+                    _kill(proc)
+                    outcome = {"type": "timeout"}
+                    break
+        except KeyboardInterrupt:
+            _kill(proc)
+            interrupted = True
+            err.note("[interrupted by user]\n")
+            outcome = {"type": "exit", "exit_code": SIGINT_EXIT}
     finally:
+        if not started:
+            os.close(exited_w)
         selector.close()
         out.read_available()  # exactly what the command left behind, then stop
         err.read_available()
         os.close(exited_r)
-        out.close()
-        err.close()
     ui.ensure_line_start()
     return out.finish(), err.finish(), outcome, interrupted
 
 
 def _kill(proc: subprocess.Popen) -> None:
     try:
-        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        # its own session made it a group leader, so the pid names the group even after the leader was reaped
+        os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass
     proc.wait()
 
 
 def _truncate_pair(stdout: str, stderr: str, max_len: int | None) -> tuple[str, str]:
-    """Caps combined stdout+stderr at the remaining budget, stdout first."""
+    """Fits stdout+stderr, stdout first, in max_output_length, a note inside the budget saying the rest was cut."""
     if max_len is None or len(stdout) + len(stderr) <= max_len:
         return stdout, stderr
-    max_len = max(0, max_len)  # a negative budget must truncate, never end-slice
-    stdout = stdout[:max_len]
-    return stdout, stderr[: max_len - len(stdout)]
+    budget = max(0, max_len)  # a negative budget must truncate, never end-slice
+    note = f"\n[max_output_length={max_len:,} reached; the terminal showed the rest]"
+    if len(note) <= budget:  # the model reads a cut it is not told of as the whole output
+        budget -= len(note)
+    else:
+        note = ""
+    out = stdout[:budget]
+    err = stderr[: budget - len(out)]
+    if len(out) == len(stdout):
+        err += note
+    else:
+        out += note
+    return out, err
 
 
 def _write_atomic(path: Path, text: str) -> None:
-    """Same-directory temp file plus rename, so a crash never truncates; an update keeps its mode, a create gets open()'s."""
+    """Synced same-directory temp file renamed over a symlink's target, an update keeping its mode; the new inode leaves hard links and xattrs behind."""
+    path = path.resolve()
     try:
         # rwx bits only: S_IMODE would carry setuid, setgid and sticky across a rewrite by model-authored text
         mode = path.stat().st_mode & _PERMISSION_BITS
@@ -446,8 +478,11 @@ def _write_atomic(path: Path, text: str) -> None:
         mode = _OPEN_CREATION_MODE & ~umask
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        # newline="" writes the text's own line endings, so a CRLF file stays CRLF
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:
@@ -460,27 +495,27 @@ def _write_atomic(path: Path, text: str) -> None:
 
 def _apply_patch_call(item, settings: Settings) -> dict:
     op = item.operation
-    path = Path(op.path).expanduser()
-    if not path.is_absolute():
-        path = settings.out_dir / path  # generated files land in the output folder
     title = f"apply_patch {op.type} {op.path}"
     ui.show_block(getattr(op, "diff", "") or "(no diff: delete)", title)
 
     if not ui.confirm(f"{op.type} {op.path}?", settings.yes or settings.auto):
         return _patch_output(item.call_id, "failed", "user declined the patch")
     try:
+        # the one resolver read_file uses too: generated files land in the output folder
+        path = builtin_tools.resolve_path(op.path)
         if op.type == "create_file":
             path.parent.mkdir(parents=True, exist_ok=True)
             _write_atomic(path, apply_patch.apply_create(op.diff))
         elif op.type == "update_file":
-            original = path.read_text(encoding="utf-8")
+            # bytes, decoded without newline translation, so the file's own line endings reach the engine
+            original = path.read_bytes().decode("utf-8")
             _write_atomic(path, apply_patch.apply_update(original, op.diff))
         elif op.type == "delete_file":
             path.unlink()
         else:
             return _patch_output(item.call_id, "failed", f"unknown operation {op.type!r}")
-    except (OSError, ValueError, apply_patch.PatchError) as exc:
-        # ValueError covers UnicodeDecodeError: a non-UTF-8 target is a failed patch, not a crash read as an interrupt
+    except (OSError, ValueError, RuntimeError, apply_patch.PatchError) as exc:
+        # ValueError covers UnicodeDecodeError, RuntimeError an unknown ~user: a failed patch, never a crash read as an interrupt
         return _patch_output(item.call_id, "failed", f"{type(exc).__name__}: {exc}")
     ui.status(f"{op.type} applied to {op.path}")
     return _patch_output(item.call_id, "completed", f"{op.type} applied to {op.path}")
@@ -498,7 +533,7 @@ def _patch_output(call_id: str, status: str, output: str) -> dict:
 def _mcp_approval(item, settings: Settings) -> dict:
     try:
         args = json.dumps(json.loads(item.arguments), indent=2)
-    except (json.JSONDecodeError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         args = str(item.arguments)
     ui.show_block(args, f"MCP {item.server_label} -> {item.name}")
     approve = ui.confirm(

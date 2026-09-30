@@ -4,22 +4,49 @@ import SwiftUI
 /// The conversation: one view per thing minx shows, in the order it showed it.
 struct ChatView: View {
     @EnvironmentObject private var session: Session
+    @StateObject private var atEnd = Local(true)
     var onShowStderr: () -> Void
 
+    private static let end = "end"
+
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: Layout.rowSpacing) {
-                ForEach(session.rows) { row in
-                    RowView(row: row, onShowStderr: onShowStderr)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Layout.rowSpacing) {
+                    ForEach(session.rows) { row in
+                        RowView(row: row, onShowStderr: onShowStderr)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    // on screen while the view sits at the end, gone once the reader scrolls back
+                    Color.clear
+                        .frame(height: 1)
+                        .id(Self.end)
+                        .onAppear { atEnd.value = true }
+                        .onDisappear { atEnd.value = false }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 18)
+                .frame(maxWidth: Layout.columnWidth, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+            .defaultScrollAnchor(.bottom)
+            .overlay(alignment: .bottomTrailing) {
+                if !atEnd.value {
+                    Button { scrollToEnd(proxy) } label: {
+                        Image(systemName: "arrow.down")
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.circle)
+                    .padding(18)  // the GTK window's jump button margin
+                    .help("Scroll to the end")
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 18)
-            .frame(maxWidth: Layout.columnWidth, alignment: .leading)
-            .frame(maxWidth: .infinity)
+            .onChange(of: session.sent) { _, _ in scrollToEnd(proxy) }
         }
-        .defaultScrollAnchor(.bottom)
+    }
+
+    private func scrollToEnd(_ proxy: ScrollViewProxy) {
+        withAnimation { proxy.scrollTo(Self.end, anchor: .bottom) }
     }
 }
 
@@ -37,12 +64,15 @@ struct RowView: View {
             LineRow(kind: kind, text: text)
         case let .markdown(document, reasoning):
             if reasoning {
-                ReasoningRow(document: document)
+                ReasoningRow(document: document, expanded: Binding(
+                    get: { row.expanded },
+                    set: { session.setExpanded(row.id, $0) }
+                ))
             } else {
                 BlocksView(blocks: document.blocks)
             }
-        case let .code(language, text):
-            CodeCard(title: language.isEmpty ? "code interpreter" : language, code: text)
+        case let .code(text):
+            CodeCard(title: "code interpreter", code: text)
         case let .terminal(term):
             Text(term.text)
                 .font(fonts.smallMono)
@@ -88,7 +118,8 @@ struct UserRow: View {
                     .font(command ? fonts.mono : fonts.body)
                     .textSelection(.enabled)
                     .multilineTextAlignment(.leading)
-                ForEach(attachments, id: \.self) { path in
+                // by position: the same file attached twice is two attachments
+                ForEach(Array(attachments.enumerated()), id: \.offset) { _, path in
                     Label((path as NSString).lastPathComponent, systemImage: "paperclip")
                         .font(fonts.caption)
                         .help(path)
@@ -151,11 +182,11 @@ struct LineRow: View {
 
 struct ReasoningRow: View {
     @Environment(\.fonts) private var fonts
-    @StateObject private var shown = Local(true)
     let document: MarkdownDocument
+    @Binding var expanded: Bool
 
     var body: some View {
-        DisclosureGroup(isExpanded: $shown.value) {
+        DisclosureGroup(isExpanded: $expanded) {
             BlocksView(blocks: document.blocks)
                 .foregroundStyle(.secondary)
                 .padding(.top, 4)
@@ -169,6 +200,7 @@ struct ReasoningRow: View {
 struct GateView: View {
     @EnvironmentObject private var session: Session
     @Environment(\.fonts) private var fonts
+    @StateObject private var picked = Local(false)
     let gate: Gate
 
     var body: some View {
@@ -183,14 +215,16 @@ struct GateView: View {
                     .font(fonts.caption)
                     .foregroundStyle(.secondary)
             } else {
+                // no default button: Return must never approve what runs on this machine
                 HStack(spacing: 6) {
                     ForEach(gate.choices, id: \.self) { choice in
                         Button(gate.label(choice)) {
+                            picked.value = true  // one answer per gate; minx confirms it
                             session.answer(gate: gate.id, value: choice)
                         }
-                        .keyboardShortcut(choice == "yes" ? .defaultAction : nil)
                     }
                 }
+                .disabled(picked.value)
             }
         }
         .padding(.horizontal, 12)
@@ -206,15 +240,15 @@ struct ShellRowView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                if run.outcome == nil {
+                if !run.finished {
                     ProgressView().controlSize(.small)
                 }
                 Text("$ \(run.command)")
                     .font(fonts.mono)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if let outcome = run.outcome {
-                    Text(outcome.text(interrupted: run.interrupted))
+                if let ending = run.ending {
+                    Text(ending)
                         .font(fonts.caption)
                         .foregroundStyle(.secondary)
                 }

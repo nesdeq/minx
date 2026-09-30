@@ -300,6 +300,20 @@ def test_wrap_word_at_edge_emits_no_trailing_space():
     assert all(len(line) <= 2 for line in lines)
 
 
+def test_wide_characters_wrap_by_the_cells_they_take():
+    # each CJK character takes two terminal cells; counted as one, a line overruns the width and the terminal breaks it
+    lines = visible(_wrap("日本語 日本語 日本語 日本語\n", 14)).split("\n")
+    assert all(ui.cell_width(line) <= 14 for line in lines)
+    assert [line.rstrip() for line in lines[:2]] == ["日本語 日本語", "日本語 日本語"]
+
+
+def test_table_columns_align_by_cells_not_code_points():
+    lines = visible(render("| 名前 | n |\n|---|---|\n| apple | 1 |\n")).splitlines()
+    # both cells span five columns: 名前 is two wide characters plus one pad
+    assert lines[0] == "名前  │ n"
+    assert lines[2] == "apple │ 1"
+
+
 def test_table_renders_aligned_columns():
     out = render("| Name | Qty |\n|---|---|\n| apple | 1 |\n| kiwi | 22 |\nafter\n")
     lines = visible(out).splitlines()

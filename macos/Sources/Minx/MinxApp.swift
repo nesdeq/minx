@@ -18,9 +18,10 @@ struct MinxApp: App {
                 .environmentObject(session)
                 .environment(\.fonts, Fonts(scale: textScale))
                 .frame(minWidth: 520, minHeight: 400)
+                .background(WindowReader { delegate.guardClose($0) })
                 .onAppear {
                     delegate.adopt(session)
-                    session.start()
+                    session.launch()
                 }
         }
         .defaultSize(Layout.window)
@@ -53,9 +54,10 @@ struct MinxApp: App {
                 Button("minx Commands") { session.run(Command.help, origin: .menu) }
                 Button("minx Stderr") { sheet.value = .diagnostics }
                 Divider()
+                // Esc in a sheet closes the sheet, so Stop leaves the key alone while one is open
                 Button("Stop") { session.stop() }
                     .keyboardShortcut(.escape, modifiers: [])
-                    .disabled(!session.busy)
+                    .disabled(!session.busy || sheet.value != nil || session.needsKey)
             }
             CommandGroup(after: .toolbar) {
                 Button("Zoom In") { textScale = Zoom.snap(textScale + Zoom.step) }
@@ -78,13 +80,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var session: Session?
     private var lock: Int32 = -1
     private var terminating = false
+    private var closeGuard: CloseGuard?  // the window holds its delegate weakly, so the guard lives here
     static let activate = Notification.Name("local.minx.activate")
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         signal(SIGPIPE, SIG_IGN)  // a dead reader is an error at the write, not a signal
         NSApp.setActivationPolicy(.regular)
         guard claim() else {
-            FileHandle.standardError.write(Data(
+            try? FileHandle.standardError.write(contentsOf: Data(
                 "minx is already running: its window comes forward and these switches are ignored\n"
                     .utf8))
             DistributedNotificationCenter.default().postNotificationName(
@@ -127,19 +130,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             session.confirmQuit = true
             return .terminateCancel
         }
+        session.confirmedQuit = false  // spent on this quit, so a later one asks again
         terminating = true
         session.shutDown()
         return .terminateLater
     }
 
-    /// One window per machine, because one memory store takes one writer.
+    /// Routes the window's close button into the quit flow, so minx finishes in view instead of behind a closed window.
+    @MainActor
+    func guardClose(_ window: NSWindow) {
+        guard !(window.delegate is CloseGuard) else { return }
+        let guarded = CloseGuard(original: window.delegate) { [weak self] in
+            guard let session = self?.session, session.running else { return true }
+            NSApp.terminate(nil)
+            return false  // the window stays, showing the confirmation or minx closing, until minx exits
+        }
+        closeGuard = guarded
+        window.delegate = guarded
+    }
+
+    /// One window per user, because one memory store takes one writer.
     private func claim() -> Bool {
         let support = FileManager.default.urls(for: .applicationSupportDirectory,
                                                in: .userDomainMask).first
         guard let directory = support?.appendingPathComponent("minx") else { return true }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let path = directory.appendingPathComponent("instance.lock").path
-        let descriptor = open(path, O_CREAT | O_RDWR, 0o644)
+        let descriptor = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o644)  // held for the app's life, never by what it spawns
         guard descriptor >= 0 else { return true }  // nowhere to lock: let the session decide
         guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
             close(descriptor)
@@ -162,6 +179,14 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if let mismatch = session.mismatch {
+                Text(mismatch)
+                    .font(fonts.caption)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.orange.opacity(0.18))
+            }
             if let banner = session.banner {
                 HStack {
                     Text(banner).font(fonts.caption)
@@ -215,7 +240,8 @@ struct ContentView: View {
             case .about: AboutDialog().environmentObject(session)
             }
         }
-        .sheet(isPresented: $session.needsKey) { apiKey }
+        // a dismissed key sheet would leave the start page spinning with nothing to wait for
+        .sheet(isPresented: $session.needsKey) { apiKey.interactiveDismissDisabled() }
         .alert("Stop and quit?", isPresented: $session.confirmQuit) {
             Button("Cancel", role: .cancel) {}
             Button("Quit", role: .destructive) {
@@ -235,8 +261,9 @@ struct ContentView: View {
                     .padding(.bottom, 90)
                     .transition(.opacity)
                     .task(id: toast.id) {
-                        try? await Task.sleep(for: .seconds(3))
-                        session.toast = nil
+                        // a newer toast cancels this task; only an uncancelled one clears, and only its own toast
+                        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                        if session.toast?.id == toast.id { session.toast = nil }
                     }
             }
         }
@@ -296,7 +323,7 @@ struct ContentView: View {
                 ProgressView()
                 Text("Closing minx").font(fonts.emphasis)
                 Text(session.closingNote).font(fonts.caption).foregroundStyle(.secondary)
-                Button("Abandon Memory Writes", role: .destructive) {
+                Button(session.abandoned ? "Force Quit" : "Abandon Memory Writes", role: .destructive) {
                     session.abandonMemoryWrites()
                 }
             }
@@ -331,18 +358,85 @@ struct ContentView: View {
     }
 
     private func load(_ providers: [NSItemProvider]) {
-        var paths: [String] = []
+        let found = Found()
         let group = DispatchGroup()
         for provider in providers {
             group.enter()
             _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                if let url, url.isFileURL { paths.append(url.path) }
+                if let url, url.isFileURL { found.add(url.path) }
                 group.leave()
             }
         }
         group.notify(queue: .main) {
+            let paths = found.paths
             guard !paths.isEmpty else { return }
             session.attach(paths.sorted())
         }
+    }
+}
+
+/// Paths a drop's providers hand back, from callbacks on any thread, taken one at a time.
+private final class Found: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String] = []
+
+    func add(_ path: String) {
+        lock.lock()
+        items.append(path)
+        lock.unlock()
+    }
+
+    var paths: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return items
+    }
+}
+
+/// Hands over the window a view lands in, the one way to reach the window SwiftUI makes.
+struct WindowReader: NSViewRepresentable {
+    let found: (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> NSView { Probe(found: found) }
+
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    final class Probe: NSView {
+        let found: (NSWindow) -> Void
+
+        init(found: @escaping (NSWindow) -> Void) {
+            self.found = found
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { found(window) }
+        }
+    }
+}
+
+/// The window's delegate for its close button, handing everything else to the delegate SwiftUI set.
+final class CloseGuard: NSObject, NSWindowDelegate {
+    private weak var original: NSWindowDelegate?
+    private let mayClose: () -> Bool
+
+    init(original: NSWindowDelegate?, mayClose: @escaping () -> Bool) {
+        self.original = original
+        self.mayClose = mayClose
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        mayClose() && (original?.windowShouldClose?(sender) ?? true)
+    }
+
+    override func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || (original?.responds(to: selector) ?? false)
+    }
+
+    override func forwardingTarget(for selector: Selector!) -> Any? {
+        original?.responds(to: selector) == true ? original : super.forwardingTarget(for: selector)
     }
 }

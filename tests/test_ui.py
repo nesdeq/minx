@@ -36,6 +36,26 @@ def test_hard_wrapped_short_url_or_no_width_stays_whole():
     assert ui._hard_wrapped(url, None, "  ") == [url]
 
 
+def test_cell_width_counts_terminal_columns():
+    assert ui.cell_width("abc") == 3
+    assert ui.cell_width("日本") == 4        # East Asian wide
+    assert ui.cell_width(chr(0xFF71)) == 1                 # halfwidth katakana
+    assert ui.cell_width("e" + chr(0x301)) == 1            # a combining accent takes no cell
+    assert ui.cell_width("a" + chr(0x200B) + "b") == 2     # nor does a format character
+
+
+def test_titles_wrap_by_cells():
+    lines = ui._wrapped_lines("日本語 日本語 日本語", 14, "  [1] ", "      ")
+    assert lines == ["  [1] 日本語", "      日本語", "      日本語"]
+    assert all(ui.cell_width(line) <= 14 for line in lines)
+
+
+def test_a_wide_url_chunks_by_cells():
+    chunks = ui._hard_wrapped("https://例え.jp/" + "日" * 20, 20, "    ")
+    assert all(ui.cell_width(chunk) <= 16 for chunk in chunks)
+    assert "".join(chunks) == "https://例え.jp/" + "日" * 20
+
+
 def test_print_citations_hangs_every_url_row_under_the_first(monkeypatch, capsys):
     monkeypatch.setattr(ui, "wrap_width", lambda: 30)
     url = "https://example.com/" + "x" * 40
@@ -186,11 +206,37 @@ def test_line_helpers_strip_escape_sequences(capsys):
     assert "s[2Js" in out and "i[2Ji" in out and "w[2Jw" in out and "e[2Je" in out
 
 
-def test_show_block_strips_body_and_title(capsys):
+def test_show_block_reveals_what_would_hide_in_body_and_title(capsys):
     ui.show_block("body\x1b[8mhidden", "title\x1b[2J")
     out = capsys.readouterr().out
     assert "\x1b[8m" not in out and "\x1b[2J" not in out
-    assert "body[8mhidden" in out  # what the user reviews is the real bytes
+    assert "body\\x1b[8mhidden" in out and "title\\x1b[2J" in out  # the user sees there was an escape
+
+
+def test_a_carriage_return_cannot_hide_code_in_an_approval(capsys):
+    # the terminal returns to column 0 at a CR, so "rm -rf ~" would be overprinted by the harmless tail
+    ui.show_block("rm -rf ~ #\rls -la", "shell")
+    out = capsys.readouterr().out
+    assert "\r" not in out
+    assert "rm -rf ~ #\\rls -la" in out
+
+
+def test_reveal_controls_escapes_every_hidden_character_and_keeps_the_rest():
+    hidden = ("\x00", "\x1b", "\x7f", "\x85", "\x9b", chr(0x200B), chr(0x202E), chr(0x2066),
+              chr(0xFEFF), chr(0xE0041), chr(0x2028), chr(0x2029), "\r")
+    for ch in hidden:
+        revealed = ui.reveal_controls(f"a{ch}b")
+        assert ch not in revealed and revealed.startswith("a\\") and revealed.endswith("b"), hex(ord(ch))
+    assert ui.reveal_controls("tab\tnewline\n日本") == "tab\tnewline\n日本"
+
+
+def test_a_gate_prompt_is_stripped_before_the_terminal_sees_it(monkeypatch):
+    # the prompt names a model-chosen path; an escape there would redraw the line the user answers
+    asked = []
+    monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or "n")
+    monkeypatch.setattr(ui, "_color", False)
+    assert ui.confirm("update_file evil\x1b[2K.txt?") is False
+    assert asked == ["update_file evil[2K.txt? [y/N] "]
 
 
 def test_print_citations_strip_web_controlled_fields(capsys):

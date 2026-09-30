@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import shlex
+import signal
+import stat
 import subprocess
 import threading
 import time
@@ -26,21 +30,41 @@ _jobs: dict[int, Job] = {}
 _next_id = 1
 _lock = threading.Lock()
 
+# rw for the owner alone: a job log holds whatever its commands printed
+_LOG_MODE = stat.S_IRUSR | stat.S_IWUSR
+
+
+def shell_status(returncode: int) -> int:
+    """A returncode as the shell reports it: a death by signal N is 128+N, never Popen's -N."""
+    return 128 - returncode if returncode < 0 else returncode
+
+
+def _new_log(jobs_dir: Path, job_id: int) -> tuple[Path, int]:
+    """Creates this job's log exclusively, under the first name no earlier session's job holds."""
+    n = 1
+    while True:
+        path = jobs_dir / (f"job-{job_id}.log" if n == 1 else f"job-{job_id}-{n}.log")
+        try:
+            return path, os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _LOG_MODE)
+        except FileExistsError:
+            n += 1
+
 
 def start(commands: list[str], out_dir: Path) -> Job:
-    """Launches the commands sequentially as one detached job."""
+    """Launches the commands in order as one detached job, each in its own shell as the foreground runs them."""
     global _next_id
     jobs_dir = out_dir / "jobs"
     jobs_dir.mkdir(parents=True, exist_ok=True)
     with _lock:
         job_id = _next_id
         _next_id += 1
-    log_path = jobs_dir / f"job-{job_id}.log"
-    log = log_path.open("wb")
+    log_path, fd = _new_log(jobs_dir, job_id)
+    log = os.fdopen(fd, "wb")
     try:
         proc = subprocess.Popen(
-            "\n".join(commands),
+            "\n".join(f"/bin/sh -c {shlex.quote(command)}" for command in commands),
             shell=True,
+            stdin=subprocess.DEVNULL,  # detached from the terminal, so it can never read the user's keystrokes
             stdout=log,
             stderr=subprocess.STDOUT,
             start_new_session=True,  # detached: REPL Ctrl+C and minx exit leave it running
@@ -58,11 +82,22 @@ def start(commands: list[str], out_dir: Path) -> Job:
 
 
 def _reap(job: Job, log) -> None:
-    code = job.proc.wait()
+    code = shell_status(job.proc.wait())
     log.close()
-    # one statement: describe() reads both and must never see one set without the other
+    # finished lands before exit_code, and describe() reads exit_code first, so it never sees a code without its end time
     job.finished, job.exit_code = time.monotonic(), code
     ui.status(f"job {job.id} finished (exit {code}); /jobs {job.id} for the log")
+
+
+def stop(job: Job) -> bool:
+    """Sends SIGTERM to the job's whole process group; False when it had already finished."""
+    if job.exit_code is not None:
+        return False
+    try:
+        os.killpg(job.proc.pid, signal.SIGTERM)  # its own session, so the group id is its pid
+    except ProcessLookupError:
+        return False
+    return True
 
 
 def get(job_id: int) -> Job | None:
@@ -90,3 +125,49 @@ def read_log(job: Job) -> str:
             return fh.read().decode("utf-8", errors="replace")
     except FileNotFoundError:  # the reaper may not have created it yet
         return ""
+
+
+TOOL: dict = {
+    "type": "function",
+    "name": "check_job",
+    "description": (
+        "Status and output of a background shell job, one a shell call was sent to "
+        "the background as. Returns whether it is still running, its exit code, and "
+        "the log."
+    ),
+    "strict": True,
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "job_id": {"type": "integer", "description": "The job number."},
+            "max_output_length": {
+                "type": ["integer", "null"],
+                "description": "Return only the last N characters of the log; null returns all of it.",
+            },
+        },
+        "required": ["job_id", "max_output_length"],
+        "additionalProperties": False,
+    },
+}
+
+
+def run(args: dict) -> str:
+    job = get(args["job_id"])
+    if job is None:
+        return f"error: no job {args['job_id']}"
+    log = read_log(job)
+    cap = args.get("max_output_length")  # the model's own bound, the only one there is
+    note = ""
+    if cap is not None:
+        if cap <= 0:  # cap 0 means none, not log[-0:]==all
+            note = f"\n[max_output_length={cap} suppressed {len(log):,} characters]"
+            log = ""
+        elif len(log) > cap:
+            note = f"\n[showing the last {cap:,} of {len(log):,} characters]"
+            log = log[-cap:]
+    body = log or ("" if note else "(no output yet)")
+    return (
+        f"job {job.id}: {describe(job)}\n"
+        f"commands: {'; '.join(job.commands)}\n"
+        f"output:{note}\n{body}"
+    )
