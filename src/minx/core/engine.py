@@ -36,6 +36,7 @@ class Repl:
     last_context_tokens: int = 0  # total_tokens of the latest response; arms auto-compaction
     compact_pending: bool = False  # set by a mid-turn overflow; forces compaction between turns
     saved: Saved | None = None  # where slash commands save settings; None keeps them to this session
+    ephemeral_ids: set[str] = field(default_factory=set)  # call ids of ephemeral outputs the next clean finish evicts
 
 
 def instructions(settings: Settings) -> str:
@@ -178,7 +179,7 @@ def _is_context_overflow(exc: APIStatusError) -> bool:
 
 
 def compact_history(repl: Repl) -> tuple[int, int, int]:
-    """Replaces the history with its server-side compaction; returns (items before, items after, tokens used)."""
+    """Replaces the history with its server-side compaction, counted in the session usage; returns (items before, items after, tokens used)."""
     before = len(repl.state.history)
     result = repl.client.responses.compact(
         model=repl.settings.model,
@@ -187,6 +188,7 @@ def compact_history(repl: Repl) -> tuple[int, int, int]:
         prompt_cache_key=repl.settings.cache_key,
         prompt_cache_retention=repl.settings.cache_retention,
     )
+    repl.usage.add(result.usage, repl.settings.model, 0, 0)
     repl.state.history = history_items(result.output)
     repl.last_context_tokens = 0  # unknown until the next response reports usage
     return before, len(repl.state.history), result.usage.total_tokens
@@ -265,7 +267,7 @@ def _reply_text(final) -> str:
 
 
 def run_turn(repl: Repl, pending: list[dict]) -> bool:
-    """Runs one turn and says whether it finished; one that ends early is preserved, not erased, its dangling calls stubbed so the thread stays valid."""
+    """Runs one turn and says whether it finished; one that ends early is preserved, its dangling calls stubbed so the thread stays valid, except a message the API cannot take, which is not kept."""
     client, settings, state = repl.client, repl.settings, repl.state
     turn_user_text = _user_text(pending)
     committed = False
@@ -274,7 +276,6 @@ def run_turn(repl: Repl, pending: list[dict]) -> bool:
     tool_round = False
     stream = None
     overflow_retried = False
-    ephemeral_ids: set[str] = set()
     try:
         while True:
             request = build_request(settings, state, state.build_input(pending), tool_round)
@@ -300,9 +301,15 @@ def run_turn(repl: Repl, pending: list[dict]) -> bool:
                 if reactive and committed:
                     repl.compact_pending = True  # the finally preserves the turn first
                 elif overflow and overflow_retried:
-                    ui.warn("still over the context window after compaction; the message itself may be too large")
+                    # both this branch and the next run before any commit; kept, the oversized message would overflow every later request
+                    clean = True
+                    ui.warn(
+                        "still over the context window after compaction, so this message is not kept; "
+                        "send it in smaller parts, or /new starts a fresh thread"
+                    )
                 elif overflow and not state.history:
-                    ui.warn("this message alone exceeds the context window; send it in smaller parts")
+                    clean = True
+                    ui.warn("this message alone exceeds the context window, so it is not kept; send it in smaller parts")
                 elif overflow:
                     ui.warn("context window exceeded; /compact or /new can free space")
                 elif not committed and _blames_new_input(exc, len(state.history)):
@@ -317,7 +324,7 @@ def run_turn(repl: Repl, pending: list[dict]) -> bool:
             try:
                 final = events.render_stream(stream, ctx)
             except (APIError, httpx2.HTTPError) as exc:
-                # the SDK wraps in-band SSE errors only; transport failures during iteration arrive as httpx2 errors
+                # a transport failure during iteration arrives wrapped (APIConnectionError) or raw (httpx2), by SDK release; either ends the turn here
                 ui.ensure_line_start()
                 ui.error(f"stream failed: {exc}")
                 return False
@@ -335,12 +342,13 @@ def run_turn(repl: Repl, pending: list[dict]) -> bool:
                 stores.download_container_files(client, settings.out_dir, ctx.container_files)
 
             web_calls = sum(1 for i in final.output if i.type == "web_search_call")
-            repl.usage.add(final.usage, settings.model, web_calls, len(ctx.saved_images))
+            service_tier = getattr(final, "service_tier", None)
+            repl.usage.add(final.usage, settings.model, web_calls, len(ctx.saved_images), service_tier)
             if final.usage is not None:
                 repl.last_context_tokens = final.usage.total_tokens
             if settings.stats:
                 session_cost = repl.usage.cost if repl.usage.cost_complete else None
-                ui.print_usage(final.usage, settings.model, web_calls, session_cost)
+                ui.print_usage(final.usage, settings.model, web_calls, session_cost, service_tier)
 
             reply = _reply_text(final)
             if reply:
@@ -352,11 +360,12 @@ def run_turn(repl: Repl, pending: list[dict]) -> bool:
             if not work:
                 if turn_user_text and reply:
                     memory.auto_add(turn_user_text, reply)
-                if state.evict_ephemeral(ephemeral_ids):
+                if state.evict_ephemeral(repl.ephemeral_ids):
                     repl.last_context_tokens = 0
+                repl.ephemeral_ids.clear()
                 clean = True
                 return True
-            ephemeral_ids |= executors.ephemeral_call_ids(work)
+            repl.ephemeral_ids |= executors.ephemeral_call_ids(work)
             # outputs land here one by one, so an interrupt mid-batch keeps every one that finished
             pending = []
             pending_committed = False
@@ -373,14 +382,19 @@ def run_turn(repl: Repl, pending: list[dict]) -> bool:
         return False
     finally:
         if not clean:
-            _preserve_aborted_turn(state, pending, pending_committed)
+            _preserve_aborted_turn(repl, pending, pending_committed)
 
 
-def _preserve_aborted_turn(state, pending: list[dict], pending_committed: bool) -> None:
+def _preserve_aborted_turn(repl: Repl, pending: list[dict], pending_committed: bool) -> None:
     """Appends an aborted turn's uncommitted items and stubs every unanswered call, which the API rejects on the next request."""
+    history = repl.state.history
     if not pending_committed and pending:
-        state.history.extend(pending)
-    stubs = executors.interrupted_outputs(state.history)
+        history.extend(pending)
+    stubs = executors.interrupted_outputs(history)
     if stubs:
-        state.history.extend(stubs)
+        history.extend(stubs)
+        # a stubbed call produced no bulky output, and eviction would swap its interrupt note for a claim that one was dropped
+        repl.ephemeral_ids.difference_update(
+            stub["call_id"] for stub in stubs if stub.get("type") == "function_call_output"
+        )
     ui.status("aborted turn kept in context")

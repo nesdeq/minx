@@ -277,6 +277,13 @@ public enum Markdown {
                 index += 1
             }
             items.append(parse(item))
+            // blank lines do not end a list when the next line opens another item of its kind; a rule opens none
+            var ahead = index
+            while ahead < lines.count, blank(lines[ahead]) { ahead += 1 }
+            if ahead < lines.count, let next = marker(lines[ahead]), next.ordered == first.ordered,
+               !isRule(lines[ahead]) {
+                index = ahead
+            }
         }
         return (.list(ordered: first.ordered, start: first.number, items: items), index)
     }

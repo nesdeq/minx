@@ -119,6 +119,81 @@ def test_a_first_digest_that_fails_stops_startup(monkeypatch, tmp_path):
         memory.configure(_settings(tmp_path))
 
 
+def test_a_first_digest_that_fails_closes_the_store_it_opened(monkeypatch, tmp_path):
+    # cli exits without a flush, so a store left in _backend would stay open to the end of the process
+    closed = []
+
+    class _Fake:
+        def __init__(self, directory, user_id):
+            pass
+
+        def digest(self):
+            raise RuntimeError("store unreadable")
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(memory, "Mem0Memory", _Fake)
+    with pytest.raises(MemoryBackendError, match="digest failed to load"):
+        memory.configure(_settings(tmp_path))
+    assert closed == [True]
+    assert memory.get() is None
+
+
+def test_a_close_that_fails_does_not_mask_the_digest_failure(monkeypatch, tmp_path):
+    class _Fake:
+        def __init__(self, directory, user_id):
+            pass
+
+        def digest(self):
+            raise RuntimeError("store unreadable")
+
+        def close(self):
+            raise OSError("close exploded")
+
+    monkeypatch.setattr(memory, "Mem0Memory", _Fake)
+    with pytest.raises(MemoryBackendError, match="digest failed to load: RuntimeError: store unreadable"):
+        memory.configure(_settings(tmp_path))
+    assert memory.get() is None
+
+
+def test_reload_digest_reads_fresh_under_the_lock_and_keeps_it(monkeypatch):
+    held = []
+
+    class _Watching(_FakeBackend):
+        def digest(self):
+            held.append(memory._lock.locked())
+            return super().digest()
+
+    monkeypatch.setattr(memory, "_backend", _Watching())
+    monkeypatch.setattr(memory, "_last_digest", "- stale")
+    assert memory.reload_digest() == "- fake"
+    assert memory._last_digest == "- fake"
+    assert held == [True]
+
+
+def test_reload_digest_raises_when_the_read_fails_and_keeps_the_last_one(monkeypatch):
+    monkeypatch.setattr(memory, "_backend", _FakeBackend(fail="digest"))
+    monkeypatch.setattr(memory, "_last_digest", "- last")
+    with pytest.raises(RuntimeError, match="digest exploded"):
+        memory.reload_digest()
+    assert memory._last_digest == "- last"
+    assert memory._lock.acquire(blocking=False)  # released on the way out
+    memory._lock.release()
+
+
+def test_reload_digest_with_no_backend_is_none(monkeypatch):
+    monkeypatch.setattr(memory, "_backend", None)
+    assert memory.reload_digest() is None
+
+
+def test_a_failed_digest_read_warns_and_returns_the_last_one(monkeypatch, capsys):
+    monkeypatch.setattr(memory, "_backend", _FakeBackend(fail="digest"))
+    monkeypatch.setattr(memory, "_last_digest", "- last")
+    assert memory.digest() == "- last"
+    assert "memory digest failed: RuntimeError: digest exploded" in capsys.readouterr().out
+
+
 def test_unconfigured_backend_guards(monkeypatch):
     monkeypatch.setattr(memory, "_backend", None)
     assert memory.tool_search("q", None) == "error: memory is disabled"
@@ -325,6 +400,13 @@ def test_backend_access_is_serialized(monkeypatch):
     for t in threads:
         t.join()
     assert all(concurrent)  # never two inside the backend at once
+
+
+def test_the_search_schema_says_an_empty_query_has_no_cap_by_default():
+    # Mem0Memory.recent returns every entry when max_results is null, so the description must not promise a default
+    search_def = next(t for t in memory.TOOL_DEFINITIONS if t["name"] == "search_memory")
+    described = search_def["parameters"]["properties"]["max_results"]["description"]
+    assert "empty query uncapped" in described and "backend default" not in described
 
 
 def test_save_schema_requires_replaces_and_handler_forwards_it(monkeypatch):

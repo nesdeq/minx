@@ -21,6 +21,16 @@ class _Item:
         return dict(self._payload)
 
 
+def _usage(input_tokens, output_tokens):
+    return SimpleNamespace(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        total_tokens=input_tokens + output_tokens,
+        input_tokens_details=SimpleNamespace(cached_tokens=0),
+        output_tokens_details=SimpleNamespace(reasoning_tokens=0),
+    )
+
+
 class _FakeResponses:
     """Scripted responses.create (streams or exceptions) plus responses.compact."""
 
@@ -30,7 +40,7 @@ class _FakeResponses:
         self.compact_calls = []
         self.compact_result = SimpleNamespace(
             output=[_Item({"role": "user", "content": "compacted summary"})],
-            usage=SimpleNamespace(total_tokens=777),
+            usage=_usage(700, 77),
         )
         self.compact_error = None
 
@@ -107,6 +117,9 @@ def test_compact_history_swaps_and_resets_counter():
     assert (before, after, used) == (4, 1, 777)
     assert repl.state.history == [{"role": "user", "content": "compacted summary"}]
     assert repl.last_context_tokens == 0
+    # the compaction is an API call like any other, so /usage and the exit summary count it
+    assert (repl.usage.calls, repl.usage.input_tokens, repl.usage.output_tokens) == (1, 700, 77)
+    assert repl.usage.cost > 0
 
 
 def test_compaction_sees_the_instructions_every_turn_carries():
@@ -127,7 +140,7 @@ def test_compaction_drops_an_image_call_as_commit_does():
     repl.client.responses.compact_result = SimpleNamespace(
         output=[_Item({"role": "user", "content": "summary"}),
                 _Item({"type": "image_generation_call", "id": "ig1", "result": "AAA"})],
-        usage=SimpleNamespace(total_tokens=5),
+        usage=_usage(3, 2),
     )
     engine.compact_history(repl)
     assert repl.state.history == [{"role": "user", "content": "summary"}]
@@ -137,9 +150,20 @@ def test_an_overflow_with_no_history_blames_the_message(capsys):
     repl = _repl(script=[_overflow_error()])
     engine.run_turn(repl, [{"role": "user", "content": "giant paste"}])
     out = capsys.readouterr().out
-    assert "this message alone exceeds the context window" in out
+    assert "this message alone exceeds the context window, so it is not kept" in out
     assert "/compact or /new" not in out  # there is nothing to compact
     assert repl.client.responses.compact_calls == []
+    # kept, the message would ride every later request and overflow each one
+    assert repl.state.history == []
+    assert "kept in context" not in out
+
+
+def test_a_message_that_overflowed_alone_is_not_sent_again_with_the_next():
+    repl = _repl(script=[_overflow_error(), _completed_stream()])
+    engine.run_turn(repl, [{"role": "user", "content": "giant paste"}])
+    engine.run_turn(repl, [{"role": "user", "content": "small"}])
+    assert repl.client.responses.calls[1]["input"] == [{"role": "user", "content": "small"}]
+    assert repl.state.history == [{"role": "user", "content": "small"}]
 
 
 def test_maybe_auto_compact_triggers_at_threshold():
@@ -223,7 +247,11 @@ def test_run_turn_retry_happens_at_most_once(capsys):
     fake = repl.client.responses
     assert len(fake.compact_calls) == 1  # no compact loop
     assert len(fake.calls) == 2
-    assert "still over the context window" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "still over the context window after compaction, so this message is not kept" in out
+    assert "kept in context" not in out
+    # the compacted thread stays; the message that still overflowed it does not join
+    assert repl.state.history == [{"role": "user", "content": "compacted summary"}]
 
 
 def test_run_turn_overflow_without_autocompact_only_hints(capsys):

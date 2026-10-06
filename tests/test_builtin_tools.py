@@ -85,6 +85,17 @@ def test_calc_correctness_and_zero_division():
     assert "ZeroDivisionError" in bt._calc({"expression": "1/0"})
 
 
+def test_calc_integers_stay_exact_past_the_interpreters_digit_cap():
+    # 2**20000 has 6021 digits, over the 4300 the interpreter's default cap allows in a str conversion
+    out = bt._calc({"expression": "2**20000"})
+    assert len(out) == 6021
+    assert out.endswith(f"{pow(2, 20000, 10**20):020d}")
+
+
+def test_calc_ignores_whitespace_around_the_expression():
+    assert bt._calc({"expression": "  (2+3)*4 "}) == "20"
+
+
 def test_calc_child_is_isolated_from_the_working_directory(tmp_path, monkeypatch):
     # a module left where minx runs must not shadow what the evaluator imports
     (tmp_path / "ast.py").write_text("raise SystemExit('shadowed')\n")
@@ -115,6 +126,15 @@ def test_read_file_refuses_what_is_not_a_regular_file(tmp_path):
     os.mkfifo(fifo)  # a writer never comes: a plain open would wait for one forever
     out = bt.call_function("read_file", f'{{"path": "{fifo}", "start_line": null, "end_line": null}}')
     assert out.startswith("error:") and "not a regular file" in out
+
+
+def test_read_file_on_a_directory_answers_an_error_and_leaks_no_descriptor(tmp_path):
+    call = f'{{"path": "{tmp_path}", "start_line": null, "end_line": null}}'
+    before = len(os.listdir("/dev/fd"))
+    answers = [bt.call_function("read_file", call) for _ in range(25)]
+    assert all(a.startswith("error:") for a in answers)
+    assert len(os.listdir("/dev/fd")) == before
+    assert "directories" in answers[0]
 
 
 def test_only_reads_and_listings_outside_the_output_folder_ask(tmp_path, monkeypatch):

@@ -295,8 +295,10 @@ class MarkdownStream:
             if run == len(rest) and not final:
                 return None  # the run may still be growing into a longer fence
             if run >= len(_FENCE):
-                return self._open_fence(indent, run, final)
-            # one or two backticks open an inline code span, not a block
+                opened = self._open_fence(indent, run, final)
+                if opened is not False:
+                    return opened
+            # a run too short to fence, or one with a backtick after it, is an inline code span, not a block
 
         match = _HEADER_RE.match(window)
         if match:
@@ -343,10 +345,13 @@ class MarkdownStream:
     # -- fenced code: markers consumed, body under a gutter, never wrapped --
 
     def _open_fence(self, indent: int, run: int, final: bool):
-        """Swallows the whole ```lang marker line, waiting for its newline, since the info string is markup too."""
+        """Swallows a ```lang marker line, waiting for its newline; False when a backtick after the run makes it inline code."""
         nl = self._buf.find("\n")
         if nl < 0 and not final:
             return None
+        line = self._buf if nl < 0 else self._buf[:nl]
+        if _FENCE[0] in line[indent + run:]:
+            return False
         self._buf = "" if nl < 0 else self._buf[nl + 1:]
         self._fence, self._fence_len, self._fence_indent = True, run, indent
         return True
@@ -516,6 +521,34 @@ class MarkdownStream:
             j += 1
         return False if final else None
 
+    def _star_closes(self, buf: str, start: int, final: bool, double: bool):
+        """Whether a right-flanking closer follows on the line outside code spans ('**' if double, else a lone '*'); None to wait."""
+        n = len(buf)
+        j = start
+        in_code = False
+        while j < n:
+            ch = buf[j]
+            if ch == "\n":
+                return False
+            if ch == "`":
+                in_code = not in_code
+                j += 1
+                continue
+            if ch != "*" or in_code:
+                j += 1
+                continue
+            run = 1
+            while j + run < n and buf[j + run] == "*":
+                run += 1
+            if j + run >= n and not final:
+                return None  # the run, and the char judging it, may still grow
+            nxt = buf[j + run] if j + run < n else ""
+            # pairs go first, so an odd run's lone star is judged by the char before the run, as when its pairs emit no text
+            if (run >= 2 if double else run % 2) and _flanking(buf[j - 1], nxt)[1]:
+                return True
+            j += run
+        return False if final else None
+
     def _consume_inline(self, out: list[str], final: bool) -> bool:
         """Emits until the line ends or lookahead runs dry; False means wait."""
         buf = self._buf
@@ -593,23 +626,47 @@ class MarkdownStream:
                 i += 1
                 continue
             if ch == "*" and not self._code:
-                if i + 1 >= n and not final:
+                run = 1
+                while i + run < n and buf[i + run] == "*":
+                    run += 1
+                if i + run >= n and not final:
                     self._buf = buf[i:]
-                    return False  # might be the first half of **
-                nxt = buf[i + 1: i + 2]
-                if nxt == "*":
-                    self._bold = not self._bold
-                    self._emit_ansi(out, self._restyle())
+                    return False  # the run, and the char judging it, may still grow
+                nxt = buf[i + run] if i + run < n else ""
+                left, right = _flanking(self._prev, nxt)
+                if run >= 2:  # pairs go first, each a ** that opens, closes or stays text
+                    if self._bold:
+                        if right:
+                            self._bold = False
+                            self._emit_ansi(out, self._restyle())
+                        else:
+                            self._emit_plain(out, "**")
+                        i += 2
+                        continue
+                    closes = self._star_closes(buf, i + run, final, True) if left else False
+                    if closes is None:
+                        self._buf = buf[i:]
+                        return False  # only the rest of the line can decide
+                    if closes:
+                        self._bold = True
+                        self._emit_ansi(out, self._restyle())
+                    else:
+                        self._emit_plain(out, "**")
                     i += 2
                     continue
                 if not self._italic and nxt and not nxt.isspace() and (
                     self._prev.isspace() or self._prev in "([{'\"-"
                 ):
-                    self._italic, self._italic_mark = True, "*"
-                    self._emit_ansi(out, self._restyle())
-                    i += 1
-                    continue
-                if self._italic_mark == "*" and not self._prev.isspace():
+                    closes = self._star_closes(buf, i + 1, final, False)
+                    if closes is None:
+                        self._buf = buf[i:]
+                        return False  # only the rest of the line can decide
+                    if closes:
+                        self._italic, self._italic_mark = True, "*"
+                        self._emit_ansi(out, self._restyle())
+                        i += 1
+                        continue
+                if self._italic_mark == "*" and right:
                     self._italic, self._italic_mark = False, ""
                     self._emit_ansi(out, self._restyle())
                     i += 1

@@ -76,21 +76,15 @@ public struct TermFilter: Sendable {
             pending = ""
         }
 
-        var index = stripped.startIndex
-        while index < stripped.endIndex {
-            let character = stripped[index]
-            index = stripped.index(after: index)
-            guard character == "\r" else {
-                pending.append(character)
-                continue
-            }
-            if index < stripped.endIndex, stripped[index] == "\n" {  // CRLF is a newline, not a rewrite
+        for character in stripped {
+            if character == "\r\n" {  // Swift reads CR LF as one Character: a line ending, where a lone CR rewrites the line
                 pending.append("\n")
-                index = stripped.index(after: index)
-                continue
+            } else if character == "\r" {
+                flush()
+                ops.append(.carriageReturn)
+            } else {
+                pending.append(character)
             }
-            flush()
-            ops.append(.carriageReturn)
         }
         flush()
         return ops

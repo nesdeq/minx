@@ -54,6 +54,7 @@ final class Session: ObservableObject {
     private var backend: Backend?
     private var launched = false
     private var sessionKey: String?
+    private var chosenPython: String?
     private var nextId = 0
     private var rowId = 0
     private var origins: [Int: Origin] = [:]
@@ -61,6 +62,7 @@ final class Session: ObservableObject {
     private var queries: [Int: (Bool, JSONValue) -> Void] = [:]
     private var gates: [Int: Int] = [:]
     private var current: Origin?
+    private var quietLines: [String] = []
     private var stream: (kind: String, index: Int)?
     private var shell: Int?
     private var pendingText = ""
@@ -91,7 +93,7 @@ final class Session: ObservableObject {
 
     func start() {
         guard !running else { return }
-        guard let python = Install.python else {
+        guard let python = chosenPython ?? Install.python else {
             phase = .failed(Self.noInterpreter)
             return
         }
@@ -132,6 +134,13 @@ final class Session: ObservableObject {
         }
     }
 
+    /// Runs minx with an interpreter the person chose, which this run keeps ahead of MINX_PYTHON and the stored path.
+    func use(python path: String) {
+        Install.rememberPython(path)
+        chosenPython = path
+        start()
+    }
+
     func restart() {
         guard !running else { return }
         banner = nil
@@ -170,6 +179,7 @@ final class Session: ObservableObject {
             toast = Toast(text: "the key could not be saved to the Keychain, so it serves this session only")
         }
         sessionKey = key
+        needsKey = false
         start()
     }
 
@@ -309,7 +319,8 @@ final class Session: ObservableObject {
         if !ready { startupLines.append(text) }
         if closing { closingNote = text }
         if current == .quiet {
-            toast = Toast(text: text)
+            quietLines.append(text)
+            toast = Toast(text: quietLines.joined(separator: "\n"))
             return
         }
         if kind == "status" { statusLines += 1 }
@@ -439,6 +450,7 @@ final class Session: ObservableObject {
 
     private func becameBusy(id: Int?, text: String?) {
         current = id.flatMap { origins.removeValue(forKey: $0) } ?? .chat
+        quietLines = []
         if let text {  // a --prompt from the command line
             append(.user(text: text, attachments: [], command: false))
             arguments = Switches.withoutPrompt(arguments)  // sent now, so a restart does not send it again
@@ -455,7 +467,7 @@ final class Session: ObservableObject {
         busy = false
         if !ready {
             ready = true
-            phase = .chat
+            if !closing { phase = .chat }  // a quit during startup keeps the Closing page until minx exits
         }
         idles += 1
         if let id, let onDone = completions.removeValue(forKey: id) { onDone() }
@@ -477,6 +489,8 @@ final class Session: ObservableObject {
         let hadSession = ready
         origins.removeAll()
         completions.removeAll()
+        current = nil  // nothing is in flight once minx is gone, so a restart starts clean
+        quietLines = []
         for callback in queries.values { callback(false, .string("minx exited")) }
         queries.removeAll()
         retractGates()

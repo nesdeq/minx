@@ -9,8 +9,18 @@ from minx.core.content import safe_name, unclaimed
 from minx.settings import Settings
 
 
+def _drop_created(client, created: str | None) -> None:
+    """Deletes the vector store this call created, if any: kept, it would sit unrecorded and billed holding nothing."""
+    if created is None:
+        return
+    try:
+        client.vector_stores.delete(created)
+    except Exception as exc:
+        ui.warn(f"vector store {created} not deleted: {exc}")
+
+
 def add_file(client, settings: Settings, path: str) -> None:
-    """Uploads a file into the session vector store, creating the store if needed, and records both only once the upload has landed."""
+    """Uploads a file into the session vector store, creating the store if needed, and records both only once the file is indexed."""
     p = Path(path).expanduser()
     if not p.is_file():
         ui.warn(f"not a file: {p}")
@@ -25,13 +35,14 @@ def add_file(client, settings: Settings, path: str) -> None:
         with p.open("rb") as fh:
             vs_file = client.vector_stores.files.upload_and_poll(vector_store_id=store_id, file=fh)
     except BaseException:
-        if created is not None:
-            # a store this call made holds nothing now; kept, it would sit unrecorded and billed
-            try:
-                client.vector_stores.delete(created)
-            except Exception as exc:
-                ui.warn(f"vector store {created} not deleted: {exc}")
+        _drop_created(client, created)
         raise
+    if vs_file.status != "completed":
+        # the upload returns normally when ingestion failed or was cancelled
+        _drop_created(client, created)
+        reason = getattr(vs_file.last_error, "message", None) or vs_file.status
+        ui.warn(f"{p.name} was not indexed ({reason}); nothing was recorded")
+        return
     if created is not None:
         settings.vector_store_ids.append(created)
     settings.enable_tool("file_search")

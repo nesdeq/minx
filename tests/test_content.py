@@ -85,6 +85,75 @@ def test_save_image_refuses_bad_base64_before_writing(tmp_path):
     assert not (tmp_path / "out").exists()
 
 
+def test_save_image_never_replaces_a_file_already_under_its_name(tmp_path):
+    # the output folder holds earlier images and artifacts; a repeated id must not replace one
+    (tmp_path / "img_1.png").write_bytes(b"the user's own")
+    path = content.save_image(base64.b64encode(b"imagebytes").decode(), tmp_path, "img_1", "png")
+    assert (tmp_path / "img_1.png").read_bytes() == b"the user's own"
+    assert path == tmp_path / "img_1-2.png"
+    assert path.read_bytes() == b"imagebytes"
+
+
+class _DiesMidWrite:
+    """A write handle that lands half the bytes and then fails, as a full disk does."""
+
+    def __init__(self, handle):
+        self.handle = handle
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.handle.close()
+        return False
+
+    def write(self, data):
+        self.handle.write(bytes(data)[: len(data) // 2])
+        raise OSError("no space left on device")
+
+
+def _full_disk(monkeypatch):
+    """Every write handle Path.open gives out dies midway; reads are untouched."""
+    real_open = content.Path.open
+
+    def dying_open(self, mode="r", *args, **kwargs):
+        handle = real_open(self, mode, *args, **kwargs)
+        return _DiesMidWrite(handle) if set(mode) & set("wx") else handle
+
+    monkeypatch.setattr(content.Path, "open", dying_open)
+
+
+def test_a_save_image_write_that_fails_midway_leaves_no_file(tmp_path, monkeypatch):
+    import pytest
+
+    _full_disk(monkeypatch)
+    with pytest.raises(OSError, match="no space left"):
+        content.save_image(base64.b64encode(b"imagebytes").decode(), tmp_path / "out", "img_1", "png")
+    assert list((tmp_path / "out").iterdir()) == []  # a truncated image would pass for the whole one
+
+
+def test_a_failed_save_image_write_leaves_the_file_already_there_alone(tmp_path, monkeypatch):
+    import pytest
+
+    (tmp_path / "img_1.png").write_bytes(b"the user's own")
+    _full_disk(monkeypatch)
+    with pytest.raises(OSError, match="no space left"):
+        content.save_image(base64.b64encode(b"imagebytes").decode(), tmp_path, "img_1", "png")
+    assert [p.name for p in tmp_path.iterdir()] == ["img_1.png"]
+    assert (tmp_path / "img_1.png").read_bytes() == b"the user's own"
+
+
+def test_a_name_taken_after_it_was_chosen_is_refused_not_replaced(tmp_path, monkeypatch):
+    import pytest
+
+    (tmp_path / "img_1.png").write_bytes(b"the user's own")
+    monkeypatch.setattr(content, "unclaimed", lambda path: path)  # the file appeared after the name was picked
+    with pytest.raises(FileExistsError):
+        content.save_image(base64.b64encode(b"imagebytes").decode(), tmp_path, "img_1", "png")
+    assert [p.name for p in tmp_path.iterdir()] == ["img_1.png"]
+    assert (tmp_path / "img_1.png").read_bytes() == b"the user's own"  # and the refusal removes nothing
+
+
 def test_unclaimed_numbers_a_taken_name(tmp_path):
     first = tmp_path / "notes.md"
     assert content.unclaimed(first) == first

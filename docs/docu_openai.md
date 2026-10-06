@@ -551,7 +551,12 @@ second call onward.
   silently stops catching under the other. `Stream.__stream__` wraps in-band
   SSE `error` payloads into `APIError` and nothing else, so a transport
   failure *during iteration* surfaces as the raw `httpx2` error rather than
-  `APIConnectionError`. Catch `httpx2.HTTPError` around stream consumption.
+  `APIConnectionError` (openai 3.24.0, read from the installed wheel on
+  2026-10-06, wraps it: `Stream._iter_events` turns an
+  `httpx2.TimeoutException` into `APITimeoutError`, and an
+  `httpx2.RequestError`, `ssl.SSLError` or `anyio.EndOfStream` into
+  `APIConnectionError`). Which one arrives depends on the release, so catch
+  both `httpx2.HTTPError` and `APIError` around stream consumption.
 - **TLS trust is the operating system's**: HTTPX2 verifies against the OS
   trust store and the SDK does not install `certifi`. Minimal containers,
   TLS-inspecting corporate proxies and custom bundles need `SSL_CERT_FILE`

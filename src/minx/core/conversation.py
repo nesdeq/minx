@@ -16,8 +16,8 @@ def history_items(output) -> list[dict]:
 
 
 _EVICTED_STUB = (
-    "[tool output summarized in the reply above and dropped from history to "
-    "save context; call the tool again for fresh results]"
+    "[tool output dropped from history to save context; "
+    "call the tool again for fresh results]"
 )
 
 
@@ -39,7 +39,7 @@ class StatelessState:
         self.history.clear()
 
     def evict_ephemeral(self, call_ids: set[str]) -> int:
-        """Stub out bulky tool outputs already answered from; return how many."""
+        """Stub out the bulky outputs of the given ephemeral calls; return how many."""
         if not call_ids:
             return 0
         evicted = 0
@@ -70,7 +70,7 @@ class SessionUsage:
         self.cost = 0.0
         self.cost_complete = True  # False once an unpriced model contributed
 
-    def add(self, usage, model: str, web_calls: int, images: int) -> None:
+    def add(self, usage, model: str, web_calls: int, images: int, service_tier: str | None = None) -> None:
         self.calls += 1
         self.web_calls += web_calls
         self.images += images
@@ -84,7 +84,7 @@ class SessionUsage:
         self.reasoning_tokens += (
             getattr(usage.output_tokens_details, "reasoning_tokens", 0) or 0
         )
-        cost = ui.turn_cost(usage, model, web_calls)
+        cost = ui.turn_cost(usage, model, web_calls, service_tier)
         if cost is None:
             self.cost_complete = False
         else:

@@ -1,5 +1,6 @@
 """Background job registry and check_job tests."""
 
+import os
 import signal
 import time
 
@@ -12,6 +13,21 @@ def _wait(job, seconds=5.0):
     while job.exit_code is None and time.monotonic() < deadline:
         time.sleep(0.01)
     assert job.exit_code is not None, "job did not finish in time"
+
+
+def _gone(job, seconds=5.0):
+    deadline = time.monotonic() + seconds
+    while jobs.alive(job) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not jobs.alive(job), "the job's processes did not end in time"
+
+
+def _kill_group(job):
+    # a failed test must not leave its processes running
+    try:
+        os.killpg(job.proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 def test_job_runs_detached_and_logs(tmp_path, monkeypatch):
@@ -184,8 +200,138 @@ def test_stop_ends_a_running_job_and_not_a_finished_one(tmp_path, monkeypatch):
     assert jobs.stop(job) is False
 
 
+def test_a_job_runs_every_command_and_exits_with_the_first_failure(tmp_path, monkeypatch):
+    # the foreground reports each command's own code; the job has one, and a later success must not hide a failure
+    monkeypatch.setattr(ui, "status", lambda msg: None)
+    job = jobs.start(["exit 2", "echo done"], tmp_path)
+    _wait(job)
+    assert job.exit_code == 2
+    assert "done" in jobs.read_log(job)
+
+
+def test_the_first_of_several_failures_is_the_jobs_exit_code(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui, "status", lambda msg: None)
+    job = jobs.start(["true", "exit 3", "exit 4"], tmp_path)
+    _wait(job)
+    assert job.exit_code == 3
+
+
+def test_a_job_whose_shell_left_processes_behind_stays_visible_and_stoppable(tmp_path, monkeypatch):
+    # a trailing & ends the shell and leaves its child in the job's process group
+    monkeypatch.setattr(ui, "status", lambda msg: None)
+    job = jobs.start(["sleep 30 &"], tmp_path)
+    try:
+        _wait(job)
+        assert job.exit_code == 0
+        assert jobs.alive(job)
+        assert "processes still running" in jobs.describe(job)
+        assert job in jobs.running()
+        assert jobs.stop(job) is True
+        _gone(job)
+        assert "processes still running" not in jobs.describe(job)
+        assert job not in jobs.running()
+        assert jobs.stop(job) is False
+    finally:
+        _kill_group(job)
+
+
+def test_a_finished_job_with_nothing_left_is_not_alive(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui, "status", lambda msg: None)
+    job = jobs.start(["echo hi"], tmp_path)
+    _wait(job)
+    assert not jobs.alive(job)
+    assert "processes still running" not in jobs.describe(job)
+    assert jobs.stop(job) is False
+
+
+def test_stop_answers_false_when_the_group_cannot_be_signalled(tmp_path, monkeypatch):
+    # macOS raises PermissionError for a group whose only member is an exited, unreaped process
+    monkeypatch.setattr(ui, "status", lambda msg: None)
+
+    def denied(*args):
+        raise PermissionError
+
+    job = jobs.start(["sleep 60"], tmp_path)
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(jobs.os, "killpg", denied)
+            assert jobs.stop(job) is False
+    finally:
+        _kill_group(job)
+        _wait(job)
+
+
+def test_a_finished_jobs_number_held_by_another_program_is_never_signalled(tmp_path, monkeypatch):
+    # the number is free for any new process once the shell is reaped, and its group is not the job's to end
+    from types import SimpleNamespace
+
+    import pytest
+
+    def denied(*args):
+        raise PermissionError
+
+    def finished_job():
+        return jobs.Job(
+            id=1, commands=[], log_path=tmp_path / "job-1.log", proc=SimpleNamespace(pid=os.getpid()),
+            started=0.0, finished=1.0, exit_code=0,
+        )
+
+    monkeypatch.setattr(jobs.os, "killpg", lambda *args: pytest.fail("signalled a group that is not the job's"))
+    ours = finished_job()
+    assert not jobs.alive(ours)  # a process of ours holds the number
+    assert jobs.stop(ours) is False
+    monkeypatch.setattr(jobs.os, "kill", denied)
+    theirs = finished_job()
+    assert not jobs.alive(theirs)  # a process of another user's does
+    assert jobs.stop(theirs) is False
+
+
+def test_a_job_seen_with_nothing_left_never_answers_for_a_later_group_of_its_number(tmp_path, monkeypatch):
+    # process numbers are reused, so a group that later forms under the shell's old number is another program's
+    import pytest
+
+    monkeypatch.setattr(ui, "status", lambda msg: None)
+    job = jobs.start(["echo hi"], tmp_path)
+    _wait(job)
+    assert not jobs.alive(job)
+
+    def gone(*args):
+        raise ProcessLookupError
+
+    def probe_finds_a_group(pid, sig):
+        if sig:
+            pytest.fail("signalled a group that is not the job's")
+
+    monkeypatch.setattr(jobs.os, "kill", gone)  # no process holds the number, yet a group of that number answers
+    monkeypatch.setattr(jobs.os, "killpg", probe_finds_a_group)
+    assert not jobs.alive(job)
+    assert "processes still running" not in jobs.describe(job)
+    assert jobs.stop(job) is False
+
+
+def test_a_group_left_with_only_a_zombie_is_not_alive(tmp_path, monkeypatch):
+    # macOS probes a group whose only member is an exited, unreaped process with PermissionError, not ProcessLookupError
+    from types import SimpleNamespace
+
+    def gone(*args):
+        raise ProcessLookupError
+
+    def denied(*args):
+        raise PermissionError
+
+    monkeypatch.setattr(jobs.os, "kill", gone)  # no process holds the shell's number
+    monkeypatch.setattr(jobs.os, "killpg", denied)
+    job = jobs.Job(
+        id=1, commands=[], log_path=tmp_path / "job-1.log", proc=SimpleNamespace(pid=os.getpid()),
+        started=0.0, finished=1.0, exit_code=0,
+    )
+    assert not jobs.alive(job)
+    assert jobs.stop(job) is False
+
+
 def test_check_job_is_the_jobs_modules_own_tool():
     assert jobs.TOOL["name"] == "check_job"
     assert builtin_tools._HANDLERS["check_job"] is jobs.run
     assert "check_job" not in [d["name"] for d in builtin_tools.FUNCTION_DEFINITIONS]
     assert "answered a shell approval" not in jobs.TOOL["description"]  # --auto backgrounds without asking
+    assert "first failing" in jobs.TOOL["description"]  # the exit code it reports with several commands

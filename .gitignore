@@ -6,6 +6,5 @@ build/
 .mypy_cache/
 .ruff_cache/
 macos/.build/
-_examples/
 uv.lock
 .DS_Store

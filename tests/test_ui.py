@@ -1,5 +1,7 @@
 """Sources-block wrapping helpers, control stripping, and cost arithmetic."""
 
+import sys
+
 import pytest
 
 from minx import ui
@@ -194,6 +196,40 @@ def test_turn_cost_never_goes_negative_on_a_bad_cached_count():
     # cached_tokens is a subset of input_tokens; a larger count would price the turn negative
     cost = ui.turn_cost(_usage(50, 0, cached=2_000_000), "gpt-5.1")
     assert cost == pytest.approx(50 / 1e6 * 0.125)
+
+
+def test_turn_cost_is_unavailable_on_a_tier_the_price_tables_do_not_hold():
+    usage = _usage(1_000, 100)
+    standard = ui.turn_cost(usage, "gpt-5.1")
+    assert standard is not None
+    for tier in (None, "default", "auto"):
+        assert ui.turn_cost(usage, "gpt-5.1", 0, tier) == pytest.approx(standard), tier
+    for tier in ("flex", "priority"):
+        assert ui.turn_cost(usage, "gpt-5.1", 0, tier) is None, tier
+
+
+def test_the_usage_line_omits_the_dollars_of_another_tier(capsys):
+    ui.print_usage(_usage(1_000, 100), "gpt-5.1", 0, 1.0, "flex")
+    assert "$" not in capsys.readouterr().out  # neither the turn's estimate nor the session's
+    ui.print_usage(_usage(1_000, 100), "gpt-5.1", 0, 1.0, "default")
+    assert "$" in capsys.readouterr().out
+
+
+def test_a_prompt_closed_while_a_line_prints_does_not_break_the_redraw(monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(ui.sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setitem(sys.modules, "readline", SimpleNamespace(get_line_buffer=lambda: ""))
+    real_raw = ui._raw
+
+    def raw_then_close(text):
+        real_raw(text)
+        ui.prompt_open(None)  # the main thread's input() returns while a background line is mid-print
+
+    monkeypatch.setattr(ui, "_raw", raw_then_close)
+    ui.prompt_open("> ")
+    ui.status("x")
+    assert capsys.readouterr().out.endswith("> ")
 
 
 def test_line_helpers_strip_escape_sequences(capsys):

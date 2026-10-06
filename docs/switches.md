@@ -38,7 +38,7 @@ for its own launch alone. [Saved settings](#saved-settings) has the rules.
 
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
-| `--service-tier` | `auto` `default` `flex` `priority` `fast` `ultrafast` | unset | Serving tier. `fast` and `priority` both select Fast mode. `ultrafast` is access-controlled and serves gpt-5.6-sol only, and warns. `scale` is not offered: every Responses model rejects it (verified 2026-09-30), and a saved one is skipped with a warning. | `/set service_tier` |
+| `--service-tier` | `auto` `default` `flex` `priority` `fast` `ultrafast` | unset | Serving tier. `fast` and `priority` both select Fast mode. `ultrafast` is access-controlled and serves gpt-5.6-sol only, and warns. `scale` is not offered: every Responses model rejects it (verified 2026-09-30), and a saved one is skipped with a warning. The price tables hold the standard tier's rates, so a response served on another tier gets no cost estimate and marks the session estimate partial. | `/set service_tier` |
 | `--cache-retention` | `in_memory` `24h` | `24h` | Prompt-cache retention window. `in_memory` is rejected by gpt-5.5 and later, and warns. | `/set cache_retention` |
 | `--tool-choice` | `auto` `required` `none` | `auto` | Whether the model must call a tool. `required` binds a turn's first request only: after a tool round the next request goes without it, so the turn can end. | `/set tool_choice` |
 | `--no-parallel-tools` | flag | API default | Sends `parallel_tool_calls: false`. | `/set parallel` |

@@ -304,6 +304,7 @@ struct ContentView: View {
                 .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
                 HStack {
                     Button("Choose Interpreter…") { choosing.value = true }
+                    Button("Change API Key…") { session.needsKey = true }
                     Button("Try Again") { session.start() }
                         .keyboardShortcut(.defaultAction)
                         .focused($retry)
@@ -315,8 +316,7 @@ struct ContentView: View {
             .fileImporter(isPresented: $choosing.value, allowedContentTypes: [.unixExecutable]) {
                 picked in
                 guard case let .success(file) = picked else { return }
-                Install.rememberPython(file.path)
-                session.start()
+                session.use(python: file.path)
             }
         case .closing:
             VStack(spacing: 12) {
@@ -340,7 +340,14 @@ struct ContentView: View {
                 .onSubmit { store() }
             HStack {
                 Spacer()
-                Button("Quit") { NSApp.terminate(nil) }
+                if case .failed = session.phase {
+                    Button("Cancel") {
+                        key.value = ""  // an abandoned half-typed key is not kept for the next sheet
+                        session.needsKey = false
+                    }
+                } else {
+                    Button("Quit") { NSApp.terminate(nil) }
+                }
                 Button("Save", action: store)
                     .keyboardShortcut(.defaultAction)
                     .disabled(key.value.trimmingCharacters(in: .whitespaces).isEmpty)

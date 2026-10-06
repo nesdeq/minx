@@ -100,9 +100,17 @@ class Mem0Memory:
         finally:
             if rerouting is not None:
                 os.environ["OPENROUTER_API_KEY"] = rerouting
-        # eager: spaCy, fastembed and the collection load here, not mid-turn
-        self.mem.search("warmup", filters={"user_id": self.user_id}, top_k=1)
-        self._check_capabilities()
+        try:
+            # eager: spaCy, fastembed and the collection load here, not mid-turn
+            self.mem.search("warmup", filters={"user_id": self.user_id}, top_k=1)
+            self._check_capabilities()
+        except BaseException:
+            # the store opened for a start that fails is closed, and a close error must not mask the failure
+            try:
+                self.close()
+            except Exception:
+                pass
+            raise
 
     def _check_capabilities(self) -> None:
         """Raises unless the warmup left lemmas, entity linking and BM25 live, which mem0 would otherwise drop with a log line."""
@@ -180,11 +188,11 @@ class Mem0Memory:
         problems: list[str] = []
         if superseded:
             # scoped to ids that predate the add, so the new entry cannot delete itself
-            folded = needle.casefold()  # casefold, not lower: "Straße" must match "strasse"
+            folded = _fold(needle)
             victims = [
                 m["id"]
                 for m in self._all()
-                if m.get("id") in superseded and folded in (m.get("memory") or "").casefold()
+                if m.get("id") in superseded and folded in _fold(m.get("memory") or "")
             ]
             replaced, problems = self._delete(victims)
         where = "core digest" if core else "archive"
@@ -250,8 +258,8 @@ class Mem0Memory:
             prefix = target[len(marker):]
             victims = [m for m in results if prefix and (m.get("id") or "").startswith(prefix)]
         else:
-            folded = target.casefold()
-            victims = [m for m in results if folded in (m.get("memory") or "").casefold()]
+            folded = _fold(target)
+            victims = [m for m in results if folded in _fold(m.get("memory") or "")]
         deleted, problems = self._delete([m["id"] for m in victims])
         return f"deleted {deleted} memor{'y' if deleted == 1 else 'ies'}" + _failure_note(problems)
 
@@ -286,6 +294,11 @@ def _private(folders: list[Path], history_db: Path) -> None:
         folder.chmod(_PRIVATE_DIR)
     history_db.touch(mode=_PRIVATE_FILE, exist_ok=True)  # SQLite opens an empty file as an empty database
     history_db.chmod(_PRIVATE_FILE)
+
+
+def _fold(text: str) -> str:
+    """Text as matching reads it: whitespace collapsed, as every listing shows it, and case folded."""
+    return " ".join(text.split()).casefold()  # casefold, not lower: "Straße" must match "strasse"
 
 
 def _failure_note(problems: list[str]) -> str:

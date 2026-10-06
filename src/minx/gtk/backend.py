@@ -62,7 +62,7 @@ class Backend(GObject.Object):
                 stdout=error_w,
                 stderr=error_w,
                 pass_fds=(request_r, event_w),
-                start_new_session=True,  # its own group: Stop reaches minx and its children, as Ctrl+C does
+                start_new_session=True,  # its own group: Stop reaches minx and the children that stay in it; a foreground shell command has its own session, and minx ends it on the interrupt
             )
         except BaseException:
             for fd in (request_w, event_r, error_r):

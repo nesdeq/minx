@@ -11,7 +11,7 @@ requires-python = ">=3.10"
 dependencies = [
     # 3.x streams over httpx2; 3.16.2 is what the vocabularies and the live API checks are verified against
     "openai>=3.16.2",
-    # imported directly: engine catches httpx2.HTTPError on stream transport failures, news fetches feeds through its client
+    # imported directly: engine catches httpx2.HTTPError beside the SDK's own errors, for a release that raises a stream transport failure raw; news fetches feeds through its client
     "httpx2>=2.13.0",
     # RSS/Atom parsing for the fetch_news tool, whose stream-only parse is verified against 6.0.14
     "feedparser>=6.0.14",

@@ -80,7 +80,7 @@ FUNCTION_DEFINITIONS: list[dict] = [
     {
         "type": "function",
         "name": "calc",
-        "description": "Evaluate an arithmetic expression exactly (+ - * / // % ** and parentheses).",
+        "description": "Evaluate an arithmetic expression (+ - * / // % ** and parentheses); integers stay exact, / gives a float.",
         "strict": True,
         "parameters": {
             "type": "object",
@@ -181,10 +181,13 @@ def _get_local_time(args: dict) -> str:
 def _read_file(args: dict) -> str:
     # non-blocking, so a FIFO opens at once and the check below refuses it instead of waiting for a writer
     fd = os.open(resolve_path(args["path"]), os.O_RDONLY | os.O_NONBLOCK)
-    with open(fd, encoding="utf-8") as fh:
+    try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError("not a regular file; devices, pipes and sockets are not read")
-        text = fh.read()
+            raise ValueError("not a regular file; directories, devices, pipes and sockets are not read")
+        with open(fd, encoding="utf-8", closefd=False) as fh:
+            text = fh.read()
+    finally:
+        os.close(fd)  # the one owner of the descriptor, so it closes once on every path
     start, end = args.get("start_line"), args.get("end_line")
     if start is None and end is None:
         return text

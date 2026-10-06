@@ -96,20 +96,35 @@ def apply_create(diff: str) -> str:
     return newline.join(out)
 
 
+def _opening_ending(ends: list[str], lines: list[tuple[str, str]], pos: int) -> str:
+    """The ending of the lines a hunk adds before it has passed a source line: the next kept line's, else the line after its removals."""
+    for kind, _ in lines:
+        if kind == " ":
+            break
+        if kind == "-":
+            pos += 1
+    return ends[min(pos, len(ends) - 1)]
+
+
 def apply_update(original: str, diff: str) -> str:
-    """Applies an update_file diff; a CRLF file is matched in LF and comes back in its own line endings."""
-    # the file's newline style, falling back to the diff's when it has none
-    style_source = original if "\n" in original else diff
-    newline = "\r\n" if "\r\n" in style_source else "\n"
-    src = original.replace("\r\n", "\n").split("\n")
-    dest: list[str] = []
+    """Applies an update_file diff, matching lines without their endings; each kept line keeps its own ending, an unterminated last line borrowing one when text follows it."""
+    parts = original.split("\n")
+    src = [part.removesuffix("\r") for part in parts[:-1]] + parts[-1:]
+    ends = ["\r\n" if part.endswith("\r") else "\n" for part in parts[:-1]]
+    style = "\r\n" if "\r\n" in diff else "\n"
+    # the unterminated final element has no ending of its own, so it takes the one above it, else the diff's style
+    ends.append(ends[-1] if ends else style)
+    pairs = list(zip(src, ends, strict=True))
+    dest: list[tuple[str, str]] = []
     cursor = 0
     for hunk in _parse(diff):
+        passed = False  # whether the hunk has passed a source line: its anchor, a kept line or a removed one
         if hunk.anchor is not None:
             anchor_idx = _find_anchor(src, hunk.anchor, cursor)
             if anchor_idx is not None:
-                dest.extend(src[cursor : anchor_idx + 1])
+                dest.extend(pairs[cursor : anchor_idx + 1])
                 cursor = anchor_idx + 1
+                passed = True
             # an anchor an earlier hunk consumed scopes nothing new; context locates it
         old = [text for kind, text in hunk.lines if kind in (" ", "-")]
         if hunk.eof:
@@ -122,17 +137,22 @@ def apply_update(original: str, diff: str) -> str:
                 raise PatchError("end-of-file hunk does not match file tail")
         else:
             idx = _find_block(src, old, cursor)
-        dest.extend(src[cursor:idx])
+        dest.extend(pairs[cursor:idx])
+        opening = _opening_ending(ends, hunk.lines, idx)
         # kept lines come from the source, never the hunk: a fuzzy match can differ in whitespace
         src_pos = idx
         for kind, text in hunk.lines:
             if kind == " ":
-                dest.append(src[src_pos])
+                dest.append(pairs[src_pos])
                 src_pos += 1
+                passed = True
             elif kind == "-":
                 src_pos += 1
+                passed = True
             else:  # "+"
-                dest.append(text)
+                dest.append((text, ends[src_pos - 1] if passed else opening))
         cursor = idx + len(old)
-    dest.extend(src[cursor:])
-    return newline.join(dest)
+    dest.extend(pairs[cursor:])
+    # the last element ends the file and takes no ending; after a final newline it is the empty "" element
+    last = dest.pop()[0] if dest else ""
+    return "".join(text + end for text, end in dest) + last

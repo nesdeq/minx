@@ -304,6 +304,7 @@ class _Stream:
         self._parts: list[str] = []
         self._captured = 0
         self._limit = capture_limit
+        self.eof = False  # a read met the end of the pipe, so it never has more to give
 
     def buffered(self) -> int:
         """Bytes the kernel is holding for this pipe right now."""
@@ -315,7 +316,7 @@ class _Stream:
         return count[0]
 
     def read_available(self, limit: int | None = None) -> int:
-        """Consumes up to limit buffered bytes (all when None) and returns how many; never blocks on an open pipe."""
+        """Consumes up to limit buffered bytes (all when None) and returns how many, setting eof when a read meets the end of the pipe; never blocks on an open pipe."""
         want = self.buffered() if limit is None else limit
         read = 0
         while read < want:
@@ -324,6 +325,7 @@ class _Stream:
             except (BlockingIOError, OSError):
                 break
             if not chunk:
+                self.eof = True
                 break
             read += len(chunk)
             self._absorb(self._decoder.decode(chunk))
@@ -414,6 +416,8 @@ def _watch(
                 for key, _ in ready:
                     if key.data is not None:
                         key.data.read_available(io.DEFAULT_BUFFER_SIZE)
+                        if key.data.eof:
+                            selector.unregister(key.fileobj)  # a pipe at its end reads ready forever; the exit pipe alone ends the loop
                 if any(key.data is None for key, _ in ready):
                     outcome = {"type": "exit", "exit_code": jobs.shell_status(proc.wait())}
                     break
@@ -498,11 +502,20 @@ def _apply_patch_call(item, settings: Settings) -> dict:
     title = f"apply_patch {op.type} {op.path}"
     ui.show_block(getattr(op, "diff", "") or "(no diff: delete)", title)
 
-    if not ui.confirm(f"{op.type} {op.path}?", settings.yes or settings.auto):
-        return _patch_output(item.call_id, "failed", "user declined the patch")
     try:
         # the one resolver read_file uses too: generated files land in the output folder
         path = builtin_tools.resolve_path(op.path)
+        # a write follows symlinks and an unlink removes the link itself, so the gate names where each lands
+        landing = path.parent.resolve() / path.name if op.type == "delete_file" else path.resolve()
+        replaces = op.type == "create_file" and landing.exists()
+    except (OSError, ValueError, RuntimeError) as exc:
+        # RuntimeError covers an unknown ~user or a symlink loop: a failed patch before any question, never a crash read as an interrupt
+        return _patch_output(item.call_id, "failed", f"{type(exc).__name__}: {exc}")
+
+    question = f"{op.type} {landing}, replacing the file there?" if replaces else f"{op.type} {landing}?"
+    if not ui.confirm(question, settings.yes or settings.auto):
+        return _patch_output(item.call_id, "failed", "user declined the patch")
+    try:
         if op.type == "create_file":
             path.parent.mkdir(parents=True, exist_ok=True)
             _write_atomic(path, apply_patch.apply_create(op.diff))
@@ -515,10 +528,11 @@ def _apply_patch_call(item, settings: Settings) -> dict:
         else:
             return _patch_output(item.call_id, "failed", f"unknown operation {op.type!r}")
     except (OSError, ValueError, RuntimeError, apply_patch.PatchError) as exc:
-        # ValueError covers UnicodeDecodeError, RuntimeError an unknown ~user: a failed patch, never a crash read as an interrupt
+        # ValueError covers UnicodeDecodeError, RuntimeError a symlink loop formed after the gate: a failed patch, never a crash read as an interrupt
         return _patch_output(item.call_id, "failed", f"{type(exc).__name__}: {exc}")
-    ui.status(f"{op.type} applied to {op.path}")
-    return _patch_output(item.call_id, "completed", f"{op.type} applied to {op.path}")
+    note = f"{op.type} applied to {op.path}" + (", replacing the file that was there" if replaces else "")
+    ui.status(note)
+    return _patch_output(item.call_id, "completed", note)
 
 
 def _patch_output(call_id: str, status: str, output: str) -> dict:

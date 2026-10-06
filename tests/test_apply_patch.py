@@ -225,3 +225,123 @@ def test_fuzz_round_trip_crlf_files():
         # LF diff applied to a CRLF file must come back CRLF throughout.
         patched = apply_patch.apply_update("\r\n".join(before) + "\r\n", _v4a(before, after))
         assert patched == "\r\n".join(after) + "\r\n", f"trial {trial} diverged"
+
+
+def test_one_crlf_line_does_not_rewrite_the_lines_the_diff_never_touched():
+    assert apply_patch.apply_update("a\nb\r\nc\n", "-c\n+C\n") == "a\nb\r\nC\n"
+
+
+def test_a_file_opening_in_crlf_keeps_its_lf_lines_lf():
+    assert apply_patch.apply_update("a\r\nb\nc\n", "-c\n+C\n") == "a\r\nb\nC\n"
+
+
+def test_lines_an_anchor_skips_over_keep_their_own_endings():
+    assert apply_patch.apply_update("a\nb\r\nc\nd\r\ne\n", "@@ c\n-d\n+D\n e\n") == "a\nb\r\nc\nD\r\ne\n"
+
+
+def test_an_added_line_takes_the_ending_of_the_last_source_line_the_hunk_passed():
+    original = "a\r\nb\nc\n"
+    assert apply_patch.apply_update(original, "@@\n a\n+X\n b\n") == "a\r\nX\r\nb\nc\n"
+    assert apply_patch.apply_update(original, "@@\n b\n+Y\n c\n") == "a\r\nb\nY\nc\n"
+    # an anchor line is a source line the hunk passed, though the diff never lists it
+    assert apply_patch.apply_update(original, "@@ a\n+Z\n") == "a\r\nZ\r\nb\nc\n"
+
+
+def test_a_line_opening_a_hunk_takes_the_ending_of_its_next_kept_line_not_of_the_line_above_the_hunk():
+    original = "a\r\nb\nc\n"
+    assert apply_patch.apply_update(original, "@@\n+X\n b\n") == "a\r\nX\nb\nc\n"
+    # the same hunk behind an anchor has passed the anchor line, which lends its ending
+    assert apply_patch.apply_update(original, "@@ a\n+X\n b\n") == "a\r\nX\r\nb\nc\n"
+
+
+def test_a_replacement_takes_the_ending_of_the_last_line_it_removed():
+    assert apply_patch.apply_update("a\r\nb\nc\n", "@@\n a\n-b\n+B1\n+B2\n c\n") == "a\r\nB1\nB2\nc\n"
+    # a hunk opening on the removal has passed that line just the same
+    assert apply_patch.apply_update("a\nb\r\nc\n", "@@\n-b\n+B\n c\n") == "a\nB\r\nc\n"
+
+
+def test_a_line_added_at_the_top_takes_the_ending_of_the_next_kept_line():
+    assert apply_patch.apply_update("a\r\nb\n", "@@\n+X\n a\n") == "X\r\na\r\nb\n"
+    # a removed line is stepped over: the first kept one lends its ending
+    assert apply_patch.apply_update("a\r\nb\n", "@@\n+X\n-a\n b\n") == "X\nb\n"
+    # the removals run past the last source line, so the ending comes from the last element instead of an index past it
+    assert apply_patch.apply_update("a", "@@\n+X\n-a") == "X"
+
+
+def test_the_final_line_keeps_its_state_in_a_mixed_file():
+    # no trailing newline stays none; a line that stops being last takes the ending above it
+    assert apply_patch.apply_update("a\nb\r\nc", "-c\n+C") == "a\nb\r\nC"
+    assert apply_patch.apply_update("a\nb\r\nc", "@@\n+d\n*** End of File") == "a\nb\r\nc\r\nd"
+    assert apply_patch.apply_update("a\nb\r\nc\n", "@@\n+d\n*** End of File") == "a\nb\r\nc\nd\n"
+    # a file with no ending at all borrows the diff's style, LF when the diff has no CRLF
+    assert apply_patch.apply_update("x", "-x\n+y\n+z\n") == "y\nz"
+
+
+class _CountedLines(list):
+    """A hunk's lines counting every iteration and slice taken of them."""
+
+    def __init__(self, items=()):
+        super().__init__(items)
+        self.passes = 0
+
+    def __iter__(self):
+        self.passes += 1
+        return super().__iter__()
+
+    def __getitem__(self, index):
+        self.passes += 1
+        return super().__getitem__(index)
+
+
+def _passes_over_the_hunk(monkeypatch, added: int) -> int:
+    """How often apply_update walks a hunk of `added` leading added lines before one context line."""
+    real_parse = apply_patch._parse
+    counted: list[_CountedLines] = []
+
+    def parse(diff):
+        hunks = real_parse(diff)
+        for hunk in hunks:
+            hunk.lines = _CountedLines(hunk.lines)
+            counted.append(hunk.lines)
+        return hunks
+
+    with monkeypatch.context() as patch:
+        patch.setattr(apply_patch, "_parse", parse)
+        apply_patch.apply_update("x\ny\n", "@@\n" + "+new\n" * added + " x\n")
+    return counted[0].passes
+
+
+def test_leading_added_lines_cost_one_scan_of_the_hunk_not_one_each(monkeypatch):
+    assert _passes_over_the_hunk(monkeypatch, 3) == _passes_over_the_hunk(monkeypatch, 40)
+
+
+def _mixed_result(before: list[str], after: list[str], ends: list[str], terminated: bool) -> str:
+    """The patched text by the rule: an equal line keeps its ending, a new one takes that of the source line before it (the first line's at the top)."""
+    out: list[tuple[str, str]] = []
+    matcher = difflib.SequenceMatcher(a=before, b=after, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            out.extend(zip(after[j1:j2], ends[i1:i2], strict=True))
+        elif tag != "delete":
+            out.extend((line, ends[max(i2 - 1, 0)]) for line in after[j1:j2])
+    text = "".join(line + end for line, end in out)
+    return text if terminated else text.removesuffix(out[-1][1])
+
+
+def test_fuzz_round_trip_mixed_ending_files():
+    rng = random.Random(20260716)
+    fresh = itertools.count()
+    for trial in range(150):
+        before = [f"m{trial} line {i}" for i in range(rng.randint(1, 20))]
+        after = _mutate(before, rng, fresh)
+        if after == before:
+            continue
+        ends = [rng.choice(("\n", "\r\n")) for _ in before]
+        original = "".join(line + end for line, end in zip(before, ends, strict=True))
+        terminated = rng.random() < 0.5
+        if not terminated:
+            original = original.removesuffix(ends[-1])
+            # the last line has no ending to lend: it takes the one above it, else the diff's LF
+            ends[-1] = ends[-2] if len(ends) > 1 else "\n"
+        patched = apply_patch.apply_update(original, _v4a(before, after))
+        assert patched == _mixed_result(before, after, ends, terminated), f"trial {trial} diverged"

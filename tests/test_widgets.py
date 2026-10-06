@@ -950,6 +950,58 @@ def test_an_unexpected_exit_ends_the_shell_card():
     assert ended == [True]
 
 
+@pytest.mark.parametrize("backend", [None, types.SimpleNamespace(running=False)], ids=["no backend", "a dead backend"])
+def test_a_quit_confirmed_after_minx_died_closes_the_window_at_once(backend):
+    destroyed: list[bool] = []
+    fake = types.SimpleNamespace(backend=backend, _closing=False, destroy=lambda: destroyed.append(True))
+    window.MainWindow._shut_down(fake)
+    assert destroyed == [True]
+    assert fake._closing is False  # no exit is coming, so nothing may wait for one
+
+
+def test_a_quit_while_minx_runs_waits_for_its_exit():
+    calls: list[str] = []
+    fake = types.SimpleNamespace(
+        backend=types.SimpleNamespace(running=True, close=lambda: calls.append("close")), _closing=False,
+        destroy=lambda: calls.append("destroy"), _sync_sensitivity=lambda: calls.append("sync"),
+        _closing_page=types.SimpleNamespace(set_description=calls.append),
+        _stack=types.SimpleNamespace(set_visible_child_name=calls.append),
+    )
+    window.MainWindow._shut_down(fake)
+    assert fake._closing is True
+    assert calls == ["sync", "Waiting for minx to finish", "closing", "close"]
+
+
+def idle_window(closing: bool) -> tuple[types.SimpleNamespace, list[str]]:
+    """A window fake with every attribute _ev_idle touches, and the page moves it makes in order."""
+    moves: list[str] = []
+    fake = types.SimpleNamespace(
+        props=types.SimpleNamespace(busy=True, ready=False), state={}, _origin="chat", _closing=closing, _memory=None,
+        _jobs=None, _done={}, set_focus=lambda _widget: moves.append("unfocus"), _update_title=lambda: None,
+        chat=types.SimpleNamespace(split=lambda: None, retract_gates=lambda: None),
+        _stack=types.SimpleNamespace(set_visible_child_name=moves.append),
+        composer=types.SimpleNamespace(focus=lambda: moves.append("focus"), set_attachments=lambda _paths: None),
+        settings=types.SimpleNamespace(sync=lambda _state: None),
+    )
+    return fake, moves
+
+
+def test_the_first_idle_shows_the_chat_page():
+    fake, moves = idle_window(closing=False)
+    window.MainWindow._ev_idle(fake, {"ev": "idle", "id": None, "state": {}})
+    assert fake.props.ready is True
+    assert fake.props.busy is False
+    assert moves == ["unfocus", "chat", "focus"]
+
+
+def test_an_idle_during_a_close_keeps_the_closing_page():
+    fake, moves = idle_window(closing=True)
+    window.MainWindow._ev_idle(fake, {"ev": "idle", "id": None, "state": {}})
+    assert fake.props.ready is True
+    assert fake.props.busy is False
+    assert moves == []
+
+
 def test_the_app_icons_ship_in_the_package():
     gi.require_version("GdkPixbuf", "2.0")
     from gi.repository import GdkPixbuf

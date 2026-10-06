@@ -157,8 +157,9 @@ def set_auto(auto: bool) -> None:
 
 
 def _read_definition(path: Path) -> dict:
-    """Extracts the TOOL literal via ast; the file is not executed."""
+    """Extracts the TOOL literal via ast once the file compiles as it runs; the file is not executed."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
+    compile(tree, path.name, "exec", dont_inherit=True)  # as the import loader compiles it; a __future__ import after TOOL parses but does not compile
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id == "TOOL" for t in node.targets
@@ -201,8 +202,9 @@ def listing() -> list[str]:
 def remove(name: str) -> bool:
     if name not in _registry:
         return False
-    _, path = _registry.pop(name)
-    path.unlink(missing_ok=True)
+    _, path = _registry[name]
+    path.unlink(missing_ok=True)  # first, so a failure leaves the registry matching the disk
+    del _registry[name]
     return True
 
 
@@ -295,6 +297,10 @@ def handle_create(arguments: str) -> str:
         return "error: parameters_json is nested too deeply to process"
     except ValueError as exc:
         return f"error: invalid parameters_json: {exc}"
+    try:
+        json.dumps(schema, allow_nan=False)  # the SDK serializes requests this way, so a non-finite number would fail every one
+    except ValueError:
+        return "error: invalid parameters_json: numbers must be finite"
 
     # the reviewed text is the text that runs: a lone CR hides code in the approval block but ends a line for Python
     code = builtin_tools.python_source(fields["python_code"])
@@ -321,6 +327,11 @@ def handle_create(arguments: str) -> str:
         preview = json.dumps(definition, indent=2)
     except RecursionError:
         return "error: parameters_json is nested too deeply to render"
+    try:
+        # the file that runs puts TOOL before the code, so a __future__ import in the code parses alone but does not compile; dont_inherit compiles as the import loader does
+        compile(body, f"{name}.py", "exec", dont_inherit=True)
+    except (SyntaxError, ValueError, RecursionError) as exc:
+        return f"error: python_code does not compile inside the tool file: {type(exc).__name__}: {exc}"
     ui.show_block(preview + "\n\n" + code, f"create_tool: {action} {name}")
     # --yes stops short of here: reviewing model-authored code is the security boundary, and only auto answers it
     if not ui.confirm(f"register tool {name!r}? it will run locally when called", _auto):

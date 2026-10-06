@@ -110,11 +110,10 @@ def test_entries_page_is_sized_from_the_collection_and_prefixes_ids():
 
 
 def test_listing_is_complete_at_any_size():
-    # no cap means no truncation note and nothing left out, however many entries the store holds
+    # no cap means nothing left out, however many entries the store holds
     many = [_memory(f"id{i}", f"note {i}") for i in range(2500)]
     lines = _backend(many).entries()
     assert len(lines) == 2500
-    assert not any("showing the first" in line for line in lines)
 
 
 def test_empty_collection_needs_no_page_at_all():
@@ -204,6 +203,27 @@ def test_supersession_and_forget_fold_case_fully():
     # .lower() leaves ß alone and .casefold() expands it, so caseless matching needs casefold
     backend = _backend([_memory("a1", "surname is Straße", tier="saved")])
     assert "replacing 1 outdated entry" in backend.save("surname is Meyer", False, "strasse")
+    assert backend.mem.deleted == ["a1"]
+
+
+def test_forget_matches_text_as_the_listing_shows_it():
+    # a listing collapses whitespace, so text copied from it must find an entry that stores a newline
+    backend = _backend([_memory("a1", "Likes tea.\nPrefers it hot.", tier="saved")])
+    assert backend.forget("likes tea. prefers it hot") == "deleted 1 memory"
+    assert backend.mem.deleted == ["a1"]
+
+
+def test_forget_collapses_the_needles_whitespace_too():
+    backend = _backend([_memory("a1", "Likes tea. Prefers it hot.", tier="saved")])
+    assert backend.forget("likes tea.\n  prefers") == "deleted 1 memory"
+    assert backend.mem.deleted == ["a1"]
+
+
+def test_replaces_matches_text_as_the_listing_shows_it():
+    # the contradicted fact must not survive for want of a newline the listing never showed
+    backend = _backend([_memory("a1", "Likes tea.\nPrefers it hot.", tier="saved")])
+    result = backend.save("Prefers coffee", core=False, replaces="Likes tea. Prefers")
+    assert "replacing 1 outdated entry" in result
     assert backend.mem.deleted == ["a1"]
 
 
@@ -375,8 +395,9 @@ _CONSTRUCTION_ENV = (
 )
 
 
-def _fake_mem0(monkeypatch, seen, nlp=True, bm25=True):
-    """A mem0 stand-in recording the environment it is built in and answering the capability checks as told."""
+def _fake_mem0(monkeypatch, seen, nlp=True, bm25=True, errors=None):
+    """A mem0 stand-in recording the environment it is built in and the closes it gets, answering the capability checks as told and raising errors["search"] or errors["close"] when given."""
+    errors = errors or {}
     for key in _CONSTRUCTION_ENV:
         monkeypatch.delenv(key, raising=False)  # the constructor's setdefaults are then undone after the test
 
@@ -388,7 +409,14 @@ def _fake_mem0(monkeypatch, seen, nlp=True, bm25=True):
         vector_store = _Store()
 
         def search(self, query, **kwargs):
+            if "search" in errors:
+                raise errors["search"]
             return {"results": []}
+
+        def close(self):
+            seen["closed"] = seen.get("closed", 0) + 1
+            if "close" in errors:
+                raise errors["close"]
 
     class _Memory:
         @staticmethod
@@ -446,9 +474,34 @@ def test_a_missing_spacy_model_stops_startup_before_mem0_downloads_it(monkeypatc
 
 def test_spacy_or_bm25_that_failed_to_load_stops_startup(monkeypatch, tmp_path):
     # mem0 swallows both failures with a log line and runs on without lemmas, entities or keyword search
-    _fake_mem0(monkeypatch, {}, nlp=False)
+    no_spacy: dict = {}
+    _fake_mem0(monkeypatch, no_spacy, nlp=False)
     with pytest.raises(MemoryBackendError, match="spaCy could not load"):
         Mem0Memory(tmp_path, "u1")
-    _fake_mem0(monkeypatch, {}, bm25=False)
+    assert no_spacy["closed"] == 1  # the store opened for the failed start is released
+    no_bm25: dict = {}
+    _fake_mem0(monkeypatch, no_bm25, bm25=False)
     with pytest.raises(MemoryBackendError, match="BM25 keyword search is unavailable"):
         Mem0Memory(tmp_path, "u1")
+    assert no_bm25["closed"] == 1
+
+
+def test_a_warmup_that_raises_closes_the_store_and_lets_the_failure_through(monkeypatch, tmp_path):
+    seen: dict = {}
+    _fake_mem0(monkeypatch, seen, errors={"search": RuntimeError("collection unreadable")})
+    with pytest.raises(RuntimeError, match="collection unreadable"):
+        Mem0Memory(tmp_path, "u1")
+    assert seen["closed"] == 1
+
+
+def test_a_close_that_fails_does_not_mask_why_startup_stopped(monkeypatch, tmp_path):
+    _fake_mem0(monkeypatch, {}, nlp=False, errors={"close": OSError("close exploded")})
+    with pytest.raises(MemoryBackendError, match="spaCy could not load"):
+        Mem0Memory(tmp_path, "u1")
+
+
+def test_a_store_that_started_clean_is_left_open(monkeypatch, tmp_path):
+    seen: dict = {}
+    _fake_mem0(monkeypatch, seen)
+    Mem0Memory(tmp_path, "u1")
+    assert "closed" not in seen

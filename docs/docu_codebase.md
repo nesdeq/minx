@@ -28,7 +28,7 @@ Five decisions define the architecture; every module serves at least one:
    a deliberate event: a command that changes the instructions or the tools
    (a tool toggle, `/system`, `/image`, `/mcp`, `/files`), a newly
    registered user tool, a core-memory change, a compaction, or the eviction
-   of an ephemeral output once it has been answered.
+   of an ephemeral output when a turn finishes cleanly.
 2. **Stateless only.** Every request carries `store: false` and the full
    item history, reasoning items included (encrypted passback). No response
    is kept at OpenAI for minx to fetch later. One threading model, no
@@ -119,16 +119,17 @@ back. `commands.py` sits above the engine, `cli.py` above both, and
 `launch.py` is the whole of the variant choice: `--cli` sends argv to
 `cli.main`, anything else to this platform's window, and every variant parses
 argv with the same `cli.parse_args`, which also answers `-h`, `--help` and
-`--version` before any window opens. On Linux the window is `gtk/app.py`, in
-this same interpreter; a GTK stack that will not load, or a session with no
-display, exits 1 with a pointer to `--cli`. On macOS the window is a separate
-binary, so `macos.py` execs `Minx.app` from either Applications folder,
-`/Applications` first since install.sh puts it there, with `MINX_PYTHON`
-naming the interpreter it must run minx with (a Dock launch has no shell to
-inherit one from, and falls back to what install.sh recorded in the app's
-defaults). `MINX_APP` names the app outright; `MINX_APP_DIR` tells install.sh
-where to put it, and an app put anywhere but the two Applications folders is
-written into the launcher as `MINX_APP`.
+`--version`: `launch.py` calls it for those before any window module is
+imported, so they print where the GTK stack cannot load. On Linux the window
+is `gtk/app.py`, in this same interpreter; a GTK stack that will not load, or
+a session with no display, exits 1 with a pointer to `--cli`. On macOS the
+window is a separate binary, so `macos.py` execs `Minx.app` from either
+Applications folder, `/Applications` first since install.sh puts it there, with
+`MINX_PYTHON` naming the interpreter it must run minx with (a Dock launch has
+no shell to inherit one from, and falls back to what install.sh recorded in the
+app's defaults). `MINX_APP` names the app outright; `MINX_APP_DIR` tells
+install.sh where to put it, and an app put anywhere but the two Applications
+folders is written into the launcher as `MINX_APP`.
 
 Either window then runs minx in a child process and speaks one protocol to it:
 `bridge.py` rebinds `ui`'s output and gate functions to JSON lines on a pipe and
@@ -209,7 +210,8 @@ everything else becomes a user message item and enters
 5. **Settle.** On the clean exit: post-turn memory extraction fires in the
    background (`memory.auto_add`, with the turn's first user text and the
    final response's reply), and ephemeral tool outputs (fetch_news) are
-   stubbed out of history.
+   stubbed out of history, those of an aborted turn too, whose call ids wait in
+   `Repl.ephemeral_ids` for the next clean exit.
 6. **Recover.** `finally`: an aborted turn is preserved: uncommitted
    pending items (the user message or executed tool outputs) join history
    and `executors.interrupted_outputs` answers any dangling calls, so the
@@ -221,7 +223,8 @@ everything else becomes a user message item and enters
    committed compacts (`responses.compact`) and retries once; mid-turn
    overflow preserves the turn and arms a forced compaction between turns
    (`maybe_auto_compact`, also triggered at 80% of the window). A message that
-   overflows an empty history is named as too large on its own.
+   overflows an empty history, or is still over the window after that retry, is
+   named as too large on its own and dropped, not kept.
 
 Ctrl+C mid-stream closes the SSE connection and ends the turn, which is then
 preserved like any other aborted turn; Ctrl+C mid-shell kills only that
@@ -260,7 +263,8 @@ Read these before changing tool wiring; do not work from memory.
    `list_dir`, `calc`): trivial implementations whose home is the shared
    module; definition in `FUNCTION_DEFINITIONS`, handler beside it. `calc`
    evaluates in a child process running the leaf `tools/arith.py` isolated
-   (`-I`), so Ctrl+C can end a runaway power.
+   (`-I`), so Ctrl+C can end a runaway power; the child lifts the interpreter's
+   cap on integer digits, so integers stay exact.
 3. **Subsystem tool** (`memory/__init__.py`: `search_memory`,
    `save_memory`): the implementation is a package, so the package owns
    `TOOL_DEFINITIONS` and `HANDLERS` beside `tool_search`/`tool_save`;
@@ -303,7 +307,8 @@ Read these before changing tool wiring; do not work from memory.
   naming tools; `dispatch` returns every failure as an error string.
 - `executors._execute` is the top of dispatch, keyed on response item
   type. `engine.run_turn` collects ephemeral call ids and evicts their
-  bulky outputs from history once answered.
+  bulky outputs from history when a turn finishes cleanly, an aborted turn's
+  included.
 
 No module outside a tool's home may hardcode that tool's name to change its
 behavior. Presentation-only touches stay in `executors` and are the one
@@ -331,7 +336,9 @@ failure-vs-empty display distinction.
   `--yes` alone, so `/auto off` leaves the gates as `--yes` set them;
   `usertools.set_auto` carries the flag to `create_tool`, which never sees
   `Settings`. Every gate shows what it asks about through `ui.show_block`,
-  which writes each hidden character as a visible escape.
+  which writes each hidden character as a visible escape. A patch's question
+  names the file the write lands in, symlinks resolved (a delete names the link
+  itself), and says when a `create_file` replaces an existing file.
 - **Ephemeral output**: bulk the model reads once and summarizes sets
   `EPHEMERAL = True` so history is not flooded.
 - **Files land in the output folder**: a subprocess runs with
@@ -370,12 +377,14 @@ or fewer where the filesystem's `NAME_MAX` is tighter; no builtin
 collision), `_strictify`s the
 schema (closed objects, all-required, recursing structurally so a property
 literally named "properties" is not mistaken for a keyword, and refusing what
-it cannot close rather than shipping it), normalizes the code's line endings
-as `run_python` does, parses it with `ast` requiring a module-level `run`
-(never executing at load), prompts unless auto stands in, persists to
-`~/.minx/tools/<name>.py`, and registers. At startup every file there passes
+it cannot close, or a number that is not finite, rather than shipping it),
+normalizes the code's line endings as `run_python` does, parses it with `ast`
+requiring a module-level `run` (never executing at load), compiles the file it
+will write, `TOOL` first, refusing code that parses alone but does not compile
+there (a leading `__future__` import), prompts unless auto stands in, persists
+to `~/.minx/tools/<name>.py`, and registers. At startup every file there passes
 the same checks (its name the file's stem, its schema already in the strict
-form `_strictify` writes) or is skipped with a warning.
+form `_strictify` writes, and it compiles) or is skipped with a warning.
 Calling a user tool runs the file in a fresh isolated subprocess (`python -I`,
 so a module the model left in the output folder cannot shadow the runner's
 imports) with the arguments as JSON on stdin; a spawn failure comes back as an
@@ -412,7 +421,8 @@ warmup search loads spaCy, fastembed and the collection eagerly, and the
 capability check that follows requires both spaCy pipelines and BM25 keyword
 search to be live, since mem0 drops any of them with a log line. Every
 failure there, and a first digest that cannot be read, is a
-`MemoryBackendError` that stops startup (exit 2).
+`MemoryBackendError` that stops startup (exit 2), the store it opened closed
+first.
 
 **Tiers.** Every entry carries `metadata.tier`:
 
@@ -431,20 +441,22 @@ at startup into `settings.memory_digest`; a listener (registered in cli.py,
 fired by the facade after every save and forget) pushes the recomputed
 digest so a core change lands in the very next request. Cost: one
 prompt-cache miss per core change; identical recomputes keep identical
-bytes and the cache.
+bytes and the cache. `/memory reload` reads it again and, when the read
+fails, says so and keeps the last one.
 
 **Supersession.** `save_memory(content, core, replaces)`: a non-null
 `replaces` adds the fact, then deletes every entry that predates the add and
-contains that needle (caseless, `casefold`), across all tiers, under the same
-lock, and reports the count. Add-then-delete is the atomicity guarantee: mem0
-has no transaction, so a failure between the two steps leaves the old fact
-standing rather than a hole. Each victim is deleted on its own, and one that
-fails is named in the result while the rest still go. mem0 is ADD-only and
-consolidates nothing, so this is the only mechanism keeping a corrected
-fact from coexisting with its contradiction. Blank needles delete nothing.
-Nothing gates it: the model can delete any entry whose text it can quote.
-Human-side deletion is `/memory forget <id:prefix|text>` (ids never match
-text and vice versa).
+contains that needle (caseless, `casefold`, whitespace collapsed as every
+listing shows it), across all tiers, under the same lock, and reports the
+count. Add-then-delete is the atomicity guarantee: mem0 has no transaction, so
+a failure between the two steps leaves the old fact standing rather than a
+hole. Each victim is deleted on its own, and one that fails is named in the
+result while the rest still go. mem0 is ADD-only and consolidates nothing, so
+this is the only mechanism keeping a corrected fact from coexisting with its
+contradiction. Blank needles delete nothing. Nothing gates it: the model can
+delete any entry whose text it can quote. Human-side deletion is
+`/memory forget <id:prefix|text>` (ids never match text and vice versa; text
+matches as a needle does).
 
 **Privacy.** mem0's history table keeps a row per change, and a delete's row
 holds the deleted text; minx purges the history rows of every memory it
@@ -542,20 +554,25 @@ bullets/ordered items/quotes/fences/tables, hanging-indent word wrap measured
 in terminal cells, OpenAI citation-token stripping) with one hard invariant:
 **output is chunk-invariant**, the same text renders identically however the
 deltas split it. Emphasis has two spellings and they never cross: only the
-delimiter that opened a span may close it. `_` is read under stricter rules
-than `*`, since identifiers carry underscores and losing one renames the thing
-in front of the user: a lone `_` opens only where CommonMark's flanking rules
-allow AND the rest of the line already holds a closer; an underscore still
-inside the opener's own word settles it as a name outright, so
-`_leading_underscore` keeps its marker whatever follows on the line; and a run
-of two or more (`__init__`) is never a marker at all. That closer lookahead is
-the one place the renderer may hold a whole line.
+delimiter that opened a span may close it. A star, single or double, opens
+only where a closer follows on the line, outside code spans, and a star closes
+only where CommonMark's flanking rules let it, as both windows read it, so
+`rm *.tmp` and `f(*args) and g(*args)` keep their stars. `_` is read under
+stricter rules than `*`, since identifiers carry underscores and losing one
+renames the thing in front of the user: a lone `_` opens only where
+CommonMark's flanking rules allow AND the rest of the line already holds a
+closer; an underscore still inside the opener's own word settles it as a name
+outright, so `_leading_underscore` keeps its marker whatever follows on the
+line; and a run of two or more (`__init__`) is never a marker at all. That
+closer lookahead, for `*` and `_` alike, is the one place the renderer may
+hold a whole line.
 A marker is markup and never reaches the terminal: a fence's backticks and
 info string are consumed like an inline span's, and the block renders under a
-dim `│` gutter at the opener's indent, verbatim and unwrapped. A table is
-fitted rather than wrapped whole: its widest columns shrink until the row fits
-the terminal, cells wrap inside the column they were given, and a row stands as
-tall as its tallest cell.
+dim `│` gutter at the opener's indent, verbatim and unwrapped. A line of three
+or more backticks with another backtick after the run is inline code, not a
+fence. A table is fitted rather than wrapped whole: its widest columns shrink
+until the row fits the terminal, cells wrap inside the column they were given,
+and a row stands as tall as its tallest cell.
 
 Approval prompts (`confirm`, `confirm_shell`) show what they ask about through
 `ui.show_block`, which writes every hidden character (controls but tab and
@@ -582,7 +599,10 @@ CLI behavior; `cli.build_settings` is the single argv translation point,
 `/set` and `/tool` mutate it live (with validation that leaves settings
 untouched on bad input). Price and context-window tables carry a
 `MODEL_DATA_VERIFIED` date and degrade gracefully for unknown models
-(cost estimation off, auto-compact disarmed, both announced). The
+(cost estimation off, auto-compact disarmed, both announced). The price tables
+hold the standard tier's rates, so a response served on another tier gets no
+estimate either and marks the session estimate partial, its tokens still
+counted. `/usage` counts a compaction call as it counts a turn. The
 shell/code_interpreter API rivalry is enforced in one place
 (`Settings.enable_tool`). Every numeric limit is a named constant beside the
 code it bounds, and one that refuses a value states the limit in its message;
@@ -728,16 +748,23 @@ XCTest ships with Xcode, and the Command Line Tools are all minx asks for.
   resends also pass `by_alias=True`, since the SDK names the wire's `async`
   field `async_`, and resending that spelling is a 400.
 - The SDK streams over `httpx2`, and its exception tree is unrelated to
-  `httpx`'s. `engine` catches `httpx2.HTTPError` because stream iteration
-  raises the transport's own error rather than `APIConnectionError`, and
-  `test_run_turn` pins that family: a test built on the legacy one passes
-  against a handler that catches nothing.
+  `httpx`'s. `engine` catches both `httpx2.HTTPError` and `APIError` around
+  stream iteration, because whether a transport failure there arrives as the
+  transport's own error or wrapped in `APIConnectionError` depends on the SDK
+  release, and `test_run_turn` pins the `httpx2` family: a test built on the
+  legacy one passes against a handler that catches nothing.
 - shell and code_interpreter are mutually exclusive per request (API 400,
   undocumented); `enable_tool` displaces the rival.
 - `max_output_length` on shell calls is a combined stdout+stderr character
   budget per command, not one pool the call's commands share, echoed back in
   the output item. minx cuts to the budget with a note inside it, so the model
   learns the output was cut.
+- A background job runs every command and exits with the first failing
+  command's status, as the foreground reports each one's own. A job whose
+  shell exited but left processes in its group still counts as running: its
+  status says so, the bridge lists it as running, `cli` reports it at exit, and
+  `/jobs stop` still signals them. Once that group is seen empty the job is
+  never probed again, since its number is then free for another program.
 - readline is libedit on stock macOS: Ctrl+R needs the em-inc-search-prev
   binding, and prompt escapes must be wrapped in \001/\002.
 - A one-shot `--prompt` run still flushes memory retention before exit, and

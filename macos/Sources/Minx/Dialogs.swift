@@ -178,6 +178,13 @@ final class JobsModel: ObservableObject {
     @Published var jobs: [MinxKit.Job] = []
     @Published var opened: Int?
     @Published var log = ""
+    private var asked = 0
+
+    /// Numbers a log lookup; only the newest one's answer is shown, since an older one can arrive after it.
+    private func ask() -> Int {
+        asked += 1
+        return asked
+    }
 
     /// A fresh listing; the open job's log reloads once that job has ended, and a running one's on Reload.
     func show(_ listed: [MinxKit.Job], _ session: Session) {
@@ -195,9 +202,11 @@ final class JobsModel: ObservableObject {
 
     func load(_ session: Session) {
         guard let id = opened else { return }
+        let number = ask()
         session.query("job_log", arg: .number(Double(id))) { [weak self] ok, data in
+            guard let self, number == asked else { return }
             // a log is whatever the commands printed, escapes included
-            self?.log = TermText(ok ? (data.string ?? "") : "error: \(data.string ?? "failed")").text
+            log = TermText(ok ? (data.string ?? "") : "error: \(data.string ?? "failed")").text
         }
     }
 }

@@ -28,17 +28,17 @@ func termTextChecks(_ t: Tester) {
             seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
             return Int(seed >> 33) % max(1, bound)
         }
-        let characters = Array(sample)
+        let scalars = Array(sample.unicodeScalars)  // cut between scalars, since a Character holds CR LF whole
         for _ in 0..<40 {
             var cuts = Set<Int>()
-            for _ in 0..<next(characters.count / 2) { cuts.insert(next(characters.count)) }
+            for _ in 0..<next(scalars.count / 2) { cuts.insert(next(scalars.count)) }
             var chunks: [String] = []
             var previous = 0
             for cut in cuts.sorted() {
-                chunks.append(String(characters[previous..<cut]))
+                chunks.append(String(String.UnicodeScalarView(scalars[previous..<cut])))
                 previous = cut
             }
-            chunks.append(String(characters[previous...]))
+            chunks.append(String(String.UnicodeScalarView(scalars[previous...])))
             t.equal(render(chunks), expected, "\(chunks.count) chunks")
         }
     }

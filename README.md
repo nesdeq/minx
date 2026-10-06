@@ -65,9 +65,10 @@ and an app put anywhere else is written into the launcher.
 minx reads `OPENAI_API_KEY` from its environment, so a terminal launch inherits
 your shell's. a window started from the desktop inherits nothing.
 
-on macos the window asks once and keeps the key in the keychain. on linux put it
-where the desktop session sees it: one line `OPENAI_API_KEY=sk-...` in
-`~/.config/environment.d/openai.conf`, `chmod 600`, log out and back in.
+on macos the window asks once and keeps the key in the keychain, and its failure
+page can replace it. on linux put it where the desktop session sees it: one line
+`OPENAI_API_KEY=sk-...` in `~/.config/environment.d/openai.conf`, `chmod 600`,
+log out and back in.
 
 ## use
 

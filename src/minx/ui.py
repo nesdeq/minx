@@ -148,11 +148,12 @@ def ensure_line_start() -> None:
 
 def _line(text: str) -> None:
     with _write_lock:
-        if _prompt is not None and sys.stdout.isatty():
+        prompt = _prompt  # prompt_open on the main thread takes no lock, so it is read once
+        if prompt is not None and sys.stdout.isatty():
             # a background line lands while the user types: erase the prompt row, print above it, then redraw prompt and typing
             sys.stdout.write("\r\033[K")
             _raw(text + "\n")
-            sys.stdout.write(_prompt.replace("\001", "").replace("\002", "") + _typed())
+            sys.stdout.write(prompt.replace("\001", "").replace("\002", "") + _typed())
             sys.stdout.flush()
             return
         ensure_line_start()
@@ -323,7 +324,7 @@ def print_citations(citations: list[dict]) -> None:
         _line(paint("  files cited: " + ", ".join(cited_files.values()), DIM))
 
 
-def print_usage(usage, model: str, web_calls: int, session_cost: float | None) -> None:
+def print_usage(usage, model: str, web_calls: int, session_cost: float | None, service_tier: str | None = None) -> None:
     """Per-turn token and cost line from a completed Response's usage block."""
     if usage is None:
         return
@@ -333,7 +334,7 @@ def print_usage(usage, model: str, web_calls: int, session_cost: float | None) -
         f"in {usage.input_tokens:,} ({cached:,} cached)",
         f"out {usage.output_tokens:,}" + (f" ({reasoning:,} reasoning)" if reasoning else ""),
     ]
-    cost = turn_cost(usage, model, web_calls)
+    cost = turn_cost(usage, model, web_calls, service_tier)
     if cost is not None:
         parts.append(f"${cost:.6f}")
         if session_cost is not None:
@@ -341,9 +342,13 @@ def print_usage(usage, model: str, web_calls: int, session_cost: float | None) -
     _line(paint("  ⏺ " + " | ".join(parts), DIM))
 
 
-def turn_cost(usage, model: str, web_calls: int = 0) -> float | None:
-    """USD estimate for one turn; None when the model has no price entry."""
-    if usage is None:
+# the price tables hold the standard tier's rates; None is a response that names no tier
+_STANDARD_TIERS = (None, "auto", "default")
+
+
+def turn_cost(usage, model: str, web_calls: int = 0, service_tier: str | None = None) -> float | None:
+    """USD estimate for one turn; None when the model has no price entry or the response was served on another tier."""
+    if usage is None or service_tier not in _STANDARD_TIERS:
         return None
     prices = price_for(model, usage.input_tokens)  # picks the long-context tier when it applies
     if prices is None:

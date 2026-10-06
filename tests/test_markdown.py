@@ -88,6 +88,23 @@ def test_fence_marker_line_never_reaches_the_terminal():
     md.flush()
 
 
+def test_backticks_after_a_triple_run_make_inline_code_not_a_fence():
+    # CommonMark: a backtick fence's info string holds no backtick, so this line is a span and the lines after it are prose
+    out = render("```print(1)``` prints one\nand this line is prose\nso is this\n")
+    assert visible(out) == "print(1) prints one\nand this line is prose\nso is this\n"
+    assert ui.CYAN in out  # the span is inline code, not a gutter block
+
+
+def test_an_indented_triple_run_with_a_closing_run_is_inline_code():
+    assert visible(render("  ```a``` b\n")) == "  a b\n"
+
+
+def test_an_unterminated_triple_run_line_waits_for_the_flush():
+    md = MarkdownStream(color=True)
+    assert md.feed("```a``` b") == ""  # the line's end decides, so it is held
+    assert visible(md.flush()) == "a b"
+
+
 def test_ordered_items_keep_their_number():
     assert visible(render("1. one\n2) two\n10. ten\n")) == "1. one\n2) two\n10. ten\n"
 
@@ -115,6 +132,99 @@ def test_header_levels_are_visually_distinct():
 
 def test_multiplication_star_survives():
     assert visible(render("3 * 4 = 12")) == "3 * 4 = 12"
+
+
+def test_a_shell_glob_star_stays_literal():
+    # a star with no closer on its line is text, so the user reads the command the model wrote
+    out = render("run rm *.tmp in the dir\n")
+    assert visible(out) == "run rm *.tmp in the dir\n"
+    assert ui.ITALIC not in out
+
+
+def test_lone_stars_without_a_closing_star_stay_literal():
+    # the second star follows whitespace, so it cannot close the first
+    out = render("ls *.py and *.txt\n")
+    assert visible(out) == "ls *.py and *.txt\n"
+    assert ui.ITALIC not in out
+
+
+def test_a_double_star_glob_stays_literal():
+    out = render("use glob **/*.py here\n")
+    assert visible(out) == "use glob **/*.py here\n"
+    assert ui.BOLD not in out and ui.ITALIC not in out
+
+
+def test_spaced_double_stars_stay_literal():
+    # a double star before whitespace opens nothing, though another follows
+    out = render("2 ** 3 and 4 ** 5\n")
+    assert visible(out) == "2 ** 3 and 4 ** 5\n"
+    assert ui.BOLD not in out
+
+
+def test_an_unclosed_double_star_stays_literal():
+    out = render("**unclosed\nnext")
+    assert visible(out) == "**unclosed\nnext"
+    assert ui.BOLD not in out
+
+
+def test_a_star_that_cannot_close_is_not_a_closer():
+    # CommonMark's right-flanking rule, which both windows follow: a star before a word, after a bracket or a space, closes nothing
+    for text in (
+        "call f(*args) and g(*args) too\n",
+        "call f(**kwargs) and g(**kwargs) too\n",
+        "**kwargs and **options are dicts\n",
+        "**Note:**text\n",
+        "5 **** rating\n",
+    ):
+        out = render(text)
+        assert visible(out) == text, text
+        assert ui.BOLD not in out and ui.ITALIC not in out, text
+
+
+def test_a_double_star_that_cannot_close_stays_text_inside_bold():
+    out = render("**a ** b** c")
+    assert visible(out) == "a ** b c"
+    assert ui.BOLD in out
+
+
+def test_an_unclosed_star_beside_an_underscore_stays_literal():
+    out = render("*foo_ bar")
+    assert visible(out) == "*foo_ bar"
+    assert ui.ITALIC not in out
+
+
+def test_a_star_inside_a_code_span_is_not_a_closer():
+    out = render("run *.py and `*.txt` now\n")
+    assert visible(out) == "run *.py and *.txt now\n"
+    assert ui.ITALIC not in out
+
+
+def test_closed_star_emphasis_still_renders():
+    bold = render("**bold** plain")
+    assert ui.BOLD in bold and visible(bold) == "bold plain"
+    italic = render("an *italic* word")
+    assert ui.ITALIC in italic and visible(italic) == "an italic word"
+    both = render("***both***")
+    assert ui.BOLD + ui.ITALIC in both and visible(both) == "both"
+    nested = render("*a **b** c*")
+    assert ui.BOLD + ui.ITALIC in nested and visible(nested) == "a b c"
+
+
+def test_a_star_waits_for_its_closer_and_the_flush_decides():
+    md = MarkdownStream(color=True)
+    assert visible(md.feed("an *ital")) == "an "  # held from the star
+    assert visible(md.feed("ic* word")) == "italic word"
+    md.flush()
+    md = MarkdownStream(color=True)
+    assert visible(md.feed("run rm *.tmp")) == "run rm "
+    assert visible(md.flush()) == "*.tmp"
+
+
+def test_table_cells_decide_their_stars_within_the_cell():
+    # a star in one cell never pairs with a star in another
+    out = render("| rm *.tmp | *x* |\n|---|---|\n| a | b |\n")
+    assert visible(out).splitlines()[0] == "rm *.tmp │ x"
+    assert ui.ITALIC in out
 
 
 def test_underscore_italic_renders():
@@ -166,7 +276,8 @@ def test_underscore_without_a_closer_on_its_line_stays_literal():
 
 def test_emphasis_delimiters_never_cross():
     # only the delimiter that opened a span may close it; the other spelling is ordinary text inside it
-    assert visible(render("*foo_ bar")) == "foo_ bar"
+    assert visible(render("*foo_ bar")) == "*foo_ bar"  # the unclosed star stays
+    assert visible(render("*foo_ bar*")) == "foo_ bar"
     assert visible(render("_foo* bar_")) == "foo* bar"
     assert visible(render("*star* and _under_ mixed")) == "star and under mixed"
 
@@ -185,9 +296,10 @@ def test_underscore_emphasis_split_across_deltas_is_invariant():
 
 
 def test_styles_reset_at_newline():
-    out = render("**unclosed\nnext")
+    out = render("`unclosed\nnext")
     assert visible(out) == "unclosed\nnext"
     assert out.count(ui.RESET) >= 1
+    assert out.split("\n")[1] == "next"  # the second line carries no style
 
 
 def test_flush_releases_held_tail():
@@ -221,6 +333,58 @@ def test_link_split_across_deltas_is_invariant():
     for cut in range(len(s) + 1):
         md = MarkdownStream(color=True)
         assert visible(md.feed(s[:cut]) + md.feed(s[cut:]) + md.flush()) == ref
+
+
+# star and fence lines whose reading waits on text a later delta may carry, with what each shows
+_HELD_DECISIONS = {
+    "run rm *.tmp in the dir\n": "run rm *.tmp in the dir\n",
+    "ls *.py and *.txt\n": "ls *.py and *.txt\n",
+    "use glob **/*.py here\n": "use glob **/*.py here\n",
+    "2 ** 3 and 4 ** 5\n": "2 ** 3 and 4 ** 5\n",
+    "run *.py and `*.txt` now\n": "run *.py and *.txt now\n",
+    "*foo_ bar": "*foo_ bar",
+    "*foo_ bar*": "foo_ bar",
+    "**unclosed\nnext": "**unclosed\nnext",
+    "***x": "***x",
+    "**bold** plain": "bold plain",
+    "an *italic* word": "an italic word",
+    "***both***": "both",
+    "*a **b** c*": "a b c",
+    "3 * 4 = 12": "3 * 4 = 12",
+    "*a\nb*": "*a\nb*",
+    "**a\nb**": "**a\nb**",
+    "*a b** c": "*a b** c",
+    "ls *.py and a** b\n": "ls *.py and a** b\n",
+    "call f(*args) and g(*args) too\n": "call f(*args) and g(*args) too\n",
+    "call f(**kwargs) and g(**kwargs) too\n": "call f(**kwargs) and g(**kwargs) too\n",
+    "**kwargs and **options are dicts\n": "**kwargs and **options are dicts\n",
+    "**Note:**text": "**Note:**text",
+    "**a ** b** c": "a ** b c",
+    "5 **** rating\n": "5 **** rating\n",
+    "_italic with **bold** inside it_": "italic with bold inside it",
+    "```print(1)``` prints one\nand this line is prose\nso is this\n": "print(1) prints one\nand this line is prose\nso is this\n",
+    "  ```a``` b\n": "  a b\n",
+    "```a`b\nnext\n": "ab\nnext\n",
+    "````a```\nnext\n": "a\nnext\n",
+    "```py\ncode\n```\ndone": "│ code\ndone",
+}
+
+
+def test_held_star_and_fence_decisions_are_chunk_invariant():
+    for s, shown in _HELD_DECISIONS.items():
+        ref = render(s)
+        assert visible(ref) == shown, s
+        for cut in range(len(s) + 1):
+            assert render(s[:cut], s[cut:]) == ref, (s, cut)
+
+
+def test_held_star_and_fence_decisions_survive_two_cuts():
+    for s, shown in _HELD_DECISIONS.items():
+        ref = render(s)
+        assert visible(ref) == shown, s
+        for first in range(len(s) + 1):
+            for second in range(first, len(s) + 1):
+                assert render(s[:first], s[first:second], s[second:]) == ref, (s, first, second)
 
 
 def _wrap(s, width, *cuts):

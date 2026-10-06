@@ -716,6 +716,22 @@ def test_a_command_that_never_stops_printing_still_meets_its_deadline(monkeypatc
     assert result["output"][0]["outcome"] == {"type": "timeout"}
 
 
+def test_a_command_that_closed_its_pipes_does_not_spin_the_loop(monkeypatch):
+    # a pipe at its end reads ready forever, so a loop that keeps it registered spins a core until the command exits
+    selects = []
+
+    class _CountingSelector(executors.selectors.DefaultSelector):
+        def select(self, timeout=None):
+            selects.append(timeout)
+            return super().select(timeout)
+
+    monkeypatch.setattr(executors.selectors, "DefaultSelector", _CountingSelector)
+    result = executors._run_live("exec sleep 0.2 >/dev/null 2>&1", None)
+    wakers = ("stdout", "stderr", "exit")  # each descriptor the loop registers wakes it at most once
+    assert result == ("", "", {"type": "exit", "exit_code": 0}, False)
+    assert len(selects) <= len(wakers)
+
+
 def test_a_cut_output_says_so_inside_the_budget(monkeypatch, tmp_path):
     monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
     result = executors._shell_call(
@@ -811,6 +827,79 @@ def test_an_unknown_home_in_a_patch_path_fails_the_patch(monkeypatch):
         _patch_item("create_file", "~nosuchuser123456xyz/x.txt", "+x"), Settings()
     )
     assert result["status"] == "failed" and "RuntimeError" in result["output"]
+
+
+def test_a_patch_path_that_cannot_resolve_fails_before_any_question(monkeypatch):
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: pytest.fail("a path that cannot resolve must not ask"))
+    for op_type in ("create_file", "update_file", "delete_file"):
+        result = executors._apply_patch_call(_patch_item(op_type, "~nosuchuser123456xyz/x.txt", "+x"), Settings())
+        assert result["status"] == "failed" and "RuntimeError" in result["output"], op_type
+
+
+def test_a_patch_through_a_symlink_asks_about_the_real_target(monkeypatch, tmp_path):
+    from minx.tools import builtin_tools
+
+    out = tmp_path / "out"
+    out.mkdir()
+    real = tmp_path / "elsewhere.txt"
+    real.write_text("a\n")
+    (out / "innocent.txt").symlink_to(real)
+    monkeypatch.setattr(builtin_tools, "_workdir", out)
+    asked, shown = [], []
+    monkeypatch.setattr(ui, "show_block", lambda body, title: shown.append(title))
+    monkeypatch.setattr(ui, "confirm", lambda prompt, auto_yes=False: asked.append(prompt) or False)
+    result = executors._apply_patch_call(_patch_item("update_file", "innocent.txt", "-a\n+A\n"), Settings())
+    assert asked == [f"update_file {real.resolve()}?"]
+    assert shown == ["apply_patch update_file innocent.txt"]  # the review block keeps the name the model wrote
+    assert result["status"] == "failed" and real.read_text() == "a\n"
+
+
+def test_a_relative_patch_path_is_asked_about_under_the_output_folder(monkeypatch, tmp_path):
+    from minx.tools import builtin_tools
+
+    out = tmp_path / "out"
+    out.mkdir()
+    monkeypatch.setattr(builtin_tools, "_workdir", out)
+    asked = []
+    monkeypatch.setattr(ui, "confirm", lambda prompt, auto_yes=False: asked.append(prompt) or True)
+    result = executors._apply_patch_call(_patch_item("create_file", "notes/todo.txt", "+hi"), Settings())
+    assert asked == [f"create_file {(out / 'notes' / 'todo.txt').resolve()}?"]
+    assert result["output"] == "create_file applied to notes/todo.txt"  # no file exists there to replace
+    assert (out / "notes" / "todo.txt").read_text() == "hi"
+
+
+def test_create_file_over_an_existing_file_says_it_replaces_it(monkeypatch, tmp_path, capsys):
+    target = tmp_path / "old.txt"
+    target.write_text("old\n")
+    asked = []
+    monkeypatch.setattr(ui, "confirm", lambda prompt, auto_yes=False: asked.append(prompt) or False)
+    declined = executors._apply_patch_call(_patch_item("create_file", target, "+new\n+"), Settings())
+    assert asked == [f"create_file {target.resolve()}, replacing the file there?"]
+    assert declined["status"] == "failed" and target.read_text() == "old\n"
+    monkeypatch.setattr(ui, "confirm", lambda prompt, auto_yes=False: True)
+    approved = executors._apply_patch_call(_patch_item("create_file", target, "+new\n+"), Settings())
+    note = f"create_file applied to {target}, replacing the file that was there"
+    assert approved == {"type": "apply_patch_call_output", "call_id": "p1", "status": "completed", "output": note}
+    assert target.read_text() == "new\n"
+    assert note in capsys.readouterr().out
+
+
+def test_a_delete_through_a_symlink_is_asked_about_the_link_not_its_target(monkeypatch, tmp_path):
+    from minx.tools import builtin_tools
+
+    out = tmp_path / "out"
+    out.mkdir()
+    real = tmp_path / "keep.txt"
+    real.write_text("keep\n")
+    link = out / "link.txt"
+    link.symlink_to(real)
+    monkeypatch.setattr(builtin_tools, "_workdir", out)
+    asked = []
+    monkeypatch.setattr(ui, "confirm", lambda prompt, auto_yes=False: asked.append(prompt) or True)
+    result = executors._apply_patch_call(_patch_item("delete_file", "link.txt"), Settings())
+    assert asked == [f"delete_file {out.resolve() / 'link.txt'}?"]
+    assert result["status"] == "completed"
+    assert not link.is_symlink() and real.read_text() == "keep\n"  # the link goes, its target stays
 
 
 def test_labels_and_mcp_args_of_any_shape_never_raise(monkeypatch):

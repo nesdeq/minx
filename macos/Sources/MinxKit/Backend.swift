@@ -88,7 +88,7 @@ public final class Backend {
         }
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)
-        // its own session, so Stop reaches minx and its children; any descriptor not handed over above, the instance lock among them, closes at exec
+        // its own session, so Stop's SIGINT goes to minx's group; a foreground shell command has a session of its own and ends because minx catches the interrupt and kills it; any descriptor not handed over above, the instance lock among them, closes at exec
         posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
         defer {
             posix_spawn_file_actions_destroy(&actions)

@@ -367,16 +367,17 @@ def _mcp(repl, arg: str):
 
 
 def _files(repl, arg: str):
-    words = arg.split()
-    if words and words[0] == "add" and len(words) == 2:
-        stores.add_file(repl.client, repl.settings, words[1])
-    elif words and words[0] == "store" and len(words) == 2:
-        if words[1] in repl.settings.vector_store_ids:
-            ui.status(f"vector store {words[1]} is already attached; nothing changed")
+    words = arg.split(maxsplit=1)
+    rest = words[1].strip() if len(words) == 2 else ""
+    if rest and words[0] == "add":
+        stores.add_file(repl.client, repl.settings, rest)
+    elif rest and words[0] == "store" and len(rest.split()) == 1:
+        if rest in repl.settings.vector_store_ids:
+            ui.status(f"vector store {rest} is already attached; nothing changed")
             return
-        repl.settings.vector_store_ids.append(words[1])
+        repl.settings.vector_store_ids.append(rest)
         repl.settings.enable_tool("file_search")
-        ui.status(f"vector store {words[1]} attached")
+        ui.status(f"vector store {rest} attached")
     elif not words:
         ids = repl.settings.vector_store_ids or ["(none)"]
         ui.info("  vector stores: " + ", ".join(ids))
@@ -528,7 +529,11 @@ def _memory(repl, arg: str):
         _say(result + (_DIGEST_CHANGED if repl.settings.memory_digest != before else ""), ui.status)
     elif sub == "reload":
         before = repl.settings.memory_digest
-        repl.settings.memory_digest = memory.digest()
+        try:
+            repl.settings.memory_digest = memory.reload_digest()
+        except Exception as exc:
+            ui.warn(f"digest not reloaded ({type(exc).__name__}: {exc}); the last one stands")
+            return
         ui.status("digest reloaded" + (_DIGEST_CHANGED if repl.settings.memory_digest != before else "; unchanged"))
     else:
         ui.warn("usage: /memory [list | search <q> | add <text> | core <text> | forget <id:prefix|text> | reload]")

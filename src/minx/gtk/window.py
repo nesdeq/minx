@@ -478,9 +478,10 @@ class MainWindow(Adw.ApplicationWindow):
         self.props.busy = False
         if not self.props.ready:
             self.props.ready = True
-            self.set_focus(None)  # a page switch focuses the page's first label, which then selects itself whole
-            self._stack.set_visible_child_name("chat")
-            self.composer.focus()
+            if not self._closing:  # a close during startup keeps the Closing page and its Abandon button
+                self.set_focus(None)  # a page switch focuses the page's first label, which then selects itself whole
+                self._stack.set_visible_child_name("chat")
+                self.composer.focus()
         self.settings.sync(self.state)
         self.composer.set_attachments([str(path) for path in self.state.get("attachments", [])])
         self._update_title()
@@ -543,13 +544,15 @@ class MainWindow(Adw.ApplicationWindow):
         return True
 
     def _shut_down(self) -> None:
-        """EOF to minx; the window stays until it has flushed memory and exited."""
+        """EOF to minx, and the window stays until it has flushed memory and exited; with no running minx it closes at once."""
+        if self.backend is None or not self.backend.running:
+            self.destroy()  # a dead minx sends no exit to wait for
+            return
         self._closing = True
         self._sync_sensitivity()
         self._closing_page.set_description("Waiting for minx to finish")
         self._stack.set_visible_child_name("closing")
-        if self.backend is not None:
-            self.backend.close()
+        self.backend.close()
 
     def _abandon(self) -> None:
         """The first press interrupts minx's memory writes; a minx that ignores it is killed by the second."""

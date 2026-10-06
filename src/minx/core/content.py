@@ -80,10 +80,18 @@ def user_message(text: str, attachments: list[dict]) -> dict:
 
 
 def save_image(b64: str, out_dir: Path, stem: str, output_format: str) -> Path:
-    """Writes one base64 image under out_dir; the API-supplied stem reduces to a safe leaf, and bad base64 raises ValueError before a byte lands."""
+    """Writes one base64 image under out_dir on a name nothing holds yet, removing it if the write fails; the API-supplied stem reduces to a safe leaf, and bad base64 raises ValueError before a byte lands."""
     stem = safe_name(stem, "image")
     data = base64.b64decode(b64, validate=True)
     out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"{stem}.{output_format}"
-    path.write_bytes(data)
+    path = unclaimed(out_dir / f"{stem}.{output_format}")
+    created = False
+    try:
+        with path.open("xb") as fh:  # exclusive: a file that appeared since the name was chosen stays untouched
+            created = True
+            fh.write(data)
+    except BaseException:
+        if created:
+            path.unlink(missing_ok=True)  # a truncated image would pass for the whole one
+        raise
     return path

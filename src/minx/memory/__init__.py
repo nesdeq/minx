@@ -20,6 +20,7 @@ __all__ = [
     "forget",
     "get",
     "list_entries",
+    "reload_digest",
     "set_digest_listener",
     "tool_save",
     "tool_search",
@@ -49,6 +50,12 @@ def configure(settings) -> None:
     try:
         _last_digest = _backend.digest()
     except Exception as exc:
+        # the store opened for a start that fails is closed, and a close error must not mask the digest failure
+        backend, _backend = _backend, None
+        try:
+            backend.close()
+        except Exception:
+            pass
         # with no digest to fall back on, starting would read as an empty memory
         raise MemoryBackendError(f"memory digest failed to load: {type(exc).__name__}: {exc}") from exc
 
@@ -63,16 +70,24 @@ def set_digest_listener(listener: Callable[[str | None], None] | None) -> None:
     _digest_listener = listener
 
 
-def digest() -> str | None:
-    """The current core digest; a failed read keeps the last one rather than blanking the instructions."""
+def reload_digest() -> str | None:
+    """The core digest read fresh from the store and kept as the last one; raises when the read fails."""
     global _last_digest
     if _backend is None:
         return None
     with _lock:
-        try:
-            _last_digest = _backend.digest()
-        except Exception as exc:
-            ui.warn(f"memory digest failed: {type(exc).__name__}: {exc}")
+        _last_digest = _backend.digest()
+    return _last_digest
+
+
+def digest() -> str | None:
+    """The current core digest; a failed read keeps the last one rather than blanking the instructions."""
+    if _backend is None:
+        return None
+    try:
+        reload_digest()
+    except Exception as exc:
+        ui.warn(f"memory digest failed: {type(exc).__name__}: {exc}")
     return _last_digest
 
 
@@ -231,7 +246,7 @@ TOOL_DEFINITIONS: list[dict] = [
                 },
                 "max_results": {
                     "type": ["integer", "null"],
-                    "description": "Cap on results; null uses the backend default.",
+                    "description": "Cap on results; null leaves a search to mem0's default and an empty query uncapped.",
                 },
             },
             "required": ["query", "max_results"],

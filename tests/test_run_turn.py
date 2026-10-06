@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 
 import httpx2
+from openai import APIConnectionError
 
 from minx.core import engine
 from minx.core.conversation import SessionUsage, StatelessState
@@ -174,8 +175,20 @@ def test_midloop_transport_error_keeps_executed_outputs(capsys):
     assert "kept in context" in out
 
 
+def test_midloop_wrapped_transport_error_keeps_executed_outputs(capsys):
+    request = httpx2.Request("POST", "https://api.openai.com/v1/responses")
+    repl = _repl(script=[_Stream(_completed_events(output=[_fc_item()])),
+                         _Stream(raises=APIConnectionError(request=request))])
+    engine.run_turn(repl, list(PENDING))
+    kinds = [item.get("type") or item.get("role") for item in repl.state.history]
+    assert kinds == ["user", "user", "function_call", "function_call_output"]
+    out = capsys.readouterr().out
+    assert "stream failed" in out
+    assert "kept in context" in out
+
+
 def test_stream_failure_catches_the_transport_family_the_sdk_raises():
-    # the SDK wraps in-band SSE errors only, and httpx and httpx2 are disjoint trees: catching the wrong one crashes a turn
+    # a stream raises a transport failure wrapped (APIConnectionError) or raw (httpx2) by SDK release, and httpx and httpx2 are disjoint trees: catching the wrong one crashes a turn
     import openai._streaming
 
     assert openai._streaming.httpx2 is httpx2
@@ -217,6 +230,85 @@ def test_fetch_news_output_evicted_after_turn(monkeypatch):
     assert out["call_id"] == "n1"                     # still pairs its function_call
     assert ("minx", "rundown") in repl.transcript     # the model's summary stays
     assert repl.last_context_tokens == 0              # reset so no needless compaction
+
+
+def test_an_interrupted_fetch_keeps_its_output_until_the_next_clean_turn(monkeypatch):
+    from minx.tools import news
+    monkeypatch.setattr(
+        news, "_fetch_all",
+        lambda feeds: ([{"title": "T", "link": "L", "published": "P",
+                         "summary": "S", "source_domain": "d.com"}], len(feeds)),
+    )
+    fc = _Item({"type": "function_call", "id": "fc1", "call_id": "n1",
+                "name": "fetch_news", "arguments": '{"categories": ["news"]}'})
+    repl = _repl(script=[
+        _Stream(_completed_events(output=[fc])),
+        KeyboardInterrupt(),
+        _Stream(_completed_events(output=[_message("ok")], output_text="ok")),
+    ])
+
+    def fetched_output():
+        return next(i for i in repl.state.history if i.get("type") == "function_call_output")["output"]
+
+    assert engine.run_turn(repl, list(PENDING)) is False
+    assert "Title: T" in fetched_output()  # kept for a retry: no reply summarized it
+    assert repl.ephemeral_ids == {"n1"}
+
+    repl.last_context_tokens = 999  # would arm a spurious auto-compact after eviction
+    assert engine.run_turn(repl, [{"role": "user", "content": "again"}]) is True
+    assert "Title: T" not in fetched_output()
+    assert "dropped from history" in fetched_output()
+    assert "summarized" not in fetched_output()  # the stub is true whether or not a reply read the output
+    assert repl.ephemeral_ids == set()
+    assert repl.last_context_tokens == 0
+
+
+def test_an_ephemeral_call_interrupted_before_it_ran_keeps_its_interrupt_note(monkeypatch):
+    from minx.tools import builtin_tools
+
+    answers = iter(["Title: T\n", KeyboardInterrupt()])
+
+    def call_function(name, arguments):
+        answer = next(answers)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(builtin_tools, "call_function", call_function)
+    batch = [
+        _Item({"type": "function_call", "id": f"fc{n}", "call_id": f"n{n}", "name": "fetch_news",
+               "arguments": '{"categories": ["news"]}'})
+        for n in (1, 2)
+    ]
+    repl = _repl(script=[
+        _Stream(_completed_events(output=batch)),
+        _Stream(_completed_events(output=[_message("ok")], output_text="ok")),
+    ])
+    assert engine.run_turn(repl, list(PENDING)) is False
+    assert repl.ephemeral_ids == {"n1"}  # n2 never ran, and its stub is no bulky output to evict
+
+    assert engine.run_turn(repl, [{"role": "user", "content": "again"}]) is True
+    outputs = {i["call_id"]: i["output"] for i in repl.state.history if i.get("type") == "function_call_output"}
+    assert "dropped from history" in outputs["n1"]
+    assert "interrupted by the user" in outputs["n2"]  # eviction would claim an output that never existed
+    assert "dropped" not in outputs["n2"]
+
+
+def test_a_response_from_another_service_tier_gets_no_cost_estimate(capsys):
+    usage = SimpleNamespace(
+        input_tokens=100, output_tokens=10, total_tokens=110,
+        input_tokens_details=SimpleNamespace(cached_tokens=0),
+        output_tokens_details=SimpleNamespace(reasoning_tokens=0),
+    )
+    for tier, priced in (("flex", False), ("default", True)):
+        events = [SimpleNamespace(type="response.completed", response=_final(usage=usage, service_tier=tier))]
+        repl = _repl(script=[_Stream(events)], stats=True)
+        engine.run_turn(repl, list(PENDING))
+        out = capsys.readouterr().out
+        assert "in 100 (0 cached) | out 10" in out
+        assert ("$" in out) is priced, tier  # the standard tier's rates do not describe another tier's bill
+        assert repl.usage.cost_complete is priced, tier
+        assert repl.usage.input_tokens == 100  # the tokens count whatever the tier
 
 
 def test_news_guidance_rides_the_tool_not_the_prompt():

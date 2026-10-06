@@ -428,6 +428,21 @@ def test_memory_subcommands_route(monkeypatch, capsys):
     assert "digest reloaded; unchanged" in capsys.readouterr().out  # the same bytes cost no cache
 
 
+def test_a_digest_that_fails_to_reload_says_so_and_the_last_one_stands(monkeypatch, capsys):
+    class _Unreadable(_FakeBackend):
+        def digest(self):
+            raise RuntimeError("store unreadable")
+
+    monkeypatch.setattr(memory, "_backend", _Unreadable())
+    repl = _repl()
+    repl.settings.memory_digest = "- standing fact"
+    commands.handle(repl, "/memory reload")
+    out = capsys.readouterr().out
+    assert "! digest not reloaded (RuntimeError: store unreadable); the last one stands" in out
+    assert "digest reloaded" not in out  # a failed read is never reported as a reload
+    assert repl.settings.memory_digest == "- standing fact"
+
+
 def test_memory_failures_read_as_failures(monkeypatch, capsys):
     class _Failing(_FakeBackend):
         def save(self, text, core, replaces=None):
@@ -435,10 +450,15 @@ def test_memory_failures_read_as_failures(monkeypatch, capsys):
 
     monkeypatch.setattr(memory, "_backend", _Failing())
     repl = _repl()
-    commands.handle(repl, "/memory core name is Q")
-    out = capsys.readouterr().out
-    assert "! error: memory save failed" in out
-    assert "digest changed" not in out  # nothing changed, so nothing is claimed
+    repl.settings.memory_digest = "- reloaded fact"  # what the backend's digest reads, so the failed save changes nothing
+    memory.set_digest_listener(lambda text: setattr(repl.settings, "memory_digest", text))
+    try:
+        commands.handle(repl, "/memory core name is Q")
+        out = capsys.readouterr().out
+        assert "! error: memory save failed" in out
+        assert "digest changed" not in out  # nothing changed, so nothing is claimed
+    finally:
+        memory.set_digest_listener(None)
 
 
 def test_a_core_save_says_the_digest_changed_only_when_it_did(monkeypatch, capsys):
@@ -682,6 +702,29 @@ def test_files_rejects_malformed_usage(capsys):
     assert repl.settings.vector_store_ids == []
 
 
+def test_files_add_takes_a_path_that_holds_a_space(monkeypatch):
+    repl = _repl()
+    added = []
+    monkeypatch.setattr(
+        commands.stores, "add_file", lambda client, settings, path: added.append(path)
+    )
+    commands.handle(repl, "/files add docs/my manual.pdf")
+    assert added == ["docs/my manual.pdf"]  # the whole remainder, not its first word
+
+
+def test_files_store_takes_exactly_one_id(monkeypatch, capsys):
+    repl = _repl()
+    before = set(repl.settings.enabled_tools)
+    added = []
+    monkeypatch.setattr(
+        commands.stores, "add_file", lambda client, settings, path: added.append(path)
+    )
+    commands.handle(repl, "/files store a b")
+    assert "usage: /files add <path> | /files store <id>" in capsys.readouterr().out
+    assert repl.settings.vector_store_ids == [] and added == []
+    assert repl.settings.enabled_tools == before  # nothing was attached
+
+
 def test_attach_queues_a_real_file_for_the_next_message(tmp_path, capsys):
     repl = _repl()
     png = tmp_path / "shot.png"
@@ -801,7 +844,13 @@ def test_compact_swaps_a_non_empty_history(capsys):
             compact_calls.append(kwargs)
             return SimpleNamespace(
                 output=[_DumpItem({"role": "user", "content": "summary"})],
-                usage=SimpleNamespace(total_tokens=99),
+                usage=SimpleNamespace(
+                    input_tokens=90,
+                    output_tokens=9,
+                    total_tokens=99,
+                    input_tokens_details=SimpleNamespace(cached_tokens=0),
+                    output_tokens_details=SimpleNamespace(reasoning_tokens=0),
+                ),
             )
 
     repl.client = SimpleNamespace(responses=_Responses)

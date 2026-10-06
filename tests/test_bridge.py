@@ -491,6 +491,24 @@ def test_job_queries_read_minx_registry(session, tmp_path):
     assert listing["data"][0]["log"] == str(job.log_path)
 
 
+def test_a_job_with_processes_left_behind_is_listed_as_running(tmp_path, monkeypatch):
+    # a trailing & ends the shell and leaves its child in the job's process group; the windows show Stop for a running job
+    finished = threading.Event()
+    monkeypatch.setattr(ui, "status", lambda _msg: finished.set())  # the reaper's last act
+    job = jobs.start(["sleep 30 &"], tmp_path)
+    try:
+        finished.wait()
+        [listed] = bridge.Session.job_list()
+        assert job.exit_code == 0
+        assert listed["running"] is True
+        assert "processes still running" in listed["status"]
+    finally:
+        try:
+            os.killpg(job.proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
 def test_the_channel_writes_whole_lines_and_outlives_its_reader():
     read_end, write_end = os.pipe()
     channel = bridge.Channel(write_end)

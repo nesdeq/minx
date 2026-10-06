@@ -9,7 +9,7 @@ import types
 
 import pytest
 
-from minx import cli, launch
+from minx import __version__, cli, launch
 
 
 @pytest.fixture
@@ -83,6 +83,27 @@ def test_a_window_that_cannot_load_says_so_and_points_at_the_terminal(dispatch, 
     assert exited.value.code == 1
     err = capsys.readouterr().err
     assert "the GTK window cannot load" in err and "minx --cli" in err
+
+
+def test_version_prints_without_loading_the_window(dispatch, monkeypatch, capsys):
+    # on a machine without PyGObject the GTK import fails, and a switch that only prints must not depend on it
+    monkeypatch.setitem(sys.modules, "minx.gtk.app", None)
+    with pytest.raises(SystemExit) as exited:
+        launch.main(["--version"])
+    assert exited.value.code == 0
+    assert capsys.readouterr().out == f"minx {__version__}\n"
+    assert dispatch == []
+
+
+def test_help_prints_the_switches_without_loading_the_window(dispatch, monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "minx.gtk.app", None)
+    for flag in ("--help", "-h"):
+        with pytest.raises(SystemExit) as exited:
+            launch.main(["--effort", "low", flag])  # the flag counts wherever it stands among the switches
+        assert exited.value.code == 0
+    out = capsys.readouterr().out
+    assert out.count("usage: minx") == 2 and "--cli" in out
+    assert dispatch == []
 
 
 def test_the_window_without_a_display_says_so_and_points_at_the_terminal():

@@ -24,6 +24,7 @@ class Job:
     started: float
     finished: float | None = None
     exit_code: int | None = None  # None while running
+    group_gone: bool = False  # set once the reaped shell's group is seen empty; its number is then free for another program
 
 
 _jobs: dict[int, Job] = {}
@@ -53,6 +54,12 @@ def _new_log(jobs_dir: Path, job_id: int) -> tuple[Path, int]:
 def start(commands: list[str], out_dir: Path) -> Job:
     """Launches the commands in order as one detached job, each in its own shell as the foreground runs them."""
     global _next_id
+    # every command runs, and the job exits with the first failing command's status, as the foreground reports each one's own
+    script = "\n".join([
+        "code=0",
+        *(f'/bin/sh -c {shlex.quote(command)}; status=$?; [ "$code" -ne 0 ] || code=$status' for command in commands),
+        'exit "$code"',
+    ])
     jobs_dir = out_dir / "jobs"
     jobs_dir.mkdir(parents=True, exist_ok=True)
     with _lock:
@@ -62,7 +69,7 @@ def start(commands: list[str], out_dir: Path) -> Job:
     log = os.fdopen(fd, "wb")
     try:
         proc = subprocess.Popen(
-            "\n".join(f"/bin/sh -c {shlex.quote(command)}" for command in commands),
+            script,
             shell=True,
             stdin=subprocess.DEVNULL,  # detached from the terminal, so it can never read the user's keystrokes
             stdout=log,
@@ -84,18 +91,46 @@ def start(commands: list[str], out_dir: Path) -> Job:
 def _reap(job: Job, log) -> None:
     code = shell_status(job.proc.wait())
     log.close()
+    job.group_gone = not _group_lives(job.proc.pid)
     # finished lands before exit_code, and describe() reads exit_code first, so it never sees a code without its end time
     job.finished, job.exit_code = time.monotonic(), code
     ui.status(f"job {job.id} finished (exit {code}); /jobs {job.id} for the log")
 
 
+def _group_lives(pid: int) -> bool:
+    """Whether the process group a reaped shell led still has a member to signal."""
+    # a process holding the reaped shell's number is another program's, and so is its group
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        return False
+    else:
+        return False
+    try:
+        os.killpg(pid, 0)
+    except (ProcessLookupError, PermissionError):  # macOS answers PermissionError for a group left with only a zombie
+        return False
+    return True
+
+
+def alive(job: Job) -> bool:
+    """Whether a process of the job is left to signal: its shell, or what the shell left behind in its process group."""
+    if job.exit_code is None:
+        return True
+    if not job.group_gone:
+        job.group_gone = not _group_lives(job.proc.pid)  # asked until the group is seen empty, never after
+    return not job.group_gone
+
+
 def stop(job: Job) -> bool:
-    """Sends SIGTERM to the job's whole process group; False when it had already finished."""
-    if job.exit_code is not None:
+    """Sends SIGTERM to the job's whole process group; False when nothing of it is left."""
+    if not alive(job):
         return False
     try:
         os.killpg(job.proc.pid, signal.SIGTERM)  # its own session, so the group id is its pid
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         return False
     return True
 
@@ -109,13 +144,15 @@ def listing() -> list[Job]:
 
 
 def running() -> list[Job]:
-    return [j for j in listing() if j.exit_code is None]
+    return [j for j in listing() if alive(j)]
 
 
 def describe(job: Job) -> str:
-    status = "running" if job.exit_code is None else f"exit {job.exit_code}"
+    code = job.exit_code
+    status = "running" if code is None else f"exit {code}"
     elapsed = (job.finished or time.monotonic()) - job.started
-    return f"{status}, {elapsed:.0f}s"
+    left = ", processes still running" if code is not None and alive(job) else ""
+    return f"{status}, {elapsed:.0f}s{left}"
 
 
 def read_log(job: Job) -> str:
@@ -132,8 +169,8 @@ TOOL: dict = {
     "name": "check_job",
     "description": (
         "Status and output of a background shell job, one a shell call was sent to "
-        "the background as. Returns whether it is still running, its exit code, and "
-        "the log."
+        "the background as. Returns whether it is still running, its exit code (the "
+        "first failing command's when several ran), and the log."
     ),
     "strict": True,
     "parameters": {

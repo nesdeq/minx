@@ -5,6 +5,8 @@ from __future__ import annotations
 import sys
 
 CLI_FLAG = "--cli"
+# switches that print and exit, which minx's own parser answers instead of any window
+_PRINT_FLAGS = ("-h", "--help", "--version")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -14,6 +16,11 @@ def main(argv: list[str] | None = None) -> None:
 
         cli.main(args)
         return
+    # before any window loads: the GTK import needs PyGObject, which printing the version or the switches must not
+    if any(flag in args for flag in _PRINT_FLAGS):
+        from minx import cli
+
+        cli.parse_args(args)
     if sys.platform == "darwin":
         from minx.macos import main as window
     else:

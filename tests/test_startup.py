@@ -18,7 +18,7 @@ def harness(tmp_path, monkeypatch):
     """Neutralises everything main() reaches outside the process."""
     monkeypatch.setenv("HOME", str(tmp_path))
     seen = SimpleNamespace(
-        turns=[], flushes=0, listeners=[], loops=0, tools_dir=None, workdir=None
+        turns=[], flushes=0, listeners=[], loops=0, tools_dir=None, tools_auto=None, workdir=None
     )
 
     client = SimpleNamespace(models=SimpleNamespace(retrieve=lambda model: None))
@@ -32,10 +32,12 @@ def harness(tmp_path, monkeypatch):
     monkeypatch.setattr(
         cli.engine, "run_turn", lambda repl, items: seen.turns.append((repl, items)) or True
     )
-    monkeypatch.setattr(
-        cli.usertools, "configure",
-        lambda directory, auto=False: setattr(seen, "tools_dir", directory),
-    )
+
+    def configure_tools(directory, auto=False):
+        seen.tools_dir = directory
+        seen.tools_auto = auto
+
+    monkeypatch.setattr(cli.usertools, "configure", configure_tools)
     monkeypatch.setattr(
         cli.builtin_tools, "configure", lambda workdir: setattr(seen, "workdir", workdir)
     )
@@ -183,6 +185,14 @@ def test_tools_run_in_the_sessions_output_folder(harness, tmp_path):
 def test_no_usertools_skips_the_registry_entirely(harness):
     cli.main(["--no-usertools", "--prompt", "hi"])
     assert harness.tools_dir is None
+
+
+def test_yes_alone_leaves_tool_creation_gated_and_auto_opens_it(harness):
+    # create_tool's gate yields to --auto only: reviewing model-authored code is the boundary --yes does not answer
+    cli.main(["--yes", "--prompt", "hi"])
+    assert harness.tools_auto is False
+    cli.main(["--auto", "--prompt", "hi"])
+    assert harness.tools_auto is True
 
 
 # -- saved settings -------------------------------------------------------------

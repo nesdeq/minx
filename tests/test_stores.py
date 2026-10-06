@@ -10,12 +10,13 @@ class _FakeVSFiles:
     def __init__(self):
         self.uploads = []
         self.error = None
+        self.outcome = SimpleNamespace(status="completed", last_error=None)
 
     def upload_and_poll(self, vector_store_id, file):
         if self.error is not None:
             raise self.error
         self.uploads.append(vector_store_id)
-        return SimpleNamespace(status="completed")
+        return self.outcome
 
 
 class _FakeVectorStores:
@@ -23,12 +24,15 @@ class _FakeVectorStores:
         self.files = _FakeVSFiles()
         self.created = 0
         self.deleted = []
+        self.delete_error = None
 
     def create(self, name):
         self.created += 1
         return SimpleNamespace(id="vs_new")
 
     def delete(self, vector_store_id):
+        if self.delete_error is not None:
+            raise self.delete_error
         self.deleted.append(vector_store_id)
 
 
@@ -119,6 +123,59 @@ def test_a_failed_upload_keeps_a_store_it_did_not_make(tmp_path):
     with pytest.raises(RuntimeError):
         stores.add_file(client, settings, str(doc))
     assert settings.vector_store_ids == ["vs_mine"] and client.vector_stores.deleted == []
+
+
+def _ingest_failed(message="unsupported file type"):
+    """What upload_and_poll returns when the upload landed but indexing did not."""
+    return SimpleNamespace(status="failed", last_error=SimpleNamespace(code="unsupported_file", message=message))
+
+
+def test_a_file_that_fails_to_index_records_nothing_and_drops_the_store_it_made(tmp_path, capsys):
+    # upload_and_poll returns normally on a failed ingest, so an empty billed store must not be recorded
+    client, settings = _client(), Settings()
+    client.vector_stores.files.outcome = _ingest_failed()
+    doc = tmp_path / "doc.txt"
+    doc.write_text("body")
+    stores.add_file(client, settings, str(doc))
+    assert settings.vector_store_ids == [] and "file_search" not in settings.enabled_tools
+    assert client.vector_stores.deleted == ["vs_new"]
+    out = capsys.readouterr().out
+    assert "! doc.txt was not indexed (unsupported file type); nothing was recorded" in out
+    assert "uploaded" not in out
+
+
+def test_a_file_that_fails_to_index_leaves_a_store_the_user_already_had(tmp_path, capsys):
+    client, settings = _client(), Settings()
+    settings.vector_store_ids.append("vs_mine")
+    client.vector_stores.files.outcome = _ingest_failed()
+    doc = tmp_path / "doc.txt"
+    doc.write_text("body")
+    stores.add_file(client, settings, str(doc))
+    assert settings.vector_store_ids == ["vs_mine"] and "file_search" not in settings.enabled_tools
+    assert client.vector_stores.deleted == []
+    assert "doc.txt was not indexed (unsupported file type)" in capsys.readouterr().out
+
+
+def test_an_unindexed_file_without_an_error_message_names_its_status(tmp_path, capsys):
+    client, settings = _client(), Settings()
+    client.vector_stores.files.outcome = SimpleNamespace(status="cancelled", last_error=None)
+    doc = tmp_path / "doc.txt"
+    doc.write_text("body")
+    stores.add_file(client, settings, str(doc))
+    assert "doc.txt was not indexed (cancelled); nothing was recorded" in capsys.readouterr().out
+    assert settings.vector_store_ids == [] and client.vector_stores.deleted == ["vs_new"]
+
+
+def test_a_store_that_cannot_be_dropped_after_a_failed_index_is_named_in_a_warning(tmp_path, capsys):
+    client, settings = _client(), Settings()
+    client.vector_stores.files.outcome = _ingest_failed()
+    client.vector_stores.delete_error = RuntimeError("store busy")
+    doc = tmp_path / "doc.txt"
+    doc.write_text("body")
+    stores.add_file(client, settings, str(doc))
+    out = capsys.readouterr().out
+    assert "vector store vs_new not deleted: store busy" in out and "doc.txt was not indexed" in out
+    assert settings.vector_store_ids == []
 
 
 def test_download_sanitizes_hostile_filenames(tmp_path):

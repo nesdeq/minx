@@ -75,6 +75,26 @@ def test_usage_counts_round_trips_without_usage_blocks():
     assert tally.cost_complete is False  # its tokens are unknown: estimate partial
 
 
+def test_usage_from_another_service_tier_counts_tokens_but_not_cost():
+    from minx.core.conversation import SessionUsage
+
+    usage = SimpleNamespace(
+        input_tokens=1_000,
+        output_tokens=100,
+        input_tokens_details=SimpleNamespace(cached_tokens=200),
+        output_tokens_details=SimpleNamespace(reasoning_tokens=30),
+    )
+    tally = SessionUsage()
+    tally.add(usage, "gpt-5.1", 0, 0, "flex")  # the price tables hold the standard tier's rates
+    assert (tally.calls, tally.input_tokens, tally.cached_tokens) == (1, 1_000, 200)
+    assert (tally.output_tokens, tally.reasoning_tokens) == (100, 30)
+    assert tally.cost == 0.0 and tally.cost_complete is False
+    assert tally.summary().endswith("(partial)")
+    standard = SessionUsage()
+    standard.add(usage, "gpt-5.1", 0, 0, "default")
+    assert standard.cost > 0 and standard.cost_complete is True
+
+
 def test_stateless_evicts_ephemeral_output():
     state = StatelessState()
     state.commit([{"role": "user", "content": "!news"}], _response())
@@ -88,6 +108,14 @@ def test_stateless_evicts_ephemeral_output():
     assert out["call_id"] == "n1"                   # still pairs its function_call
     assert any(i.get("type") == "function_call" and i.get("call_id") == "n1"
                for i in state.history)
+
+
+def test_the_eviction_stub_holds_whether_or_not_a_reply_read_the_output():
+    from minx.core.conversation import _EVICTED_STUB
+
+    # an interrupted turn's output is stubbed with no reply to have summarized it
+    assert "summarized" not in _EVICTED_STUB and "reply" not in _EVICTED_STUB
+    assert "call the tool again" in _EVICTED_STUB
 
 
 def test_stateless_evict_ignores_unlisted_and_empty():

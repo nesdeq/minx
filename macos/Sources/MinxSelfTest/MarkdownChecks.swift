@@ -45,6 +45,53 @@ func markdownChecks(_ t: Tester) {
         )
     }
 
+    t.test("a blank line between ordered items keeps one list") {
+        t.equal(
+            Markdown.blocks("1. a\n\n2. b\n"),
+            [.list(ordered: true, start: 1, items: [[.paragraph("a")], [.paragraph("b")]])]
+        )
+    }
+
+    t.test("a blank line between bullets keeps one list") {
+        t.equal(
+            Markdown.blocks("- a\n\n- b\n"),
+            [.list(ordered: false, start: 1, items: [[.paragraph("a")], [.paragraph("b")]])]
+        )
+        t.equal(
+            Markdown.blocks("- a\n\n\n- b\n\n- c"),
+            [.list(ordered: false, start: 1, items: [[.paragraph("a")], [.paragraph("b")], [.paragraph("c")]])]
+        )
+    }
+
+    t.test("a blank line before the other kind of list starts a new list") {
+        t.equal(
+            Markdown.blocks("- a\n\n1. b\n"),
+            [.list(ordered: false, start: 1, items: [[.paragraph("a")]]),
+             .list(ordered: true, start: 1, items: [[.paragraph("b")]])]
+        )
+    }
+
+    t.test("a blank line before plain text ends the list") {
+        t.equal(
+            Markdown.blocks("- a\n\ntext\n"),
+            [.list(ordered: false, start: 1, items: [[.paragraph("a")]]), .paragraph("text")]
+        )
+    }
+
+    t.test("a spaced rule after a blank line is a rule, not another item") {
+        t.equal(
+            Markdown.blocks("- a\n\n* * *\n"),
+            [.list(ordered: false, start: 1, items: [[.paragraph("a")]]), .rule]
+        )
+    }
+
+    t.test("an indented line after a blank line stays in its item") {
+        t.equal(
+            Markdown.blocks("- a\n\n  more\n- b\n"),
+            [.list(ordered: false, start: 1, items: [[.paragraph("a"), .paragraph("more")], [.paragraph("b")]])]
+        )
+    }
+
     t.test("a fenced block inside a list item stays code") {
         t.equal(
             Markdown.blocks("1. step\n   ```sh\n   ls -la\n   ```\n"),
@@ -137,6 +184,7 @@ func markdownChecks(_ t: Tester) {
         let sample = "# Title\n\nSome *text*, then a list:\n\n- one\n- two\n\n  still two\n\n"
             + "```py\nprint(1)\n```\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n\nSetext\n===\n\n"
             + "> quoted\nlazy line\n\n1. first\n2. second\n\n    indented code\n\n---\n\n"
+            + "- loose one\n\n- loose two\n\n  still two\n\n- loose three\n\nafter the loose list\n\n"
             + "para one\nstill one\n\nThe year\n2019. was long\n\nend"
         let characters = Array(sample)
         for step in [1, 7, 64] {

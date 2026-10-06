@@ -286,7 +286,7 @@ class Session:
             {
                 "id": job.id,
                 "status": jobs.describe(job),
-                "running": job.exit_code is None,
+                "running": jobs.alive(job),
                 "commands": list(job.commands),
                 "log": str(job.log_path),
             }

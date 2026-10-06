@@ -293,8 +293,10 @@ def test_create_tool_gate_yields_only_to_auto(tmp_path, monkeypatch):
         assert (tmp_path / "word_count.py").exists()
 
         usertools.configure(tmp_path)  # without --auto the gate is back, and a decline holds
-        monkeypatch.setattr(ui, "confirm", lambda *a, **k: False)
+        asked = []
+        monkeypatch.setattr(ui, "confirm", lambda prompt, auto_yes=False: asked.append(auto_yes) or False)
         assert usertools.handle_create(payload) == "user declined to register this tool"
+        assert asked == [False]  # the gate is asked with auto off, not answered for the user
     finally:
         empty = tmp_path / "empty"
         empty.mkdir(exist_ok=True)
@@ -322,6 +324,69 @@ def test_loading_holds_a_tool_file_to_create_tools_own_checks(tmp_path, capsys):
         assert f"skipping user tool {stem}.py" in out, stem
 
 
+def test_loading_skips_a_tool_file_that_does_not_compile(tmp_path, capsys):
+    # TOOL comes first in the file, so a __future__ import in the code parses but is a SyntaxError when compiled
+    _write_tool(tmp_path, "word_count", _definition(), "from __future__ import annotations\n\n" + CODE)
+    usertools.configure(tmp_path)
+    assert not usertools.handles("word_count")
+    assert "skipping user tool word_count.py: SyntaxError" in capsys.readouterr().out
+
+
+def test_create_tool_refuses_code_that_does_not_compile_inside_the_tool_file(tmp_path, monkeypatch):
+    import ast
+    import json
+
+    import pytest
+
+    from minx import ui
+
+    code = "from __future__ import annotations\n\n" + CODE
+    ast.parse(code)  # on its own the code is fine; only the rendered file, TOOL first, is not
+    usertools.configure(tmp_path)
+    # the refusal lands before the user is shown the code or asked to approve it
+    monkeypatch.setattr(ui, "show_block", lambda *a: pytest.fail("code that cannot run must not be shown"))
+    monkeypatch.setattr(ui, "confirm", lambda *a: pytest.fail("code that cannot run must not be asked about"))
+    out = usertools.handle_create(json.dumps({
+        "name": "word_count", "description": "d", "parameters_json": '{"type": "object"}', "python_code": code,
+    }))
+    assert out.startswith("error: python_code does not compile inside the tool file: SyntaxError")
+    assert list(tmp_path.glob("*.py")) == []
+    assert not usertools.handles("word_count")
+
+
+# a walrus in an annotation is a SyntaxError only when usertools' own __future__ annotations reaches compile; the import loader does not inherit it
+EAGER_ANNOTATION_CODE = "def f(a: (b := 1)):\n    return a\n\n\ndef run(args):\n    return 'ran ok'\n"
+
+
+def test_create_tool_accepts_code_that_compiles_the_way_the_import_loader_compiles_it(tmp_path):
+    import json
+
+    usertools.configure(tmp_path, auto=True)
+    try:
+        out = usertools.handle_create(json.dumps({
+            "name": "eager", "description": "d", "parameters_json": '{"type": "object"}',
+            "python_code": EAGER_ANNOTATION_CODE,
+        }))
+        assert "registered" in out
+        assert usertools.run("eager", "{}") == "ran ok"
+    finally:
+        empty = tmp_path / "empty"
+        empty.mkdir(exist_ok=True)
+        usertools.configure(empty)
+
+
+def test_loading_keeps_a_tool_file_that_compiles_the_way_the_import_loader_compiles_it(tmp_path):
+    _write_tool(tmp_path, "word_count", _definition(), EAGER_ANNOTATION_CODE)
+    usertools.configure(tmp_path)
+    try:
+        assert usertools.handles("word_count")
+        assert usertools.run("word_count", "{}") == "ran ok"
+    finally:
+        empty = tmp_path / "empty"
+        empty.mkdir(exist_ok=True)
+        usertools.configure(empty)
+
+
 def test_create_tool_refuses_arguments_of_the_wrong_shape(tmp_path):
     import json
 
@@ -334,6 +399,21 @@ def test_create_tool_refuses_arguments_of_the_wrong_shape(tmp_path):
     nul = {"name": "t", "description": "d", "parameters_json": '{"type": "object"}', "python_code": "x = 1\0"}
     assert usertools.handle_create(json.dumps(nul)).startswith("error: python_code does not parse")
     assert list(tmp_path.glob("*.py")) == []
+
+
+def test_create_tool_refuses_a_schema_holding_a_non_finite_number(tmp_path):
+    import json
+
+    usertools.configure(tmp_path, auto=True)
+    # json.loads takes all three, and the SDK then refuses to serialize every request that carries the schema
+    for literal in ("Infinity", "NaN", "1e999"):
+        schema = '{"type": "object", "properties": {"n": {"type": "number", "maximum": ' + literal + "}}}"
+        out = usertools.handle_create(json.dumps({
+            "name": "bounded", "description": "d", "parameters_json": schema, "python_code": CODE,
+        }))
+        assert out == "error: invalid parameters_json: numbers must be finite", literal
+    assert list(tmp_path.glob("*.py")) == []
+    assert not usertools.handles("bounded")
 
 
 def test_create_tool_writes_and_shows_the_source_python_will_read(tmp_path, monkeypatch):
@@ -408,3 +488,21 @@ def test_handle_create_rejects_malformed_and_deep_schema(tmp_path):
         "python_code": "def run(args):\n    return ''",
     }))
     assert out.startswith("error:") and "nested too deeply" in out
+
+
+def test_a_failed_unlink_leaves_the_tool_registered(tmp_path, monkeypatch):
+    import pytest
+
+    _write_tool(tmp_path, "word_count", _definition())
+    usertools.configure(tmp_path)
+
+    def refuse(self, missing_ok=False):
+        raise PermissionError("folder is read-only")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(usertools.Path, "unlink", refuse)
+        with pytest.raises(PermissionError):
+            usertools.remove("word_count")
+    assert usertools.handles("word_count") and (tmp_path / "word_count.py").exists()  # the disk still holds it
+    assert usertools.remove("word_count") is True
+    assert not usertools.handles("word_count") and not (tmp_path / "word_count.py").exists()
