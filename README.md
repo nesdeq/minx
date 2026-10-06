@@ -21,8 +21,9 @@ pipes, so neither is a second implementation of the harness.
 `./install.sh` on either platform. it builds `.venv`, installs minx editable,
 pulls the spacy model memory needs, writes `~/.local/bin/minx`, and builds this
 platform's window. minx runs from the checkout itself, so after a pull run it
-again: it installs whatever the dependencies now need, within the ranges
-`pyproject.toml` pins, and puts the launcher and the window back in place.
+again, with minx closed: it deletes the venv and builds a fresh one, so every
+dependency lands at its newest release within the ranges `pyproject.toml` pins,
+and puts the launcher and the window back in place.
 
 `./install.sh --uninstall` takes the launcher and the app back out and names
 what it leaves for you to delete: the venv, `~/.minx`, `~/Offline/MINX`, the

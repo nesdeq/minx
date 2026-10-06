@@ -779,8 +779,11 @@ XCTest ships with Xcode, and the Command Line Tools are all minx asks for.
   `_init_readline` or a `_COMMANDS` key breaks both windows while every harness
   test still passes; `test_bridge.py` is the tripwire.
 - The GTK window needs the venv to see the system PyGObject, so on Linux it is
-  built with `--system-site-packages`; a venv without it makes `import gi` fail
-  and the installer rebuilds it. The macOS venv needs none of that.
+  built with `--system-site-packages`; a venv without it makes `import gi`
+  fail. The macOS venv needs none of that. On both, install.sh deletes the venv
+  and builds a fresh one on every run, so each dependency resolves to its
+  newest release inside `pyproject.toml`'s ranges and nothing an earlier
+  install left behind survives.
 - SwiftUI's `@State` is a macro in the current SDK and its plugin ships only
   with Xcode, so the window holds view state in `@StateObject` over the small
   `Local` box instead; everything else builds with the Command Line Tools.

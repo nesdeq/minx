@@ -104,11 +104,9 @@ from gi.repository import Adw
 if not hasattr(Adw, "ShortcutsDialog"):
     raise SystemExit("libadwaita is older than 1.8")
 EOF
-        # --system-site-packages is how the venv reaches PyGObject; one without it is rebuilt
-        if ! "$VENV/bin/python" -c "import gi" 2>/dev/null; then
-            echo "building the venv at $VENV on $SYSTEM_PYTHON"
-            uv venv --clear --system-site-packages --python "$SYSTEM_PYTHON" "$VENV"
-        fi
+        # the old venv goes on every run, so each dependency resolves anew; --system-site-packages is how the new one reaches PyGObject
+        echo "building a fresh venv at $VENV on $SYSTEM_PYTHON"
+        uv venv --clear --system-site-packages --python "$SYSTEM_PYTHON" "$VENV"
         ;;
     Darwin)
         command -v swift >/dev/null 2>&1 \
@@ -123,10 +121,9 @@ EOF
                 break
             fi
         done
-        if ! new_enough "$VENV/bin/python"; then
-            echo "building the venv at $VENV on $REQUEST"
-            uv venv --clear --python "$REQUEST" "$VENV"
-        fi
+        # the old venv goes on every run, so each dependency resolves anew
+        echo "building a fresh venv at $VENV on $REQUEST"
+        uv venv --clear --python "$REQUEST" "$VENV"
         ;;
     *)
         fail "minx installs on Linux and macOS; this is $SYSTEM"
