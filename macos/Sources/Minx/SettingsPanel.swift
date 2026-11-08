@@ -261,8 +261,9 @@ struct SettingsPanel: View {
                 TextField("URL", text: $draft.url)
                 SecureField("Bearer Token (optional)", text: $draft.token)
                 Picker("Approval", selection: $draft.approval) {
-                    Text("always").tag("always")
-                    Text("never").tag("never")
+                    ForEach(hello.values("mcp_approval"), id: \.self) { value in
+                        Text(value).tag(value)
+                    }
                 }
                 Button("Add Server") {
                     let name = draft.label.trimmingCharacters(in: .whitespaces)

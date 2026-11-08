@@ -1,4 +1,4 @@
-"""Background job registry and check_job tests."""
+"""Background jobs: detached runs and their logs, exit codes, stop, the processes a shell leaves behind, and check_job."""
 
 import os
 import signal
@@ -167,8 +167,6 @@ def test_each_background_command_runs_in_its_own_shell(tmp_path, monkeypatch):
 
 def test_a_job_never_reads_the_terminal(tmp_path, monkeypatch):
     # a pipe nobody closes stands in for the terminal a job must never wait on
-    import os
-
     monkeypatch.setattr(ui, "status", lambda msg: None)
     read_end, write_end = os.pipe()
     saved = os.dup(0)
@@ -194,10 +192,13 @@ def test_a_job_killed_by_a_signal_reports_as_the_shell_does(tmp_path, monkeypatc
 def test_stop_ends_a_running_job_and_not_a_finished_one(tmp_path, monkeypatch):
     monkeypatch.setattr(ui, "status", lambda msg: None)
     job = jobs.start(["sleep 60"], tmp_path)
-    assert jobs.stop(job) is True
-    _wait(job)
-    assert job.exit_code == 128 + int(signal.SIGTERM)  # as the shell reports it
-    assert jobs.stop(job) is False
+    try:
+        assert jobs.stop(job) is True
+        _wait(job)
+        assert job.exit_code == 128 + int(signal.SIGTERM)  # as the shell reports it
+        assert jobs.stop(job) is False
+    finally:
+        _kill_group(job)
 
 
 def test_a_job_runs_every_command_and_exits_with_the_first_failure(tmp_path, monkeypatch):

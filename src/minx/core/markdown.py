@@ -6,7 +6,9 @@ import re
 
 from minx import ui
 
-_FENCE = "```"
+# a fence is a run of three or more of one of these, as CommonMark and both windows read it
+_FENCE_CHARS = ("`", "~")
+_FENCE_MIN = 3
 _GUTTER = "│ "  # the left rule a fenced block and a quote both hang from
 _BULLET = "• "
 
@@ -22,8 +24,8 @@ _ANSI_RE = re.compile(r"\033\[[0-9;]*m")
 
 # A line start short enough to still grow into one of the prefixes above.
 _PARTIAL_PREFIX_RE = re.compile(r"#{1,6}|[-*+]|>|\d{1,9}[.)]?")
-# In a fence only spaces-backticks-spaces can still close it; the rest streams.
-_PARTIAL_CLOSE_RE = re.compile(r" *`* *")
+# In a fence only spaces, a run of its own character, spaces can still close it; the rest streams.
+_PARTIAL_CLOSE_RE = {char: re.compile(f" *{re.escape(char)}* *") for char in _FENCE_CHARS}
 
 # Per header level 1-6; the top two carry color so ## and ### differ on sight.
 _HEADER_STYLES = (ui.BOLD + ui.CYAN, ui.BOLD + ui.CYAN, ui.BOLD, ui.BOLD, ui.BOLD, ui.BOLD)
@@ -34,11 +36,23 @@ _CITE_MARKS = re.compile(f"[{_CITE_OPEN}{_CITE_CLOSE}{_CITE_SEP}]")
 
 
 def _split_row(line: str) -> list[str]:
-    """Cells of one |-row, outer pipes dropped, split on raw '|' (models emit no escaped or code-span pipes)."""
-    stripped = line.strip()
-    stripped = stripped.removeprefix("|")
-    stripped = stripped.removesuffix("|")
-    return [cell.strip() for cell in stripped.split("|")]
+    """Cells of one |-row, split at every pipe no backslash escapes, the outer pipes optional, as both windows read a row."""
+    cells, current, escaped = [], "", False
+    for ch in line.strip():
+        if ch == "|" and escaped:
+            current = current[:-1] + "|"  # the backslash goes; its pipe is text
+        elif ch == "|":
+            cells.append(current)
+            current = ""
+        else:
+            current += ch
+        escaped = ch == "\\"
+    cells.append(current)
+    if cells[0] == "":
+        cells.pop(0)
+    if cells and cells[-1] == "":
+        cells.pop()
+    return [cell.strip() for cell in cells]
 
 
 def _is_separator_row(cells: list[str]) -> bool:
@@ -95,8 +109,9 @@ class MarkdownStream:
         self.width = width if (width and width > 0) else None
         self._buf = ""
         self._line_start = True
-        # fences: the opener's backtick count (a longer run holds shorter ones) and its indent, which the block re-anchors at
+        # fences: the opener's character, its run (a longer run holds shorter ones) and its indent, which the block re-anchors at
         self._fence = False
+        self._fence_char = ""
         self._fence_len = 0
         self._fence_indent = 0
         self._bold = False
@@ -290,15 +305,16 @@ class MarkdownStream:
             self._emit_table(out)
             return True  # table closed; reclassify this line from scratch
 
-        if rest.startswith(_FENCE[0]):
-            run = len(rest) - len(rest.lstrip(_FENCE[0]))
+        if rest[:1] in _FENCE_CHARS:
+            char = rest[0]
+            run = len(rest) - len(rest.lstrip(char))
             if run == len(rest) and not final:
                 return None  # the run may still be growing into a longer fence
-            if run >= len(_FENCE):
-                opened = self._open_fence(indent, run, final)
+            if run >= _FENCE_MIN:
+                opened = self._open_fence(indent, char, run, final)
                 if opened is not False:
                     return opened
-            # a run too short to fence, or one with a backtick after it, is an inline code span, not a block
+            # a run too short to fence, or a backtick run with a backtick after it, is no block: inline code or text
 
         match = _HEADER_RE.match(window)
         if match:
@@ -344,23 +360,23 @@ class MarkdownStream:
 
     # -- fenced code: markers consumed, body under a gutter, never wrapped --
 
-    def _open_fence(self, indent: int, run: int, final: bool):
-        """Swallows a ```lang marker line, waiting for its newline; False when a backtick after the run makes it inline code."""
+    def _open_fence(self, indent: int, char: str, run: int, final: bool):
+        """Swallows a ```lang or ~~~lang marker line, waiting for its newline; False when a backtick after a backtick run makes it inline code."""
         nl = self._buf.find("\n")
         if nl < 0 and not final:
             return None
         line = self._buf if nl < 0 else self._buf[:nl]
-        if _FENCE[0] in line[indent + run:]:
+        if char == "`" and "`" in line[indent + run:]:
             return False
         self._buf = "" if nl < 0 else self._buf[nl + 1:]
-        self._fence, self._fence_len, self._fence_indent = True, run, indent
+        self._fence, self._fence_char, self._fence_len, self._fence_indent = True, char, run, indent
         return True
 
     def _in_fence(self, out: list[str], final: bool):
         """One fenced line, the closer or a body line under the gutter; waits only while the line could still close."""
         buf = self._buf
         nl = buf.find("\n")
-        if nl < 0 and not final and _PARTIAL_CLOSE_RE.fullmatch(buf):
+        if nl < 0 and not final and _PARTIAL_CLOSE_RE[self._fence_char].fullmatch(buf):
             return None
         line = buf if nl < 0 else buf[:nl]
         if self._closes_fence(line):
@@ -376,9 +392,9 @@ class MarkdownStream:
         return True
 
     def _closes_fence(self, line: str) -> bool:
-        """A closer is at least as long as the opener with only spaces after; a shorter run or one with an info string is code."""
+        """A closer is a run of the opener's character at least as long, with only spaces after; anything else is code."""
         stripped = line.lstrip(" ")
-        run = len(stripped) - len(stripped.lstrip(_FENCE[0]))
+        run = len(stripped) - len(stripped.lstrip(self._fence_char))
         return run >= self._fence_len and not stripped[run:].strip()
 
     # -- tables: rows buffer until the block ends, then render aligned --

@@ -51,6 +51,28 @@ new_enough() {
     "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null
 }
 
+# the old venv waits here until the new one has passed the install's checks, and comes back if the run fails or is interrupted
+PREVIOUS="$VENV.previous"
+
+set_aside_venv() {
+    if [ -d "$PREVIOUS" ]; then
+        # left by a run killed outright before it committed: the last venv known to work
+        rm -rf "$VENV"
+        mv "$PREVIOUS" "$VENV"
+    fi
+    [ -d "$VENV" ] || return 0
+    mv "$VENV" "$PREVIOUS"
+    trap 'status=$?; rm -rf "$VENV"; mv "$PREVIOUS" "$VENV"; echo "install stopped; the previous venv is back at $VENV" >&2; exit "$status"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+}
+
+commit_venv() {
+    trap - EXIT INT TERM HUP
+    rm -rf "$PREVIOUS"
+}
+
 if [ "${1:-}" = "--uninstall" ]; then
     rm -f "$LAUNCHER"
     case "$SYSTEM" in
@@ -73,6 +95,7 @@ if [ "${1:-}" = "--uninstall" ]; then
     echo "  $VENV (the venv minx ran from)"
     echo "  $HOME/.minx, or each --memory-dir you used (memory, settings.json, input history, user tools, output)"
     echo "  $HOME/Offline/MINX (the link to the output folders)"
+    echo "  ${XDG_CACHE_HOME:-$HOME/.cache}/fastembed (memory's keyword-search data, fetched on the first start)"
     case "$SYSTEM" in
         Linux)
             echo "  ${XDG_CONFIG_HOME:-$HOME/.config}/minx/settings.ini (the window's text zoom)"
@@ -94,7 +117,7 @@ command -v uv >/dev/null 2>&1 || fail "uv not found on PATH"
 case "$SYSTEM" in
     Linux)
         # bare minx opens the window, so the GTK stack is required, not optional
-        "$SYSTEM_PYTHON" - <<'EOF' || fail "$SYSTEM_PYTHON needs PyGObject with GTK 4, libadwaita 1.8 or later, GtkSourceView 5 and GLib's GioUnix typelib (Arch: pacman -S python-gobject gtk4 libadwaita gtksourceview5 glib2)"
+        "$SYSTEM_PYTHON" - <<'EOF' || fail "$SYSTEM_PYTHON needs PyGObject with GTK 4, libadwaita 1.8 or later, GtkSourceView 5 and GLib's GioUnix typelib (Arch: pacman -S python-gobject gtk4 libadwaita gtksourceview5 glib2), or set SYSTEM_PYTHON to an interpreter that has them"
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
@@ -105,6 +128,7 @@ if not hasattr(Adw, "ShortcutsDialog"):
     raise SystemExit("libadwaita is older than 1.8")
 EOF
         # the old venv goes on every run, so each dependency resolves anew; --system-site-packages is how the new one reaches PyGObject
+        set_aside_venv
         echo "building a fresh venv at $VENV on $SYSTEM_PYTHON"
         uv venv --clear --system-site-packages --python "$SYSTEM_PYTHON" "$VENV"
         ;;
@@ -122,6 +146,7 @@ EOF
             fi
         done
         # the old venv goes on every run, so each dependency resolves anew
+        set_aside_venv
         echo "building a fresh venv at $VENV on $REQUEST"
         uv venv --clear --python "$REQUEST" "$VENV"
         ;;
@@ -138,6 +163,9 @@ if ! "$VENV/bin/python" -c "import en_core_web_sm" >/dev/null 2>&1; then
     uv pip install --python "$VENV/bin/python" pip
     "$VENV/bin/python" -m spacy download en_core_web_sm
 fi
+
+# Linux builds no window, so the venv is whole here; macOS commits once the window has passed its checks
+[ "$SYSTEM" = "Darwin" ] || commit_venv
 
 # minx looks for the app in both Applications folders by itself; one anywhere else is named in the launcher
 APP_BINARY=""
@@ -224,6 +252,7 @@ EOF
 </dict>
 </plist>
 EOF
+        commit_venv  # the new app is about to go in, and it needs the new venv
         rm -rf "$BUNDLE" || fail "cannot replace $BUNDLE; remove it by hand and run this again"
         mv "$STAGED" "$BUNDLE"
         # Launch Services caches icons per bundle, so the new one is registered outright
@@ -236,7 +265,11 @@ EOF
         defaults write "$APP_ID" pythonPath "$VENV/bin/python"
         echo "installed: $LAUNCHER and $BUNDLE (minx runs from $VENV)"
         if [ -d "$OTHER_BUNDLE" ]; then
-            echo "note: another copy of the app is at $OTHER_BUNDLE; the minx command opens the one in /Applications first"
+            if [ -n "$APP_BINARY" ]; then
+                echo "note: another copy of the app is at $OTHER_BUNDLE; the minx command opens $BUNDLE, as its launcher names it"
+            else
+                echo "note: another copy of the app is at $OTHER_BUNDLE; the minx command opens the one in /Applications first"
+            fi
         fi
         ;;
 esac

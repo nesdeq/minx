@@ -11,6 +11,9 @@ import pytest
 
 from minx import __version__, cli, launch
 
+# the bound test_jobs.py's waits use; a window that opened anyway would otherwise hold the run forever
+WAIT_SECONDS = 5.0
+
 
 @pytest.fixture
 def dispatch(monkeypatch):
@@ -85,6 +88,22 @@ def test_a_window_that_cannot_load_says_so_and_points_at_the_terminal(dispatch, 
     assert "the GTK window cannot load" in err and "minx --cli" in err
 
 
+def test_a_gtk_library_that_is_not_installed_says_so_too(dispatch, monkeypatch, capsys):
+    # PyGObject without a typelib: gi.require_version raises ValueError where the window module loads
+    module = types.ModuleType("minx.gtk.app")
+
+    def missing(name):
+        raise ValueError("Namespace Adw not available")
+
+    module.__getattr__ = missing
+    monkeypatch.setitem(sys.modules, "minx.gtk.app", module)
+    with pytest.raises(SystemExit) as exited:
+        launch.main([])
+    assert exited.value.code == 1
+    err = capsys.readouterr().err
+    assert "the GTK window cannot load (Namespace Adw not available)" in err and "minx --cli" in err
+
+
 def test_version_prints_without_loading_the_window(dispatch, monkeypatch, capsys):
     # on a machine without PyGObject the GTK import fails, and a switch that only prints must not depend on it
     monkeypatch.setitem(sys.modules, "minx.gtk.app", None)
@@ -106,18 +125,31 @@ def test_help_prints_the_switches_without_loading_the_window(dispatch, monkeypat
     assert dispatch == []
 
 
+def test_on_macos_the_print_switches_never_reach_the_app(dispatch, monkeypatch, capsys):
+    # the handoff has no gate of its own: this one, ahead of the platform branch, is the only one
+    monkeypatch.setattr(sys, "platform", "darwin")
+    for flag in ("--version", "--help", "-h"):
+        with pytest.raises(SystemExit) as exited:
+            launch.main([flag])
+        assert exited.value.code == 0
+    out = capsys.readouterr().out
+    assert out.startswith(f"minx {__version__}\n") and out.count("usage: minx") == 2
+    assert dispatch == []
+
+
 def test_the_window_without_a_display_says_so_and_points_at_the_terminal():
-    gi = pytest.importorskip("gi")
+    pytest.importorskip("gi")
     try:
-        gi.require_version("Gtk", "4.0")
-    except ValueError:
-        pytest.skip("GTK 4 is not installed")
+        # every library the child pins, as test_protocol loads it; no display is needed
+        from minx.gtk import app  # noqa: F401
+    except (ImportError, ValueError) as exc:
+        pytest.skip(f"the GTK window cannot load here: {exc}")
     env = {key: value for key, value in os.environ.items() if key != "DISPLAY"}
     # an unreachable socket: with WAYLAND_DISPLAY merely unset, GTK tries wayland-0 and opens a real window
     env |= {"WAYLAND_DISPLAY": "minx-test-no-such-display", "GDK_BACKEND": "wayland"}
     result = subprocess.run(
         [sys.executable, "-c", "import sys; from minx.gtk.app import main; sys.exit(main([]))"],
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, check=False,
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, check=False, timeout=WAIT_SECONDS,
     )
     assert result.returncode == 1
     assert "there is no display" in result.stderr and "minx --cli" in result.stderr

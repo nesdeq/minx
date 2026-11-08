@@ -4,7 +4,6 @@ import Foundation
 // The app icon: the GTK icon's design, a purple bubble with a white prompt chevron and bar, redrawn for macOS.
 
 let canvas = 128.0
-let sizes = [16, 32, 64, 128, 256, 512, 1024]
 let entries = [
     ("icon_16x16.png", 16), ("icon_16x16@2x.png", 32),
     ("icon_32x32.png", 32), ("icon_32x32@2x.png", 64),
@@ -97,16 +96,14 @@ let iconset = target.deletingLastPathComponent().appendingPathComponent("Minx.ic
 try? FileManager.default.removeItem(at: iconset)
 try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: true)
 
-var drawn: [Int: Data] = [:]
-for size in sizes {
-    guard let data = render(size: size) else {
+var drawn: [Int: Data] = [:]  // a size two entries share is drawn once
+for (name, size) in entries {
+    guard let data = drawn[size] ?? render(size: size) else {
         FileHandle.standardError.write(Data("minx-icon: cannot render \(size)px\n".utf8))
         exit(1)
     }
     drawn[size] = data
-}
-for (name, size) in entries {
-    try drawn[size]?.write(to: iconset.appendingPathComponent(name))
+    try data.write(to: iconset.appendingPathComponent(name))
 }
 
 let iconutil = Process()

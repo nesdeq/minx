@@ -62,7 +62,8 @@ src/minx/
 ├── cli.py           the memory-dir lock, saved settings + argv -> Settings, startup checks, memory init, REPL loop
 ├── commands.py      /slash commands: session control without leaving the REPL
 ├── saved.py         settings.json: live changes saved, applied at start beneath the switches
-├── settings.py      Settings dataclass, parameter vocabularies, price/window tables
+├── settings.py      Settings dataclass, parameter vocabularies, price/window tables, the turn cost
+├── controls.py      the control characters stripped from untrusted text, shared by ui and the GTK filter
 ├── ui.py            terminal rendering: colors, line-start tracking, approval prompts, control reveal
 ├── core/
 │   ├── engine.py        instructions, build_request, and the send -> render -> execute turn loop
@@ -71,7 +72,7 @@ src/minx/
 │   ├── markdown.py      incremental markdown -> ANSI renderer (streaming-safe)
 │   ├── toolkit.py       tools[] and include[] assembly (fixed order, stable bytes)
 │   ├── stores.py        vector-store upload, container artifact download
-│   └── content.py       attachments in, generated images out, path-safety helpers
+│   └── content.py       attachments in, generated images out, safe names, exclusive and atomic writes
 ├── tools/
 │   ├── executors.py     dispatch of every local work item; the approval boundary
 │   ├── builtin_tools.py simple function tools, run_python, their approvals, the dispatch table
@@ -94,6 +95,7 @@ src/minx/
     ├── widgets.py       shared labels, rows, code and terminal views
     ├── markdown.py      markdown blocks as widgets, rebuilt block by block while streaming
     ├── markup.py        markdown parsing (incremental), Pango markup, block signatures (pure)
+    ├── memorylines.py   memory listing and search lines split into id, stamp and text (pure)
     ├── termtext.py      command output filter: escapes, carriage returns (pure)
     ├── zoom.py          text zoom over GNOME's own text scaling
     └── layout.py        the sizes chosen for the window
@@ -107,11 +109,15 @@ macos/                   the SwiftUI window: a SwiftPM package with no dependenc
 ```
 
 The import graph is acyclic and has two poles. `settings.py` imports nothing
-in-repo; `ui.py` imports only settings and is imported by nearly everything
-else, so all terminal output funnels through one module. `core/content.py`,
-`tools/apply_patch.py`, `tools/arith.py`, `tools/news.py` and
-`memory/backends.py` are leaves with no minx imports at all, and `saved.py`
-imports settings alone. `core/engine.py` is the hub: it reaches events,
+in-repo; `ui.py` imports only settings and controls and is imported by nearly
+everything else, so all terminal output funnels through one module.
+`controls.py`, `core/content.py`, `tools/apply_patch.py`, `tools/arith.py`,
+`tools/news.py` and `memory/backends.py` are leaves with no minx imports at
+all, and `saved.py`
+imports settings and `core/content.py` alone. Every file minx creates new goes
+through `content.claim` (the first free numbered name, taken in one exclusive
+open) or `content.created` (the same, removed again if the write fails), and
+every file it replaces whole through `content.write_atomic`. `core/engine.py` is the hub: it reaches events,
 conversation, toolkit, stores, executors and memory, and none of them reach
 back. `commands.py` sits above the engine, `cli.py` above both, and
 `bridge.py` above `cli`.
@@ -129,7 +135,8 @@ Applications folder, `/Applications` first since install.sh puts it there, with
 no shell to inherit one from, and falls back to what install.sh recorded in the
 app's defaults). `MINX_APP` names the app outright; `MINX_APP_DIR` tells
 install.sh where to put it, and an app put anywhere but the two Applications
-folders is written into the launcher as `MINX_APP`.
+folders is written into the launcher as `MINX_APP`. `SYSTEM_PYTHON` names the
+interpreter install.sh builds the venv on (on macOS, the first one it tries).
 
 Either window then runs minx in a child process and speaks one protocol to it:
 `bridge.py` rebinds `ui`'s output and gate functions to JSON lines on a pipe and
@@ -140,16 +147,19 @@ stdin or stdout, because a shell command minx runs inherits those, and the
 child starts isolated (`python -I`), so no `PYTHON*` variable, user
 site-packages directory or working directory reaches it. Neither window
 imports the harness to run it (the GTK one calls `cli.parse_args` only to
-answer `--help` and `--version`), and nothing in the harness imports either
-window. The price is that the bridge reaches into internals: `ui`'s writers
+answer `--help` and `--version`, and shares the leaf `controls.py` with
+`ui`), and nothing in the harness imports either window. The price is that the bridge reaches into internals: `ui`'s writers
 and gates (`_raw` and `_line` among them), `events.render_stream`,
 `executors._run_live`, `executors._execute`, `engine.build_request`,
 `engine.maybe_auto_compact`, `cli.parse_args`, `cli.banner`,
 `cli._init_readline`, `cli.input`, and `commands._COMMANDS` (it wraps
-`attach` and adds `ui-detach` and `ui-files-add`). `tests/test_bridge.py` pins
+`attach` and adds `ui-detach`). `tests/test_bridge.py` pins
 every one of them, and `tests/test_protocol.py` pins the protocol itself: the
-events the bridge emits are exactly the ones both windows handle, and neither
-window reads a snapshot field the bridge does not send.
+events the bridge emits are exactly the ones both windows handle, neither
+window reads a hello, vocabulary or snapshot field the bridge does not send
+(the GTK reads resolved through loop variables and nested fields, and a read
+the test cannot resolve fails it), and both sidebars carry the same note for
+every tool group.
 
 `~/.minx/` holds everything minx keeps between sessions: `qdrant/` and
 `mem0-history.db` (memory), `mem0/` (mem0's own config folder, kept here
@@ -160,7 +170,10 @@ whose `<yyyymmdd>` folder for the session's start day receives images,
 downloads, job logs, JSONL wire logs, and replies saved with `/save`. The
 windows keep their own view state apart: the GTK text zoom in
 `~/.config/minx/settings.ini`, the macOS zoom and interpreter path in the app's
-defaults, its instance lock in `~/Library/Application Support/minx`. The day
+defaults, its instance lock in `~/Library/Application Support/minx`. Memory's
+keyword-search data, fastembed's `Qdrant/bm25` stopword lists, sits outside it
+too, in `${XDG_CACHE_HOME:-~/.cache}/fastembed`, fetched from the Hugging Face
+Hub on the first start. The day
 folder is also the working directory of every subprocess minx starts (shell
 commands, background jobs, `run_python`, user tools) and the root that
 relative paths resolve against in `read_file`, `list_dir`, and `apply_patch`,
@@ -279,9 +292,12 @@ Read these before changing tool wiring; do not work from memory.
    it arrives as its own item type that executors answers.
    `toolkit.build_tools` shapes their definitions from Settings.
    `programmatic_tool_calling` is the odd one: it runs nothing itself, and
-   instead marks the other groups `allowed_callers: ["direct",
-   "programmatic"]` so the hosted runtime may drive them. Its own `program`
-   items are never local work.
+   instead marks every function tool (memory's, `create_tool`'s and the user
+   tools included), `run_python`, `shell`, `apply_patch`, `code_interpreter`
+   and `mcp` `allowed_callers: ["direct", "programmatic"]` so the hosted
+   runtime may drive them; `web_search`, `image_generation`, `file_search` and
+   the runtime itself are left unmarked. Its own `program` items are never
+   local work.
 
 ### Registration and dispatch (machinery that only references)
 
@@ -292,9 +308,11 @@ Read these before changing tool wiring; do not work from memory.
   group, since a backgrounded shell call tells the model to call it. Never
   hand-write a schema here.
 - `builtin_tools._HANDLERS` is the function-call dispatch table: builtins,
-  then `memory.HANDLERS`, then the module tools in `_MODULE_TOOLS`.
-  `call_function(name, arguments)` parses the JSON once, requires an object,
-  and dispatches.
+  then `memory.HANDLERS`, then the module tools in `_MODULE_TOOLS`;
+  `function_names()` reads it for `usertools`' reserved names.
+  `parse_arguments` parses a call's JSON and requires an object, for
+  `call_function(name, arguments)`, which then dispatches, and for
+  `create_tool` alike.
 - `builtin_tools.approval(name, arguments)` is the approval hook: it returns
   the question a function call needs answered, or None. The rules live beside
   their tools (`read_file` and `list_dir` ask for any path outside the output
@@ -335,8 +353,10 @@ failure-vs-empty display distinction.
   `settings.yes or settings.auto`, the shell gate takes both, and `yes` holds
   `--yes` alone, so `/auto off` leaves the gates as `--yes` set them;
   `usertools.set_auto` carries the flag to `create_tool`, which never sees
-  `Settings`. Every gate shows what it asks about through `ui.show_block`,
-  which writes each hidden character as a visible escape. A patch's question
+  `Settings`. Every gate with a body (shell commands, `run_python`, a patch, an
+  MCP call's arguments, `create_tool`'s code) shows it through `ui.show_block`,
+  which writes each hidden character as a visible escape; a question alone,
+  such as the read and list gate's path, is control-stripped. A patch's question
   names the file the write lands in, symlinks resolved (a delete names the link
   itself), and says when a `create_file` replaces an existing file.
 - **Ephemeral output**: bulk the model reads once and summarizes sets
@@ -363,9 +383,12 @@ failure-vs-empty display distinction.
    `builtin_tools._MODULE_TOOLS`; a subsystem exposes a `HANDLERS` map that
    `builtin_tools` merges. A tool that must ask first adds its rule to
    `builtin_tools._APPROVALS`.
-3. Append its definition in `toolkit.build_tools`, in `TOOL_KEYS` order;
-   toggleable groups add a key to `TOOL_KEYS`/`DEFAULT_ENABLED` in
-   settings.py.
+3. Append its definition in `toolkit.build_tools`, in `TOOL_KEYS` order and
+   wrapped in `_program_callable` like the other function tools; toggleable
+   groups add a key to `TOOL_KEYS`/`DEFAULT_ENABLED` in settings.py and a note
+   to both sidebars (`_TOOL_NOTES` in gtk/settings.py, `toolNotes` in
+   SettingsPanel.swift; `test_protocol.py` fails until they agree), and
+   `commands._tools` takes any suffix the group's `/tools` line needs.
 4. Set `EPHEMERAL = True` only for bulk-read-once output.
 5. Test: schema strictness, handler round-trip, toolkit gating.
 
@@ -384,7 +407,8 @@ will write, `TOOL` first, refusing code that parses alone but does not compile
 there (a leading `__future__` import), prompts unless auto stands in, persists
 to `~/.minx/tools/<name>.py`, and registers. At startup every file there passes
 the same checks (its name the file's stem, its schema already in the strict
-form `_strictify` writes, and it compiles) or is skipped with a warning.
+form `_strictify` writes with every number finite, and it compiles) or is
+skipped with a warning.
 Calling a user tool runs the file in a fresh isolated subprocess (`python -I`,
 so a module the model left in the output folder cannot shadow the runner's
 imports) with the arguments as JSON on stdin; a spawn failure comes back as an
@@ -409,10 +433,12 @@ supersession, and formatting. Library analysis:
 
 **Opening the store.** `cli.main` takes `<memory-dir>/lock` before anything
 else reads the directory, so a second minx on it stops with a plain reason
-(exit 2) instead of failing inside Qdrant. `Mem0Memory` then sets `MEM0_DIR`
-to `<memory-dir>/mem0` and turns mem0's telemetry off before mem0 is imported
-(mem0 reads both at import and writes its own config there; values the user
-set stand), holds the store folders
+(exit 2) instead of failing inside Qdrant. Before mem0 is imported,
+`Mem0Memory` sets what mem0 and its libraries read at import: `MEM0_DIR` to
+`<memory-dir>/mem0` (mem0 writes its own config there), mem0's telemetry off,
+fastembed's cache to `${XDG_CACHE_HOME:-~/.cache}/fastembed` (its own default
+is the temp folder), and the Hugging Face Hub's progress bars and notices off;
+values the user set stand. It holds the store folders
 to the owner (0700, the history database 0600), refuses to start when
 spaCy's `en_core_web_sm` is not installed (mem0 would download it
 mid-session), and hides `OPENROUTER_API_KEY` while mem0 builds its clients,
@@ -566,31 +592,45 @@ outright, so `_leading_underscore` keeps its marker whatever follows on the
 line; and a run of two or more (`__init__`) is never a marker at all. That
 closer lookahead, for `*` and `_` alike, is the one place the renderer may
 hold a whole line.
-A marker is markup and never reaches the terminal: a fence's backticks and
-info string are consumed like an inline span's, and the block renders under a
-dim `│` gutter at the opener's indent, verbatim and unwrapped. A line of three
-or more backticks with another backtick after the run is inline code, not a
-fence. A table is fitted rather than wrapped whole: its widest columns shrink
+A marker is markup and never reaches the terminal: a fence's backticks or
+tildes and its info string are consumed like an inline span's, and the block
+renders under a dim `│` gutter at the opener's indent, verbatim and unwrapped,
+until a run of the same character at least as long. A line of three or more
+backticks with another backtick after the run is inline code, not a fence. A
+table row splits at every pipe no backslash escapes, as both windows read it,
+and a table is fitted rather than wrapped whole: its widest columns shrink
 until the row fits the terminal, cells wrap inside the column they were given,
 and a row stands as tall as its tallest cell.
 
-Approval prompts (`confirm`, `confirm_shell`) show what they ask about through
-`ui.show_block`, which writes every hidden character (controls but tab and
-newline, format characters, line and paragraph separators) as a visible
-escape, so a lone carriage return cannot hide code behind the line under
-review; the question itself is control-stripped, since it carries
-model-chosen paths.
+A gate with a body to review shows it through `ui.show_block` before it asks,
+which writes every hidden character (controls but tab and newline, format
+characters, line and paragraph separators) as a visible escape, so a lone
+carriage return cannot hide code behind the line under review; the question
+itself, and a question with no body (the read and list gate), is
+control-stripped, since it carries model-chosen paths.
+
+With color off (`--no-color`, `NO_COLOR`, or output that is not a terminal) the
+markdown renderer stands aside and the reply prints as the raw markdown the
+model wrote, control bytes and citation tokens still stripped; the bridge
+turns color off for exactly that, so the windows get raw markdown to render.
 
 The windows render replies themselves, from the raw markdown the bridge sends.
 GTK parses with markdown-it-py into native widgets, re-parsing only from the
 last block that later text can still change (`markup.IncrementalParse`, equal
 to a full parse at every length), and rebuilds only the blocks whose signature
 changed; the macOS window does the same with its own CommonMark block reader
-(`MarkdownStream` in MinxKit). Both send command output through a terminal
+(`MarkdownStream` in MinxKit). That reader counts a tab to the next multiple of
+four columns, starts a new list when the bullet or delimiter changes, shows an
+image as a link to its source, and nests quotes and lists `Markdown.maxNesting`
+deep (20, markdown-it's commonmark preset), past which deeper markers read as
+text where GTK drops them. Reference-style links (`[a][1]` under a `[1]: url`
+line) are the one construct it leaves unresolved, which GTK resolves. Both send command output through a terminal
 filter: escapes dropped, a carriage return rewriting the line, and a string
 command left unterminated at a line break released as text rather than
 swallowing everything after it. The same filter cleans what either window
-echoes of minx's stderr to a launching terminal.
+echoes of minx's stderr to a launching terminal. Its control set is
+`controls.py`'s on the GTK side, and `test_termtext.py` compares the Swift
+filter's own spelling of it at every code point.
 
 ## 7. Settings, pricing, limits
 
@@ -605,9 +645,12 @@ estimate either and marks the session estimate partial, its tokens still
 counted. `/usage` counts a compaction call as it counts a turn. The
 shell/code_interpreter API rivalry is enforced in one place
 (`Settings.enable_tool`). Every numeric limit is a named constant beside the
-code it bounds, and one that refuses a value states the limit in its message;
-`MIN_OUTPUT_TOKENS` (16, the API's own floor) is the one that bounds a
-setting, enforced alike by the switch, `/set` and the saved file.
+code it bounds, and one that refuses a value states the limit in its message.
+The settings' own bounds (`MIN_OUTPUT_TOKENS`, 16, the API's own floor, and
+`TEMPERATURE_RANGE`, `TOP_P_RANGE`, `AUTO_COMPACT_RANGE` and
+`STALL_NOTICE_RANGE`) are held alike by the switch, `/set` and the saved file,
+and the vocabularies, `MCP_APPROVALS` among them, live in settings.py alone:
+the help text, every check and both sidebars read them from there.
 
 Settings persist through `saved.py`, in three layers at startup: the
 dataclass defaults, then `Saved.load` applying `<memory-dir>/settings.json`
@@ -630,6 +673,9 @@ the thread.
 ## 8. Testing
 
 `pytest tests/ -q`: offline, about 12 seconds, no network, no API key. The
+checks come from the `dev` extra, which install.sh leaves out and its rebuild
+drops: `uv pip install --python .venv/bin/python -e '.[dev]'` after every
+install.sh run. The
 mem0 pipeline itself is exercised live (it needs network); its logic is
 tested against a faked mem0 client (`test_mem0_backend.py`), the facade
 against a fake backend (`test_memory_facade.py`). `tests/conftest.py`
@@ -639,30 +685,39 @@ enforces and any change must keep:
 
 - **Cache stability** (`test_cache_stability.py`): request prefix bytes
   identical across turns, tools in TOOL_KEYS order, rivals never coexist.
+- **The request** (`test_engine.py`): each setting reaches the wire under the
+  API's name and only when set, and the instructions carry what they promise.
 - **Exit paths** (`test_run_turn.py`, `test_autocompact.py`): every way a
   turn dies leaves history free of unanswered tool calls (interrupt stubs
   answer them) while keeping the turn's context and every output that
   finished; a new message the API refused is dropped; overflow recovery
-  compacts-and-retries pre-commit, preserves-and-arms mid-turn.
+  compacts-and-retries pre-commit, preserves-and-arms mid-turn; a clean finish
+  hands memory the first user text and the final reply, shows the sources,
+  fetches cited container files and counts searches and images.
 - **Security boundaries** (`test_executors.py`, `test_builtin_tools.py`,
-  `test_content.py`, `test_stores.py`, `test_ui.py`, `test_news.py`,
-  `test_jobs.py`, `test_usertools.py`): decline paths, the read gate outside
+  `test_content.py`, `test_stores.py`, `test_ui.py`, `test_events.py`,
+  `test_news.py`, `test_jobs.py`, `test_usertools.py`): decline paths, the read gate outside
   the output folder, hostile filenames/stems never escape their directories,
   control bytes never reach the terminal and hidden ones are revealed at a
   gate, a feed body is parsed as data, job logs are unique and owner-only,
   capture caps hold with a note inside the budget.
 - **Renderer chunk-invariance** (`test_markdown.py`): every feature is
   tested split across arbitrary delta boundaries; tables fit the width and
-  hold their styles across a cell wrap; the apply_patch engine has
-  generative fuzz round-trips.
+  hold their styles across a cell wrap.
+- **The patch engine** (`test_apply_patch.py`): anchors, end-of-file hunks,
+  whitespace fuzz, the line-ending rules for LF, CRLF and mixed files, each
+  refusal by name, and generative fuzz round-trips.
 - **Memory honesty** (`test_memory_facade.py`, `test_mem0_backend.py`,
   executors tests): errors never render as zero hits, the digest listener
   fires on save/forget and never on search, backend access is serialized,
   replaces deletes across tiers and purges the history it leaves, a failing
   delete is named, and Ctrl+C at exit abandons rather than hangs.
 - **Startup and the loop** (`test_startup.py`): the eager failures keep their
-  exit codes and their order, both exit paths flush retention, and nothing
-  typed at the prompt (a bad command, a dying turn, Ctrl+C) ends the session.
+  exit codes; the memory-dir lock comes before the settings file and the
+  store, the settings before the client, memory before the output link; Ctrl+C
+  during startup exits 130 without a traceback; both exit paths flush
+  retention; and nothing typed at the prompt (a bad command, a dying turn,
+  Ctrl+C) ends the session.
 - **The wire log** (`test_wire_log.py`): an MCP bearer token is redacted from
   the log and never from the live request, and the file is owner-only.
 - **Saved settings** (`test_saved.py`, `test_startup.py`): switches never
@@ -671,10 +726,11 @@ enforces and any change must keep:
   and `/set reset` reach `create_tool`'s gate too.
 - **The windows** (`test_bridge.py`, `test_protocol.py`, `test_backend.py`,
   `test_widgets.py`, `test_zoom.py`, `test_markup.py`, `test_termtext.py`,
-  `test_launch.py`, `test_macos.py`): the bridge's rebinding of minx
-  internals and its protocol, the event set both windows handle, the spawn
-  and its failure modes, the widgets on a real display, the incremental parse
-  against a full one, and which variant a given argv and platform picks. The
+  `test_memorylines.py`, `test_launch.py`, `test_macos.py`): the bridge's
+  rebinding of minx internals and its protocol, the event set both windows
+  handle, the spawn and its failure modes, the widgets on a real display, the
+  incremental parse against a full one, the memory dialog's parse of the lines
+  the backend writes, and which variant a given argv and platform picks. The
   display-bound files skip where there is none.
 - **The spawns** (`test_spawns.py`): the modules that start processes are
   exactly the known five, and every spawn in them chooses its stdin and
@@ -684,10 +740,12 @@ enforces and any change must keep:
 Known gaps, so nobody reads the suite as wider than it is: `Mem0Memory`'s
 construction is tested against a stand-in mem0 module (the environment set
 before the import, the private folders, the hidden OpenRouter key, the
-capability checks), and mem0's own `OpenAILLM` is built offline to check what
-the extraction call carries; what stays live-only is the real library behind
-them (the config dict mem0 parses, the warmup against real embeddings and
-Qdrant) and `close()`.
+capability checks), and mem0's own classes are built offline where they need
+no network: `OpenAILLM`, for what the extraction call carries,
+`SQLiteManager`, which the history purge runs against, and the Qdrant store,
+whose point count and BM25 probe minx reads. What stays live-only is the config
+dict mem0 parses, the warmup against real embeddings, spaCy and fastembed's
+BM25 data, and `close()`.
 
 Also run `.venv/bin/python -m ruff check src tests` and
 `.venv/bin/python -m mypy src/minx`; both are clean and must stay so. mypy
@@ -696,13 +754,16 @@ left to check is our annotations against untyped objects.
 
 The macOS window carries its own checks, since none of it is Python:
 `swift run --package-path macos minx-selftest .venv/bin/python`, from the
-checkout, covers the protocol, the markdown blocks (a streamed reply parses
-as the whole text does, at every length), the terminal filter, the UTF-8
-carry of the stderr reader, the command quoting and the bundled font; then,
-with an interpreter named, it boots the real bridge through the real spawn and
-reads its hello, checks the child holds the protocol descriptors alone, that
-minx's stderr reaches the terminal filtered and a terminal gone away is no
-crash, and that a missing interpreter is an error. install.sh runs it before
+checkout, covers the protocol (every field of the idle snapshot), the markdown
+blocks (a streamed reply parses as the whole text does, at every length), the
+terminal filter, the UTF-8 carry of the stderr reader, the memory dialog's
+reading of listing and search lines, review cards, the command quoting and the
+bundled font; then, with an interpreter named, it boots the real bridge
+through the real spawn and reads its hello, checks the child holds the
+protocol descriptors alone, that a request and an event line many pipe reads
+long cross whole, that Stop's SIGINT and Force Quit's SIGKILL reach the child,
+that minx's stderr reaches the terminal filtered and a terminal gone away is
+no crash, and that a missing interpreter is an error. install.sh runs it before
 assembling the app. It is an executable rather than an XCTest bundle because
 XCTest ships with Xcode, and the Command Line Tools are all minx asks for.
 
@@ -718,8 +779,8 @@ XCTest ships with Xcode, and the Command Line Tools are all minx asks for.
   setting is saved without more work, since `handle` syncs after every
   command; the setting itself needs a key in saved.py or it is not saved.
 - **New CLI flag**: parse_args + build_settings in cli.py, field in
-  Settings, test in test_cli.py, row in docs/switches.md with the counts
-  there updated. If it changes the request shape, prove byte-stability in
+  Settings, test in test_cli.py, row in docs/switches.md, and the switch counts
+  in docs/switches.md and README.md updated. If it changes the request shape, prove byte-stability in
   test_cache_stability.py. If it also gets a slash command, give it a key in
   saved.py's `_SCALARS` with the check its value must pass.
 - **New bridge event**: emit it in bridge.py, handle it as `_ev_<name>` in
@@ -730,7 +791,8 @@ XCTest ships with Xcode, and the Command Line Tools are all minx asks for.
   not know skips it.
 - **Touching memory**: read section 5 first (docu_mem0.md for the library
   itself). Any new store operation
-  goes through the facade (lock, error stringification, digest refresh);
+  goes through the facade (lock, error stringification), and one that changes
+  the store goes through its `_mutate` (digest refresh, then the listener);
   any change to what the model should do with memory updates BOTH the
   `engine.instructions` block and the tool descriptions.
 - **Touching the request shape**: build_request assembles in a stable
@@ -777,13 +839,17 @@ XCTest ships with Xcode, and the Command Line Tools are all minx asks for.
   several tool rounds prints its source list once per round.
 - The bridge rebinds harness internals by name, so renaming `_run_live`,
   `_init_readline` or a `_COMMANDS` key breaks both windows while every harness
-  test still passes; `test_bridge.py` is the tripwire.
+  test still passes; `test_bridge.py` is the tripwire for what the bridge
+  rebinds, and `test_protocol.py` for every command, `/set` and `/image` key
+  and query either window sends.
 - The GTK window needs the venv to see the system PyGObject, so on Linux it is
   built with `--system-site-packages`; a venv without it makes `import gi`
-  fail. The macOS venv needs none of that. On both, install.sh deletes the venv
-  and builds a fresh one on every run, so each dependency resolves to its
-  newest release inside `pyproject.toml`'s ranges and nothing an earlier
-  install left behind survives.
+  fail. The macOS venv needs none of that. On both, install.sh builds a fresh
+  venv on every run, so each dependency resolves to its newest release inside
+  `pyproject.toml`'s ranges and nothing an earlier install left behind
+  survives. The old venv waits in `.venv.previous` until the new one has passed
+  the install's checks (on macOS, the window's selftest, just before the app
+  swap), and is put back if the run fails or is interrupted.
 - SwiftUI's `@State` is a macro in the current SDK and its plugin ships only
   with Xcode, so the window holds view state in `@StateObject` over the small
   `Local` box instead; everything else builds with the Command Line Tools.

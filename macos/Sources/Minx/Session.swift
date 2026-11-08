@@ -31,6 +31,8 @@ final class Session: ObservableObject {
     @Published private(set) var ready = false
     @Published private(set) var inputHistory: [String] = []
     @Published private(set) var diagnostics = ""
+    /// The same stderr through the terminal filter, fed chunk by chunk so the stderr dialog never filters it all again.
+    private(set) var shownDiagnostics = TermText()
     @Published private(set) var closingNote = "Waiting for minx to finish"
     @Published private(set) var abandoned = false
     /// Counts idle events, which is when dialogs and typed values catch up with what minx reports.
@@ -280,7 +282,7 @@ final class Session: ObservableObject {
             endStream()
         case let .block(title, body):
             endStream()
-            append(.block(title: title, body: body, gate: nil))
+            append(.block(title: title, body: MinxEvent.cardText(body), gate: nil))
         case let .confirm(id, prompt, choices):
             confirm(id: id, prompt: prompt, choices: choices)
         case let .confirmEnd(id, value):
@@ -474,6 +476,7 @@ final class Session: ObservableObject {
     }
 
     private func diagnostic(_ text: String) {
+        shownDiagnostics.feed(text)
         diagnostics += text
         guard ready, !closing else { return }
         if let last = rows.indices.last, case let .notice(count) = rows[last].kind {

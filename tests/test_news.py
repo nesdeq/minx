@@ -69,12 +69,26 @@ def test_feed_domain_drops_credentials_and_folds_case():
 
 
 def test_public_host_rejects_private_and_non_http_targets():
-    # an allowlisted host can redirect, so every hop is re-checked against loopback and link-local space
-    assert not news._public_host("http://127.0.0.1/feed")
-    assert not news._public_host("http://169.254.169.254/latest/meta-data/")
-    assert not news._public_host("http://[::1]/feed")
-    assert not news._public_host("file:///etc/passwd")
-    assert not news._public_host("https://")
+    # an allowlisted host can redirect, so every hop is re-checked: only an address that is global passes
+    for url in (
+        "http://127.0.0.1/feed", "http://169.254.169.254/latest/meta-data/", "http://[::1]/feed",
+        "http://10.0.0.1/", "http://172.16.0.1/", "http://192.168.1.1/", "http://100.64.0.1/",
+        "http://[fc00::1]/", "http://[fe80::1]/", "file:///etc/passwd", "https://",
+    ):
+        assert not news._public_host(url), url
+
+
+def test_public_host_wants_every_address_public_an_answer_and_http(monkeypatch):
+    _fake_dns(monkeypatch, {
+        "mixed.example": ["93.184.216.34", "10.0.0.1"],  # one private address is enough to refuse
+        "empty.example": [],
+        "public.example": ["93.184.216.34"],
+    })
+    assert not news._public_host("https://mixed.example/f")
+    assert not news._public_host("https://empty.example/f")
+    assert not news._public_host("https://unresolvable.example/f")  # a lookup that fails is no answer
+    assert not news._public_host("ftp://public.example/f")
+    assert news._public_host("https://public.example/f")
 
 
 def test_fetch_workers_are_daemon_threads(monkeypatch):

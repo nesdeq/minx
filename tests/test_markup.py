@@ -1,4 +1,4 @@
-"""Markdown to Pango markup, block signatures, and language names."""
+"""The GTK window's markdown: inline Pango markup, safe links, block signatures, list and cell details, language names, and the incremental parse against a full one."""
 
 from __future__ import annotations
 

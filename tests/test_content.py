@@ -1,6 +1,7 @@
-"""Attachment encoding and image persistence, including hostile stems that must never escape out_dir."""
+"""Attachment encoding, image persistence and the exclusive-create primitive, including hostile stems that must never escape out_dir."""
 
 import base64
+import os
 
 from minx.core import content
 
@@ -113,14 +114,14 @@ class _DiesMidWrite:
 
 
 def _full_disk(monkeypatch):
-    """Every write handle Path.open gives out dies midway; reads are untouched."""
-    real_open = content.Path.open
+    """Every write handle content opens dies midway; reads are untouched."""
+    real_fdopen = content.os.fdopen
 
-    def dying_open(self, mode="r", *args, **kwargs):
-        handle = real_open(self, mode, *args, **kwargs)
-        return _DiesMidWrite(handle) if set(mode) & set("wx") else handle
+    def dying_fdopen(fd, mode="r", *args, **kwargs):
+        handle = real_fdopen(fd, mode, *args, **kwargs)
+        return _DiesMidWrite(handle) if "w" in mode else handle
 
-    monkeypatch.setattr(content.Path, "open", dying_open)
+    monkeypatch.setattr(content.os, "fdopen", dying_fdopen)
 
 
 def test_a_save_image_write_that_fails_midway_leaves_no_file(tmp_path, monkeypatch):
@@ -143,24 +144,31 @@ def test_a_failed_save_image_write_leaves_the_file_already_there_alone(tmp_path,
     assert (tmp_path / "img_1.png").read_bytes() == b"the user's own"
 
 
-def test_a_name_taken_after_it_was_chosen_is_refused_not_replaced(tmp_path, monkeypatch):
+def test_claim_takes_the_first_name_nothing_holds_and_opens_none_that_is_taken(tmp_path):
+    # the check and the create are one call, so a file that appears meanwhile is skipped, never opened
+    (tmp_path / "notes.md").write_text("mine")
+    (tmp_path / "notes-2.md").mkdir()
+    (tmp_path / "notes-3.md").symlink_to(tmp_path / "nowhere")  # a dangling link holds its name too
+    path, fd = content.claim(tmp_path / "notes.md", 0o600)
+    os.close(fd)
+    assert path == tmp_path / "notes-4.md"
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert (tmp_path / "notes.md").read_text() == "mine"
+    assert not (tmp_path / "nowhere").exists()  # the link was not followed
+    path, fd = content.claim(tmp_path / "fresh.md")
+    os.close(fd)
+    assert path == tmp_path / "fresh.md"
+
+
+def test_a_created_file_whose_block_fails_is_removed_and_the_failure_goes_on(tmp_path):
     import pytest
 
-    (tmp_path / "img_1.png").write_bytes(b"the user's own")
-    monkeypatch.setattr(content, "unclaimed", lambda path: path)  # the file appeared after the name was picked
-    with pytest.raises(FileExistsError):
-        content.save_image(base64.b64encode(b"imagebytes").decode(), tmp_path, "img_1", "png")
-    assert [p.name for p in tmp_path.iterdir()] == ["img_1.png"]
-    assert (tmp_path / "img_1.png").read_bytes() == b"the user's own"  # and the refusal removes nothing
-
-
-def test_unclaimed_numbers_a_taken_name(tmp_path):
-    first = tmp_path / "notes.md"
-    assert content.unclaimed(first) == first
-    first.write_text("x")
-    assert content.unclaimed(first) == tmp_path / "notes-2.md"
-    (tmp_path / "notes-2.md").write_text("x")
-    assert content.unclaimed(first) == tmp_path / "notes-3.md"
+    for failure in (OSError("no space left on device"), KeyboardInterrupt()):
+        with pytest.raises(type(failure)):
+            with content.created(tmp_path / "half.bin") as (_path, fh):
+                fh.write(b"half")
+                raise failure
+        assert list(tmp_path.iterdir()) == []  # Ctrl+C included: a truncated file would pass for the whole one
 
 
 def test_save_image_hostile_stems_stay_inside_out_dir(tmp_path):

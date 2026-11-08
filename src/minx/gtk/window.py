@@ -527,8 +527,8 @@ class MainWindow(Adw.ApplicationWindow):
             self._banner.set_title(f"minx exited unexpectedly (exit code {code}) and its thread is gone")
             self._banner.set_revealed(True)
             return
-        stderr = "".join(self._stderr[self._session_stderr:]).rstrip()
-        self._fail("\n".join([*self._startup, stderr, f"exit code {code}"]))
+        stderr = "".join(self._stderr[self._session_stderr:]).strip()
+        self._fail("\n".join(part for part in [*self._startup, stderr, f"exit code {code}"] if part))
 
     def _close_requested(self, _window: Gtk.Window) -> bool:
         if self._closing:

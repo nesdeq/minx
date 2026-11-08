@@ -1,4 +1,4 @@
-"""Streamed markdown renderer tests."""
+"""The terminal's streamed markdown renderer: every construct, chunk invariance, wrapping and fitted tables."""
 
 import re
 
@@ -105,15 +105,31 @@ def test_an_unterminated_triple_run_line_waits_for_the_flush():
     assert visible(md.flush()) == "a b"
 
 
-def test_ordered_items_keep_their_number():
-    assert visible(render("1. one\n2) two\n10. ten\n")) == "1. one\n2) two\n10. ten\n"
-
-
 def test_ordered_item_hangs_under_its_text():
-    lines = visible(_wrap("10. one two three four five six seven eight\n", 24)).split("\n")
-    assert lines[0].startswith("10. ")
-    assert len(lines) > 2  # it actually wrapped
-    assert all(line.startswith("    ") for line in lines[1:] if line)  # hang past '10. '
+    # a plain line hangs under its own indent, so only a marker read as one puts continuations past it
+    for marker in ("10. ", "2) ", "123456789. "):
+        lines = visible(_wrap(f"{marker}one two three four five six seven eight\n", 24)).split("\n")
+        assert lines[0].startswith(marker)
+        assert len(lines) > 2, marker  # it actually wrapped
+        assert all(line.startswith(" " * len(marker)) for line in lines[1:] if line), marker
+    lines = visible(_wrap("1234567890. ten digits is no marker so it wraps flush\n", 24)).split("\n")
+    assert all(not line.startswith(" ") for line in lines)
+
+
+def test_a_star_bullet_is_a_bullet():
+    assert visible(render("* one\n* two\n")) == "• one\n• two\n"
+
+
+def test_seven_hashes_are_no_header():
+    out = render("####### x\n")
+    assert visible(out) == "####### x\n"
+    assert ui.BOLD not in out
+
+
+def test_a_reply_that_ends_inside_a_style_closes_it():
+    # the terminal keeps a style until told otherwise, so the reply's end must reset it
+    for text in ("> quote", "# head", "`open code"):
+        assert render(text).endswith(ui.RESET), text
 
 
 def test_deeply_nested_bullet_still_renders():
@@ -262,10 +278,17 @@ def test_identifiers_keep_their_underscores():
 
 def test_a_run_of_two_underscores_is_never_a_marker():
     # __init__ is a name, not bold: only a lone underscore is read as markup.
-    for text in ("__init__ and __main__ stay", "a __dunder__ run"):
+    for text in ("__init__ and __main__ stay", "a __dunder__ run", "_a__b c_"):
         out = render(text)
         assert visible(out) == text, text
         assert ui.BOLD not in out and ui.ITALIC not in out, text
+
+
+def test_an_underscore_span_reads_past_dunders_and_openers_to_its_closer():
+    for text, shown in (("_a __b__ c_", "a __b__ c"), ("_a b _c d_", "a b _c d")):
+        out = render(text)
+        assert visible(out) == shown, text
+        assert ui.ITALIC in out, text
 
 
 def test_underscore_without_a_closer_on_its_line_stays_literal():
@@ -367,6 +390,17 @@ _HELD_DECISIONS = {
     "```a`b\nnext\n": "ab\nnext\n",
     "````a```\nnext\n": "a\nnext\n",
     "```py\ncode\n```\ndone": "│ code\ndone",
+    "```\nx\n```py\n```\ndone": "│ x\n│ ```py\ndone",
+    "~~~\nrm *.tmp and *x*\n~~~\ndone": "│ rm *.tmp and *x*\ndone",
+    "~~~a`b\nx\n~~~\n": "│ x\n",
+    "~~~~md\n```\n~~~\n~~~~\n": "│ ```\n│ ~~~\n",
+    "```\n~~~\n```\n": "│ ~~~\n",
+    "~~ not a fence\n": "~~ not a fence\n",
+    "_a b _\nc_": "_a b _\nc_",
+    "[label\nnext": "[label\nnext",
+    "[a](b\nnext": "a\nnext",
+    "  | x\nnext\n": "  | x\nnext\n",
+    "| a \\| b | c |\n|---|---|\n| 1 | 2 |\n": "a | b │ c\n──────┼──\n1     │ 2\n",
 }
 
 
@@ -570,6 +604,26 @@ def test_style_spanning_a_cell_wrap_reopens_on_the_next_line():
     assert all(ui.BOLD in line for line in wrapped)
 
 
+def test_a_fitted_table_hands_the_caps_leftover_to_the_widest_cut_column():
+    # caps of 14 fill 33 of the 34 cells left between borders; the one cell over goes to a cut column, not to waste
+    table = "| a | b | c |\n|---|---|---|\n| aaaa bbbb cccc ddddd | eeee ffff gggg hhhhh | short |\n"
+    lines = visible(_wrap(table, 40)).splitlines()
+    assert len(lines[1]) == 40  # the rule under the header spans the fitted widths and the borders
+    assert lines[1].index("┼") == 16  # the first column, widest first on a tie, took it
+    assert all(ui.cell_width(line) <= 40 for line in lines)
+
+
+def test_a_width_narrower_than_the_columns_keeps_their_natural_widths():
+    table = "| aa | bb | cc |\n|---|---|---|\n| xx | yy | zz |\n"
+    assert visible(_wrap(table, 4)) == visible(render(table))  # it overruns rather than squeezing to nothing
+
+
+def test_a_style_closed_inside_a_cell_does_not_reopen_on_its_wrap():
+    out = _wrap("| a | b |\n|---|---|\n| x | **bold** then plain words that must wrap |\n", 24)
+    first, *rest = [line for line in out.split("\n") if "then" in line or "wrap" in line]
+    assert ui.BOLD in first and rest and all(ui.BOLD not in line for line in rest)
+
+
 def test_wrapping_table_is_chunk_invariant():
     s = _WIDE_TABLE + "after\n"
     ref = _wrap(s, 60)
@@ -633,7 +687,7 @@ def test_unterminated_citation_releases_the_rest_of_the_message():
     out += md.feed(", beating forecasts.")
     out += md.flush()
     assert "beating forecasts." in visible(out)
-    assert _CITE_OPEN not in out and _CITE_CLOSE not in out
+    assert _CITE_OPEN not in out and _CITE_CLOSE not in out and _CITE_DELIM not in out
 
 
 def test_unterminated_citation_releases_in_no_color_mode_too():

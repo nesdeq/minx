@@ -84,7 +84,7 @@ _registry: dict[str, tuple[dict, Path]] = {}
 
 
 def _reserved_names() -> set[str]:
-    return set(builtin_tools._HANDLERS) | {
+    return set(builtin_tools.function_names()) | {
         CREATE_TOOL_DEFINITION["name"],
         builtin_tools.PYTHON_TOOL_DEFINITION["name"],
     }
@@ -127,6 +127,20 @@ def _definition_problem(definition: dict, stem: str) -> str | None:
         return f"invalid parameters: {exc}"
     if fixed != schema:
         return "parameters are not in the strict form create_tool writes"
+    problem = _json_problem(schema)
+    if problem is not None:
+        return f"invalid parameters: {problem}"
+    return None
+
+
+def _json_problem(schema: dict) -> str | None:
+    """Why a schema fails the JSON the SDK sends every request as, which would fail each one carrying it, or None."""
+    try:
+        json.dumps(schema, allow_nan=False)
+    except ValueError:
+        return "numbers must be finite"
+    except TypeError as exc:  # a hand-written file can hold what JSON has no form for, a set or bytes
+        return str(exc)
     return None
 
 
@@ -264,15 +278,9 @@ def handle_create(arguments: str) -> str:
     """Validate, gate on approval, persist, register. Returns model feedback."""
     if _dir is None:
         return "error: user tools are disabled"
-    try:
-        args = json.loads(arguments or "{}")
-    except json.JSONDecodeError as exc:
-        return f"error: arguments were not valid JSON: {exc}"
-    except RecursionError:
-        # json recurses per nesting level with per-interpreter headroom; the model gets feedback either way
-        return "error: arguments are nested too deeply to parse"
-    if not isinstance(args, dict):
-        return "error: arguments must be a JSON object"
+    args = builtin_tools.parse_arguments(arguments)
+    if isinstance(args, str):
+        return args
     fields = {key: args.get(key, "") for key in ("name", "description", "parameters_json", "python_code")}
     for key, value in fields.items():
         if not isinstance(value, str):
@@ -297,10 +305,9 @@ def handle_create(arguments: str) -> str:
         return "error: parameters_json is nested too deeply to process"
     except ValueError as exc:
         return f"error: invalid parameters_json: {exc}"
-    try:
-        json.dumps(schema, allow_nan=False)  # the SDK serializes requests this way, so a non-finite number would fail every one
-    except ValueError:
-        return "error: invalid parameters_json: numbers must be finite"
+    problem = _json_problem(schema)
+    if problem is not None:
+        return f"error: invalid parameters_json: {problem}"
 
     # the reviewed text is the text that runs: a lone CR hides code in the approval block but ends a line for Python
     code = builtin_tools.python_source(fields["python_code"])

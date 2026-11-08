@@ -20,6 +20,7 @@ from openai import APIError, APIStatusError, OpenAI, OpenAIError
 from minx import __version__, commands, memory, saved, ui
 from minx.core import content, conversation, engine
 from minx.settings import (
+    AUTO_COMPACT_RANGE,
     CACHE_RETENTIONS,
     DEFAULT_MODEL,
     EFFORTS,
@@ -28,13 +29,19 @@ from minx.settings import (
     IMAGE_FORMATS,
     IMAGE_QUALITIES,
     IMAGE_SIZES,
+    MCP_APPROVALS,
+    MIN_OUTPUT_TOKENS,
     MODEL_DATA_VERIFIED,
+    NARROW_VALUES,
     REASONING_CONTEXTS,
     SEARCH_CONTEXT_SIZES,
     SERVICE_TIERS,
+    STALL_NOTICE_RANGE,
     SUMMARIES,
+    TEMPERATURE_RANGE,
     TOOL_CHOICES,
     TOOL_KEYS,
+    TOP_P_RANGE,
     VERBOSITIES,
     McpServer,
     Settings,
@@ -48,14 +55,11 @@ from minx.settings import (
     price_for,
     window_for,
 )
-from minx.tools import builtin_tools, jobs, usertools
+from minx.tools import builtin_tools, executors, jobs, usertools
 
 # the memory dir and the history in it hold what was said: the owner's alone
 _PRIVATE_DIR = stat.S_IRWXU
 _PRIVATE_FILE = stat.S_IRUSR | stat.S_IWUSR
-
-# the settings whose values some models reject, warned about once the effective settings are known
-_NARROW_FIELDS = ("effort", "reasoning_context", "cache_retention", "service_tier")
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -83,10 +87,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                    help="notice after this much mid-stream silence (0 disables)")
     p.add_argument("--auto-compact", type=float, metavar="FRACTION",
                    help="compact history past this fraction of the "
-                        "context window (default 0.8; 0 disables)")
+                        f"context window (default {Settings.auto_compact_threshold:g}; 0 disables)")
     p.add_argument("--temperature", type=float, help="only sent at effort none")
     p.add_argument("--top-p", type=float, help="only sent at effort none")
-    p.add_argument("--max-output-tokens", type=int, help="at least 16, the API's floor")
+    p.add_argument("--max-output-tokens", type=int, help=f"at least {MIN_OUTPUT_TOKENS}, the API's floor")
     p.add_argument("--service-tier", choices=SERVICE_TIERS)
     p.add_argument("--cache-retention", choices=CACHE_RETENTIONS)
     p.add_argument("--tool-choice", choices=TOOL_CHOICES)
@@ -97,7 +101,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument(
         "--mcp",
         action="append",
-        metavar="LABEL=URL[;auth=TOKEN][;approve=always|never]",
+        metavar=f"LABEL=URL[;auth=TOKEN][;approve={'|'.join(MCP_APPROVALS)}]",
         help="add a remote MCP server (repeatable)",
     )
     p.add_argument("--vector-store", action="append", help="attach a vector store id")
@@ -123,7 +127,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--stats", action="store_true",
                    help="print the per-turn token/cost line (default off; /stats toggles)")
     p.add_argument("--log-json", action="store_true", help="log requests/responses as JSONL")
-    p.add_argument("--yes", action="store_true", help="auto-approve local side effects")
+    p.add_argument("--yes", action="store_true",
+                   help="approve the y/N gates without asking and run shell calls in the "
+                        "foreground; create_tool still asks")
     p.add_argument("--auto", action="store_true",
                    help="answer every approval gate without asking: shell calls go to the "
                         "background, every other gate is approved")
@@ -154,7 +160,7 @@ def _parse_mcp(spec: str) -> McpServer:
         key, _, value = token.partition("=")
         if key == "auth" and value:
             server.authorization = value
-        elif key == "approve" and value in ("always", "never"):
+        elif key == "approve" and value in MCP_APPROVALS:
             server.require_approval = value
         else:
             raise ValueError(f"unknown --mcp option {token!r}")
@@ -162,7 +168,8 @@ def _parse_mcp(spec: str) -> McpServer:
 
 
 def _memory_dir(args: argparse.Namespace) -> Path:
-    return Path(args.memory_dir).expanduser() if _given(args.memory_dir, "--memory-dir") else default_memory_dir()
+    # absolute where argv enters: every child runs in the day folder, and ~/Offline/MINX would resolve a relative target from ~/Offline
+    return Path(args.memory_dir).expanduser().absolute() if _given(args.memory_dir, "--memory-dir") else default_memory_dir()
 
 
 def _given(value: str | None, flag: str) -> bool:
@@ -195,14 +202,13 @@ def build_settings(args: argparse.Namespace, base: Settings | None = None) -> Se
     if args.reasoning_context:
         s.reasoning_context = args.reasoning_context
     if args.stall_notice is not None:
-        s.stall_notice_seconds = bounded_float(args.stall_notice, 0.0, None, "--stall-notice")
+        s.stall_notice_seconds = bounded_float(args.stall_notice, *STALL_NOTICE_RANGE, "--stall-notice")
     if args.auto_compact is not None:
-        # a fraction of the context window, so 1.0 is the ceiling by definition
-        s.auto_compact_threshold = bounded_float(args.auto_compact, 0.0, 1.0, "--auto-compact")
+        s.auto_compact_threshold = bounded_float(args.auto_compact, *AUTO_COMPACT_RANGE, "--auto-compact")
     if args.temperature is not None:
-        s.temperature = bounded_float(args.temperature, 0.0, 2.0, "--temperature")
+        s.temperature = bounded_float(args.temperature, *TEMPERATURE_RANGE, "--temperature")
     if args.top_p is not None:
-        s.top_p = bounded_float(args.top_p, 0.0, 1.0, "--top-p")
+        s.top_p = bounded_float(args.top_p, *TOP_P_RANGE, "--top-p")
     if args.max_output_tokens is not None:
         s.max_output_tokens = output_tokens(args.max_output_tokens, "--max-output-tokens")
     if args.service_tier:
@@ -247,8 +253,8 @@ def build_settings(args: argparse.Namespace, base: Settings | None = None) -> Se
     if args.ci_memory:
         s.ci_memory_limit = args.ci_memory
     s.memory_dir = _memory_dir(args)
-    # an explicit --out-dir is taken as given; otherwise the day's folder under the root
-    s.out_dir = Path(args.out_dir) if _given(args.out_dir, "--out-dir") else dated_out_dir(s.memory_dir)
+    # an explicit --out-dir is taken as given, made absolute as the memory dir is; otherwise the day's folder under the root
+    s.out_dir = Path(args.out_dir).absolute() if _given(args.out_dir, "--out-dir") else dated_out_dir(s.memory_dir)
     if _given(args.memory_user, "--memory-user"):
         s.memory_user = args.memory_user
     if args.no_usertools:
@@ -269,7 +275,7 @@ def build_settings(args: argparse.Namespace, base: Settings | None = None) -> Se
 def _warn_settings(settings: Settings) -> None:
     """Warns about chosen values, from the file or a switch alike, that some models reject or that are never sent."""
     defaults = Settings()
-    for field in _NARROW_FIELDS:
+    for field in NARROW_VALUES:
         value = getattr(settings, field)
         note = narrow_value_note(field, value) if value != getattr(defaults, field) else None
         if note:
@@ -360,6 +366,11 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(2)
     try:
         _session(args, memory_dir)
+    except KeyboardInterrupt:
+        # what the turn, prompt and command handlers leave: startup itself, the model check and memory's warmup among it
+        ui.ensure_line_start()
+        ui.warn("interrupted")
+        sys.exit(executors.SIGINT_EXIT)
     finally:
         os.close(lock)
 

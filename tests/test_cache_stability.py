@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from minx.core import engine, toolkit
 from minx.core.conversation import StatelessState
-from minx.settings import TOOL_KEYS, McpServer, Settings
+from minx.settings import MIN_OUTPUT_TOKENS, TOOL_KEYS, McpServer, Settings
 
 
 def _full_settings() -> Settings:
@@ -49,6 +49,20 @@ def test_request_prefix_bytes_stable_across_turns():
         assert json.dumps(r1[key], sort_keys=False) == json.dumps(r2[key], sort_keys=False)
 
 
+def test_every_request_key_but_the_input_is_identical_across_turns():
+    s = _full_settings()
+    s.max_output_tokens, s.parallel_tool_calls, s.service_tier = MIN_OUTPUT_TOKENS, False, "flex"
+    s.show_reasoning, s.reasoning_context = True, "all_turns"
+    state = StatelessState()
+    pending = [{"role": "user", "content": "hi"}]
+    r1 = engine.build_request(s, state, state.build_input(pending))
+    state.commit(pending, SimpleNamespace(output=[]))
+    r2 = engine.build_request(s, state, state.build_input([{"role": "user", "content": "more"}]))
+    r1.pop("input")
+    r2.pop("input")
+    assert json.dumps(r1) == json.dumps(r2)
+
+
 def test_build_tools_is_deterministic():
     s = _full_settings()
     assert json.dumps(toolkit.build_tools(s)) == json.dumps(toolkit.build_tools(s))
@@ -80,13 +94,16 @@ def test_rivals_never_coexist_in_tools():
 
 def test_allowed_callers_ride_only_the_tools_the_api_accepts_them_on():
     s = _full_settings()  # programmatic_tool_calling is on
-    by_group = {_group(t): t for t in toolkit.build_tools(s)}
-    for group in ("functions", "memory", "usertools", "python", "news",
-                  "shell", "apply_patch", "mcp"):
-        assert by_group[group]["allowed_callers"] == ["direct", "programmatic"], group
-    for group in ("web_search", "image_generation", "file_search",
-                  "programmatic_tool_calling"):
-        assert "allowed_callers" not in by_group[group], group
+    callable_groups = {"functions", "memory", "usertools", "python", "news", "shell", "apply_patch", "mcp"}
+    unmarked_groups = {"web_search", "image_generation", "file_search", "programmatic_tool_calling"}
+    tools = toolkit.build_tools(s)
+    assert {_group(t) for t in tools} == callable_groups | unmarked_groups
+    for tool in tools:  # every tool, so a group's second member (the shell tool beside check_job) is seen too
+        label = tool.get("name", tool["type"])
+        if _group(tool) in callable_groups:
+            assert tool["allowed_callers"] == ["direct", "programmatic"], label
+        else:
+            assert "allowed_callers" not in tool, label
 
 
 def test_code_interpreter_carries_allowed_callers_when_it_is_the_live_rival():

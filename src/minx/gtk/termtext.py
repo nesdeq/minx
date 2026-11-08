@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
+from minx.controls import CONTROL_RE
+
 # CSI, the string commands (OSC DCS SOS PM APC) through their terminator within the line, and the short escapes
 _ESCAPE_RE = re.compile(
     r"\x1b\[[0-?]*[ -/]*[@-~]"
@@ -13,11 +15,6 @@ _ESCAPE_RE = re.compile(
 )
 # what an escape cut off by the end of a chunk can still grow into; a line break ends a string command's claim, so its text shows
 _PARTIAL_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*|[\]PX^_][^\n]*|[ -/]*)")
-# minx's ui.strip_controls set, in escapes so this source cannot be reordered either
-_CONTROL_RE = re.compile(
-    "[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f"
-    "\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\u2028\\u2029]"
-)
 _RETURN_RE = re.compile(r"(\r\n|\r)")
 
 
@@ -43,7 +40,7 @@ def _operations(data: str) -> list[tuple[str, str]]:
         elif part == "\r":
             ops.append(("cr", ""))
         elif part:
-            text = _CONTROL_RE.sub("", part)
+            text = CONTROL_RE.sub("", part)
             if text:
                 ops.append(("text", text))
     return ops
@@ -80,17 +77,12 @@ class TermText:
         self._apply(self._filter.finish())
 
     def _apply(self, ops: list[tuple[str, str]]) -> None:
+        # one insert per text op, whatever its line count: a text op holds no carriage return, so only its start can rewrite
         for op, text in ops:
             if op == "cr":
                 self._rewrite = True
                 continue
-            for index, piece in enumerate(text.split("\n")):
-                if index:
-                    self._insert("\n")
-                    self._rewrite = False
-                if not piece:
-                    continue
-                if self._rewrite:
-                    self._clear_line()  # a bare carriage return: what follows replaces the line
-                    self._rewrite = False
-                self._insert(piece)
+            if self._rewrite and not text.startswith("\n"):
+                self._clear_line()  # a bare carriage return: what follows replaces the line
+            self._rewrite = False
+            self._insert(text)

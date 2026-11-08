@@ -1,11 +1,13 @@
-"""run_turn exit paths: every death keeps the turn with no call unanswered, and only a completed response commits."""
+"""run_turn: every death keeps the turn with no call unanswered, only a completed response commits, and what a finished response hands on."""
 
+import base64
 from types import SimpleNamespace
 
 import httpx2
 from openai import APIConnectionError
 
-from minx.core import engine
+from minx import memory
+from minx.core import content, engine, stores
 from minx.core.conversation import SessionUsage, StatelessState
 from minx.settings import Settings
 
@@ -311,29 +313,6 @@ def test_a_response_from_another_service_tier_gets_no_cost_estimate(capsys):
         assert repl.usage.input_tokens == 100  # the tokens count whatever the tier
 
 
-def test_news_guidance_rides_the_tool_not_the_prompt():
-    req = engine.build_request(Settings(), StatelessState(), [])
-    assert "fetch_news" not in req["instructions"]  # engine does not special-case it
-    tool = next(t for t in req["tools"] if t.get("name") == "fetch_news")
-    assert "call fetch_news immediately" in tool["description"]
-    assert "grouped by theme" in tool["description"]
-
-
-def test_instructions_name_the_output_folder_as_the_working_directory():
-    # the model must know where its files land; the path is fixed for the session, so it rides the cached prefix
-    settings = Settings()
-    text = engine.build_request(settings, StatelessState(), [])["instructions"]
-    assert f"Your working directory is {settings.out_dir}" in text
-
-
-def test_default_instructions_carry_all_39_reasoning_modules():
-    text = engine.build_request(Settings(), StatelessState(), [])["instructions"]
-    assert "1. How could I devise an experiment to help solve that problem?" in text
-    assert ("39. Let's make a step by step plan and implement it with good "
-            "notion and explanation.") in text
-    assert "SELF-DISCOVER" in text
-
-
 def test_an_interrupt_mid_batch_keeps_every_output_that_finished(monkeypatch, capsys):
     from minx.tools import builtin_tools
 
@@ -379,16 +358,6 @@ def test_a_required_tool_choice_binds_only_the_first_request():
     first, second = repl.client.responses.calls
     assert first["tool_choice"] == "required"
     assert "tool_choice" not in second  # forcing another call would loop the turn forever
-
-
-def test_sampling_rides_only_an_explicit_effort_none():
-    # an omitted effort is the model default, a reasoning effort on gpt-6, which rejects temperature (verified live)
-    s = Settings()
-    s.temperature, s.top_p = 0.5, 0.9
-    for effort, sent in ((None, False), ("xhigh", False), ("none", True)):
-        s.effort = effort
-        req = engine.build_request(s, StatelessState(), [])
-        assert ("temperature" in req, "top_p" in req) == (sent, sent), effort
 
 
 def _status_error(status, param):
@@ -451,6 +420,64 @@ def test_the_stall_notice_covers_the_wait_for_response_headers(capsys):
     engine.run_turn(repl, list(PENDING))
     out = capsys.readouterr().out
     assert any(line in out for line in events._STALL_LINES)
+
+
+def test_a_request_that_cannot_reach_the_api_keeps_the_message(capsys):
+    request = httpx2.Request("POST", "https://api.openai.com/v1/responses")
+    repl = _repl(script=[APIConnectionError(request=request)])
+    assert engine.run_turn(repl, list(PENDING)) is False
+    assert repl.state.history == ORIGINAL + PENDING
+    out = capsys.readouterr().out
+    assert "API error:" in out and "kept in context" in out
+
+
+def test_a_clean_finish_hands_memory_the_first_user_text_and_the_final_reply(monkeypatch):
+    added = []
+    monkeypatch.setattr(memory, "auto_add", lambda user, reply: added.append((user, reply)))
+    image = {"type": "input_image", "image_url": "data:image/png;base64,AA"}
+    repl = _repl(script=[
+        _Stream(_completed_events(output=[_message("looking first"), _fc_item()])),
+        _Stream(_completed_events(output=[_message("a cat")])),
+    ])
+    assert engine.run_turn(repl, [content.user_message("what is this?", [image])]) is True
+    assert added == [("what is this?", "a cat")]  # the attachment and the text before the tool round stay out
+
+
+def test_memory_hears_nothing_from_an_aborted_turn_an_empty_reply_or_an_empty_message(monkeypatch):
+    added = []
+    monkeypatch.setattr(memory, "auto_add", lambda user, reply: added.append((user, reply)))
+    for script in (
+        [_Stream(raises=KeyboardInterrupt())],
+        [_Stream([SimpleNamespace(type="response.incomplete", response=_final(status="incomplete", output=[_message("half")]))])],
+        [_Stream(_completed_events(output=[]))],
+    ):
+        engine.run_turn(_repl(script=script), list(PENDING))
+    image_only = content.user_message("", [{"type": "input_image", "image_url": "data:image/png;base64,AA"}])
+    engine.run_turn(_repl(script=[_Stream(_completed_events(output=[_message("a cat")]))]), [image_only])
+    assert added == []
+
+
+def test_a_finished_response_shows_its_sources_fetches_cited_files_and_counts_searches_and_images(
+    monkeypatch, tmp_path, capsys
+):
+    fetched = []
+    monkeypatch.setattr(stores, "download_container_files", lambda client, out_dir, refs: fetched.append((client, out_dir, refs)))
+    stream = [
+        SimpleNamespace(type="response.output_text.annotation.added",
+                        annotation={"type": "url_citation", "url": "https://a.example", "title": "A"}),
+        SimpleNamespace(type="response.output_text.annotation.added",
+                        annotation={"type": "container_file_citation", "container_id": "cntr", "file_id": "f1", "filename": "a.csv"}),
+        SimpleNamespace(type="response.output_item.done",
+                        item=SimpleNamespace(type="image_generation_call", id="ig1", result=base64.b64encode(b"png").decode())),
+        SimpleNamespace(type="response.completed", response=_final(output=[
+            _Item({"type": "web_search_call", "id": "ws1"}), _Item({"type": "web_search_call", "id": "ws2"}), _message("done"),
+        ])),
+    ]
+    repl = _repl(script=[_Stream(stream)], out_dir=tmp_path)
+    assert engine.run_turn(repl, list(PENDING)) is True
+    assert "https://a.example" in capsys.readouterr().out
+    assert fetched == [(repl.client, tmp_path, [("cntr", "f1", "a.csv")])]
+    assert (repl.usage.web_calls, repl.usage.images) == (2, 1)
 
 
 def test_no_exit_path_sets_compact_pending():

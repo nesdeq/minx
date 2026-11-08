@@ -26,6 +26,13 @@ func protocolChecks(_ t: Tester) {
                 .busy(id: nil, text: "from argv"))
     }
 
+    t.test("a review card drops the newline that ends its body, and only that one") {
+        t.equal(MinxEvent.cardText("print(1)\nprint(2)\n"), "print(1)\nprint(2)")
+        t.equal(MinxEvent.cardText("a\n\n"), "a\n")
+        t.equal(MinxEvent.cardText("ls"), "ls")
+        t.equal(MinxEvent.cardText(""), "")
+    }
+
     t.test("shell_end carries its outcome") {
         guard case let .shellEnd(outcome, interrupted) =
             event(#"{"ev":"shell_end","outcome":{"type":"exit","exit_code":130},"interrupted":true}"#)
@@ -68,42 +75,89 @@ func protocolChecks(_ t: Tester) {
     }
 
     t.test("the idle snapshot is read whole") {
-        let line = #"{"ev":"idle","id":3,"state":{"model":"gpt-6-luna","effort":"high","#
-            + #""verbosity":null,"temperature":0.5,"top_p":null,"max_output_tokens":1000,"#
-            + #""tool_choice":"auto","parallel_tool_calls":false,"cache_retention":"24h","#
-            + #""cache_key":"minx-abc","enabled_tools":["functions","shell"],"#
-            + #""image":{"model":null,"size":"auto","quality":"high","output_format":"png","#
-            + #""background":"auto","input_fidelity":null},"#
+        // every field differs from its default and from its neighbours, so a field read into the wrong property shows
+        let line = #"{"ev":"idle","id":3,"state":{"model":"gpt-6-luna","instructions":"be brief","#
+            + #""effort":"high","summary":"detailed","show_reasoning":true,"reasoning_context":"all_turns","#
+            + #""verbosity":null,"temperature":0.5,"top_p":0.9,"max_output_tokens":1000,"#
+            + #""tool_choice":"required","parallel_tool_calls":false,"service_tier":"flex","#
+            + #""cache_retention":"in_memory","cache_key":"minx-abc","enabled_tools":["functions","shell"],"#
+            + #""image":{"model":"gpt-image-2","size":"1024x1024","quality":"high","output_format":"webp","#
+            + #""background":"opaque","input_fidelity":"low"},"#
             + #""mcp_servers":[{"label":"docs","url":"https://d","require_approval":"never","#
-            + #""authorized":true}],"vector_store_ids":[],"web_allowed_domains":["a.org"],"#
-            + #""web_blocked_domains":[],"out_dir":"/out","stats":false,"log_json":true,"#
-            + #""log_path":"/out/log.jsonl","yes":true,"auto":false,"stall_notice_seconds":5.0,"#
+            + #""authorized":true}],"vector_store_ids":["vs_1"],"web_allowed_domains":["a.org"],"#
+            + #""web_blocked_domains":["b.org"],"web_context_size":"low","ci_memory_limit":"4g","#
+            + #""out_dir":"/out","stats":false,"log_json":true,"#
+            + #""log_path":"/out/log.jsonl","yes":true,"auto":false,"stall_notice_seconds":5.5,"#
             + #""auto_compact_threshold":0.8,"memory_dir":"/home/.minx","memory_user":"u","#
-            + #""memory_digest":"- a fact","usertools":true,"user_tools":["weather"],"#
-            + #""history_items":4,"context_tokens":1234,"context_window":null,"#
-            + #""attachments":[],"usage":{"summary":"2 API calls"},"#
+            + #""memory_digest":"- a fact","usertools":false,"user_tools":["weather"],"#
+            + #""history_items":4,"context_tokens":1234,"context_window":272000,"#
+            + #""attachments":["/a.png"],"usage":{"summary":"2 API calls"},"#
             + #""jobs":[{"id":1,"status":"running, 3s","running":true,"commands":["sleep 60"],"#
             + #""log":"/out/j.log"}]}}"#
         guard case let .idle(id, state) = event(line) else { return t.fail("not idle") }
         t.equal(id, 3)
-        t.isTrue(state.started)
-        t.equal(state.model, "gpt-6-luna")
-        t.isNil(state.verbosity)
-        t.equal(state.temperature, 0.5)
-        t.equal(state.maxOutputTokens, 1000)
-        t.equal(state.parallelToolCalls, false)
-        t.equal(state.enabledTools, ["functions", "shell"])
-        t.equal(state.image.quality, "high")
-        t.isNil(state.image.model)
-        t.equal(state.mcpServers.first?.label, "docs")
-        t.isTrue(state.mcpServers.first?.authorized == true)
-        t.equal(state.webAllowedDomains, ["a.org"])
-        t.equal(state.logPath, "/out/log.jsonl")
-        t.equal(state.userTools, ["weather"])
-        t.isNil(state.contextWindow)
-        t.equal(state.usage.summary, "2 API calls")
-        t.equal(state.jobs.first?.commands, ["sleep 60"])
-        t.isTrue(state.jobs.first?.running == true)
+        var image = ImageSettings()
+        image.model = "gpt-image-2"
+        image.size = "1024x1024"
+        image.quality = "high"
+        image.outputFormat = "webp"
+        image.background = "opaque"
+        image.inputFidelity = "low"
+        var server = McpServer(.object([:]))
+        server.label = "docs"
+        server.url = "https://d"
+        server.requireApproval = "never"
+        server.authorized = true
+        var job = Job(.object([:]))
+        job.id = 1
+        job.status = "running, 3s"
+        job.running = true
+        job.commands = ["sleep 60"]
+        job.log = "/out/j.log"
+        var usage = Usage()
+        usage.summary = "2 API calls"
+        var expected = StateSnapshot()
+        expected.started = true
+        expected.model = "gpt-6-luna"
+        expected.instructions = "be brief"
+        expected.effort = "high"
+        expected.summary = "detailed"
+        expected.showReasoning = true
+        expected.reasoningContext = "all_turns"
+        expected.temperature = 0.5
+        expected.topP = 0.9
+        expected.maxOutputTokens = 1000
+        expected.toolChoice = "required"
+        expected.parallelToolCalls = false
+        expected.serviceTier = "flex"
+        expected.cacheRetention = "in_memory"
+        expected.cacheKey = "minx-abc"
+        expected.enabledTools = ["functions", "shell"]
+        expected.image = image
+        expected.mcpServers = [server]
+        expected.vectorStoreIds = ["vs_1"]
+        expected.webAllowedDomains = ["a.org"]
+        expected.webBlockedDomains = ["b.org"]
+        expected.webContextSize = "low"
+        expected.ciMemoryLimit = "4g"
+        expected.outDir = "/out"
+        expected.logJson = true
+        expected.logPath = "/out/log.jsonl"
+        expected.yes = true
+        expected.stallNoticeSeconds = 5.5
+        expected.autoCompactThreshold = 0.8
+        expected.memoryDir = "/home/.minx"
+        expected.memoryUser = "u"
+        expected.memoryDigest = "- a fact"
+        expected.usertools = false
+        expected.userTools = ["weather"]
+        expected.historyItems = 4
+        expected.contextTokens = 1234
+        expected.contextWindow = 272000
+        expected.attachments = ["/a.png"]
+        expected.usage = usage
+        expected.jobs = [job]
+        t.equal(state, expected)
         t.equal(state.headline, "gpt-6-luna · effort high · approving y/N gates")
     }
 
@@ -132,7 +186,7 @@ func protocolChecks(_ t: Tester) {
         ) else { return t.fail("not a result") }
         t.equal(id, 2)
         t.isTrue(ok)
-        t.equal(data.strings.count, 1)
+        t.equal(data.strings, ["id:a  [2026-09-16 10:00 · core] likes tea"])
         guard case let .result(_, failed, message) = event(
             #"{"ev":"result","id":3,"ok":false,"data":"ValueError: no job '9'"}"#
         ) else { return t.fail("not a result") }
@@ -169,7 +223,7 @@ func protocolChecks(_ t: Tester) {
         t.equal(Command.set("temperature", nil), "/set temperature off")
         t.equal(Command.effort(nil), "/effort off")
         t.equal(Command.image("fidelity", nil), "/image fidelity default")
-        t.equal(Command.addFile("/docs/a b.pdf"), "/ui-files-add /docs/a b.pdf")
+        t.equal(Command.addFile("/docs/a b.pdf"), "/files add /docs/a b.pdf")
         t.equal(Command.attach("/docs/a b.pdf"), "/attach /docs/a b.pdf")
         t.equal(Command.save(""), "/save")
         t.equal(Command.save("notes.md"), "/save notes.md")

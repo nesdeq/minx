@@ -11,7 +11,6 @@ _BINDINGS = (
     (memory, "_backend"),
     (memory, "_digest_listener"),
     (memory, "_last_digest"),
-    (ui, "_color"),
     (ui, "_line_start"),
     (ui, "_dirty"),
     (ui, "_prompt"),
@@ -38,8 +37,10 @@ def _mem0_home(tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def _isolated_singletons(monkeypatch):
-    """Rebinds each singleton so teardown restores it, and hands containers over as copies so in-place edits stay local."""
+    """Rebinds each singleton so teardown restores it, hands containers over as copies so in-place edits stay local, and starts color off."""
     for module, name in _BINDINGS:
         monkeypatch.setattr(module, name, getattr(module, name))
     for module, name in _CONTAINERS:
         monkeypatch.setattr(module, name, copy.copy(getattr(module, name)))
+    # ui reads the terminal at import, so pytest -s on a tty would otherwise paint every line; a test wanting color sets it
+    monkeypatch.setattr(ui, "_color", False)

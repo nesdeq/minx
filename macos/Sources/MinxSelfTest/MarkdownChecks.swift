@@ -1,6 +1,21 @@
 import Foundation
 import MinxKit
 
+/// Feeds a document to a stream in the chunks step sizes and checks every prefix against a whole parse.
+private func streamsLikeWhole(_ t: Tester, _ document: String, _ label: String, step: (Int) -> Int) {
+    let characters = Array(document)
+    var stream = MarkdownStream()
+    var text = ""
+    var end = 0
+    while end < characters.count {
+        let stop = min(characters.count, end + step(end))
+        let chunk = String(characters[end..<stop])
+        text += chunk
+        end = stop
+        t.equal(stream.append(chunk), Markdown.blocks(text), "\(label), length \(end)")
+    }
+}
+
 func markdownChecks(_ t: Tester) {
     t.test("headings, paragraphs and rules") {
         t.equal(
@@ -186,18 +201,8 @@ func markdownChecks(_ t: Tester) {
             + "> quoted\nlazy line\n\n1. first\n2. second\n\n    indented code\n\n---\n\n"
             + "- loose one\n\n- loose two\n\n  still two\n\n- loose three\n\nafter the loose list\n\n"
             + "para one\nstill one\n\nThe year\n2019. was long\n\nend"
-        let characters = Array(sample)
         for step in [1, 7, 64] {
-            var stream = MarkdownStream()
-            var text = ""
-            var end = 0
-            while end < characters.count {
-                let stop = min(characters.count, end + step)
-                let chunk = String(characters[end..<stop])
-                text += chunk
-                end = stop
-                t.equal(stream.append(chunk), Markdown.blocks(text), "step \(step), length \(end)")
-            }
+            streamsLikeWhole(t, sample, "step \(step)") { _ in step }
         }
     }
 
@@ -206,27 +211,68 @@ func markdownChecks(_ t: Tester) {
             "plain text", "*em* `code`", "- item", "  nested", "1. first", "2) second", "> quoted",
             "lazy", "```", "```py", "    indented", "| a | b |", "|---|--:|", "| 1 | 2 |", "===", "---",
             "***", "# heading", "## closed ##", "", "", "",
+            "\t- tabbed", "\tcode", "-\titem", "* star", "+ plus", "-", "1)", "```\t",
         ]
-        var seed: UInt64 = 20_260_930
-        func next(_ bound: Int) -> Int {  // a deterministic walk, so a failure reproduces
-            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-            return Int(seed >> 33) % max(1, bound)
-        }
+        var walk = Walk(seed: 20_260_930)
         for round in 0..<60 {
             var document = ""
-            for _ in 0..<(5 + next(56)) { document += fragments[next(fragments.count)] + "\n" }
-            let characters = Array(document)
-            var stream = MarkdownStream()
-            var text = ""
-            var end = 0
-            while end < characters.count {
-                let stop = min(characters.count, end + 1 + next(24))
-                let chunk = String(characters[end..<stop])
-                text += chunk
-                end = stop
-                t.equal(stream.append(chunk), Markdown.blocks(text), "round \(round), length \(end)")
-            }
+            for _ in 0..<(5 + walk.next(56)) { document += fragments[walk.next(fragments.count)] + "\n" }
+            streamsLikeWhole(t, document, "round \(round)") { _ in 1 + walk.next(24) }
         }
+    }
+
+    t.test("a tab indents as CommonMark counts it, to the next multiple of four") {
+        t.equal(Markdown.blocks("- a\n\t- b\n"),
+                [.list(ordered: false, start: 1, items: [[
+                    .paragraph("a"), .list(ordered: false, start: 1, items: [[.paragraph("b")]]),
+                ]])])
+        t.equal(Markdown.blocks("\tcode here\n"), [.code(language: "", code: "code here")])
+        t.equal(Markdown.blocks("- a\n\n\tmore\n"),
+                [.list(ordered: false, start: 1, items: [[.paragraph("a"), .paragraph("more")]])])
+        t.equal(Markdown.blocks("```\ncode\n```\t\nafter\n"),
+                [.code(language: "", code: "code"), .paragraph("after")])
+        t.equal(Markdown.blocks("```\n\tkept\n```\n"), [.code(language: "", code: "\tkept")])
+    }
+
+    t.test("a changed bullet or delimiter starts another list, and a bare marker is an empty item") {
+        t.equal(Markdown.blocks("- a\n* b\n"),
+                [.list(ordered: false, start: 1, items: [[.paragraph("a")]]),
+                 .list(ordered: false, start: 1, items: [[.paragraph("b")]])])
+        t.equal(Markdown.blocks("* a\n+ b\n- c\n"),
+                [.list(ordered: false, start: 1, items: [[.paragraph("a")]]),
+                 .list(ordered: false, start: 1, items: [[.paragraph("b")]]),
+                 .list(ordered: false, start: 1, items: [[.paragraph("c")]])])
+        t.equal(Markdown.blocks("1. a\n2) b\n"),
+                [.list(ordered: true, start: 1, items: [[.paragraph("a")]]),
+                 .list(ordered: true, start: 2, items: [[.paragraph("b")]])])
+        t.equal(Markdown.blocks("-\n- b\n"),
+                [.list(ordered: false, start: 1, items: [[], [.paragraph("b")]])])
+        t.equal(Markdown.blocks("-\titem\n"), [.list(ordered: false, start: 1, items: [[.paragraph("item")]])])
+        t.equal(Markdown.blocks("- a\n-\n"), [.list(ordered: false, start: 1, items: [[.paragraph("a")], []])])
+        t.equal(Markdown.blocks("Title\n-\n"), [.heading(level: 2, text: "Title")])
+    }
+
+    t.test("nesting stops at markdown-it's depth and the rest reads as text") {
+        let limit = Markdown.maxNesting
+        var quote = Markdown.blocks(String(repeating: ">", count: limit + 5) + " deep\n")
+        for level in 0..<limit {
+            guard case let .quote(inner) = quote.first, quote.count == 1 else {
+                return t.fail("level \(level) is not a single quote: \(quote)")
+            }
+            quote = inner
+        }
+        t.equal(quote, [.paragraph(">>>>> deep")])
+        var list = ""
+        for level in 0..<(limit + 5) { list += String(repeating: "  ", count: level) + "- item\n" }
+        var items = Markdown.blocks(list)
+        var depth = 0
+        while case let .list(_, _, entries)? = items.first, let item = entries.first {
+            items = item.count > 1 ? Array(item.dropFirst()) : []
+            depth += 1
+        }
+        t.equal(depth, limit)
+        // tens of thousands of markers once overflowed the stack
+        t.equal(Markdown.blocks(String(repeating: ">", count: 50_000) + " x").count, 1)
     }
 
     t.test("inline styles") {
@@ -254,6 +300,18 @@ func markdownChecks(_ t: Tester) {
         let mail = Markdown.inline("write [me](mailto:a@b.c) now")
         t.equal(String(mail.characters), "write me now")
         t.equal(mail.runs.compactMap(\.link).map(\.absoluteString), ["mailto:a@b.c"])
+    }
+
+    t.test("an image is a link to its source, labelled by its alt text or the source itself") {
+        let labelled = Markdown.inline("see ![a chart](https://x/y.png) here")
+        t.equal(String(labelled.characters), "see a chart here")
+        t.equal(labelled.runs.compactMap(\.link).map(\.absoluteString), ["https://x/y.png"])
+        let bare = Markdown.inline("![](https://x/y.png)")
+        t.equal(String(bare.characters), "https://x/y.png")
+        t.equal(bare.runs.compactMap(\.link).map(\.absoluteString), ["https://x/y.png"])
+        let unsafe = Markdown.inline("a ![alt](file:///etc/passwd) b ![](javascript:x) c")
+        t.equal(String(unsafe.characters), "a alt b  c")
+        t.isTrue(unsafe.runs.allSatisfy { $0.link == nil }, "no unsafe target becomes a link")
     }
 
     t.test("fence languages") {

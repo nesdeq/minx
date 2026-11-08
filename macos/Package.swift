@@ -9,15 +9,13 @@ let package = Package(
         .executable(name: "Minx", targets: ["Minx"]),
         .executable(name: "minx-icon", targets: ["MinxIcon"]),
         .executable(name: "minx-selftest", targets: ["MinxSelfTest"]),
-        .library(name: "MinxKit", targets: ["MinxKit"]),
     ],
     targets: [
         // no UI: the protocol, the minx process, the markdown blocks, the terminal filter, the commands
-        .target(name: "MinxKit", swiftSettings: [.swiftLanguageMode(.v5)]),
-        .executableTarget(name: "Minx", dependencies: ["MinxKit"],
-                          swiftSettings: [.swiftLanguageMode(.v5)]),
-        .executableTarget(name: "MinxIcon", swiftSettings: [.swiftLanguageMode(.v5)]),
-        .executableTarget(name: "MinxSelfTest", dependencies: ["MinxKit"],
-                          swiftSettings: [.swiftLanguageMode(.v5)]),
-    ]
+        .target(name: "MinxKit"),
+        .executableTarget(name: "Minx", dependencies: ["MinxKit"]),
+        .executableTarget(name: "MinxIcon"),
+        .executableTarget(name: "MinxSelfTest", dependencies: ["MinxKit"]),
+    ],
+    swiftLanguageModes: [.v5]
 )

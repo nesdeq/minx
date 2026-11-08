@@ -1,0 +1,65 @@
+"""build_request: what each setting puts on the wire under the API's names, the instructions it carries, and the tool guidance."""
+
+from minx.core import engine
+from minx.core.conversation import StatelessState
+from minx.settings import _REASONING_MODULES, MIN_OUTPUT_TOKENS, Settings
+
+
+def test_news_guidance_rides_the_tool_not_the_prompt():
+    req = engine.build_request(Settings(), StatelessState(), [])
+    assert "fetch_news" not in req["instructions"]  # engine does not special-case it
+    tool = next(t for t in req["tools"] if t.get("name") == "fetch_news")
+    assert "call fetch_news immediately" in tool["description"]
+    assert "grouped by theme" in tool["description"]
+
+
+def test_instructions_name_the_output_folder_as_the_working_directory():
+    # the model must know where its files land; the path is fixed for the session, so it rides the cached prefix
+    settings = Settings()
+    text = engine.build_request(settings, StatelessState(), [])["instructions"]
+    assert f"Your working directory is {settings.out_dir}" in text
+
+
+def test_default_instructions_carry_every_reasoning_module_numbered():
+    text = engine.build_request(Settings(), StatelessState(), [])["instructions"]
+    assert len(_REASONING_MODULES) == 39
+    for n, module in enumerate(_REASONING_MODULES, 1):
+        assert f"\n{n}. {module}\n" in text, n
+    assert "SELF-DISCOVER" in text
+
+
+def test_sampling_rides_only_an_explicit_effort_none():
+    # an omitted effort is the model default, a reasoning effort on gpt-6, which rejects temperature (verified live)
+    s = Settings()
+    s.temperature, s.top_p = 0.5, 0.9
+    for effort, sent in ((None, False), ("xhigh", False), ("none", True)):
+        s.effort = effort
+        req = engine.build_request(s, StatelessState(), [])
+        assert ("temperature" in req, "top_p" in req) == (sent, sent), effort
+
+
+def test_each_request_setting_reaches_the_wire_under_its_api_name_and_only_when_set():
+    unset = engine.build_request(Settings(), StatelessState(), [])
+    for key in ("max_output_tokens", "parallel_tool_calls", "service_tier"):
+        assert key not in unset, key
+    assert unset["reasoning"] == {"effort": "xhigh"}  # summaries hidden, so none is asked for
+    s = Settings()
+    s.max_output_tokens = MIN_OUTPUT_TOKENS
+    s.service_tier = "flex"
+    s.show_reasoning, s.summary, s.reasoning_context = True, "detailed", "all_turns"
+    for parallel in (False, True):  # sent whenever set, false as much as true
+        s.parallel_tool_calls = parallel
+        req = engine.build_request(s, StatelessState(), [])
+        assert req["parallel_tool_calls"] is parallel
+    assert req["max_output_tokens"] == MIN_OUTPUT_TOKENS
+    assert req["service_tier"] == "flex"
+    assert req["reasoning"] == {"effort": "xhigh", "summary": "detailed", "context": "all_turns"}
+
+
+def test_a_summary_rides_only_an_effort_that_reasons_and_no_effort_sends_no_reasoning():
+    s = Settings()
+    s.show_reasoning, s.reasoning_context = True, "all_turns"
+    s.effort = "none"
+    assert engine.build_request(s, StatelessState(), [])["reasoning"] == {"effort": "none", "context": "all_turns"}
+    s.effort = None  # the model's own default
+    assert "reasoning" not in engine.build_request(s, StatelessState(), [])

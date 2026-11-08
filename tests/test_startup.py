@@ -1,4 +1,4 @@
-"""cli.main's startup: the eager failures and their exit codes, and memory flushed and jobs reported however the session ends."""
+"""cli.main: the eager failures, their exit codes and order, saved settings under the switches, the REPL loop that nothing typed may end, and memory flushed and jobs reported however the session ends."""
 
 import json
 from types import SimpleNamespace
@@ -11,6 +11,7 @@ from minx import cli, commands, memory
 from minx.core.conversation import SessionUsage, StatelessState
 from minx.memory.backends import MemoryBackendError
 from minx.settings import Settings
+from minx.tools import executors
 
 
 @pytest.fixture
@@ -18,12 +19,12 @@ def harness(tmp_path, monkeypatch):
     """Neutralises everything main() reaches outside the process."""
     monkeypatch.setenv("HOME", str(tmp_path))
     seen = SimpleNamespace(
-        turns=[], flushes=0, listeners=[], loops=0, tools_dir=None, tools_auto=None, workdir=None
+        turns=[], flushes=0, listeners=[], loops=0, tools_dir=None, tools_auto=None, workdir=None, configured=[]
     )
 
     client = SimpleNamespace(models=SimpleNamespace(retrieve=lambda model: None))
     monkeypatch.setattr(cli, "OpenAI", lambda: client)
-    monkeypatch.setattr(memory, "configure", lambda settings: None)
+    monkeypatch.setattr(memory, "configure", seen.configured.append)
     monkeypatch.setattr(memory, "digest", lambda: "- a durable fact")
     monkeypatch.setattr(memory, "set_digest_listener", seen.listeners.append)
     monkeypatch.setattr(
@@ -142,11 +143,27 @@ def test_a_second_minx_on_the_same_memory_exits_2_before_reading_it(harness, tmp
     import os
 
     held = cli._claim(tmp_path / ".minx")
+    _saved(tmp_path / ".minx", {"effort": "extreme"})  # read, it would warn that the entry was skipped
     try:
         assert _exit_code(["--prompt", "hi"]) == 2
     finally:
         os.close(held)
-    assert "in use by another minx" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "in use by another minx" in out
+    assert "effort skipped" not in out  # the file another minx may be rewriting is never read
+    assert harness.configured == []  # nor is the single-writer store opened
+    assert harness.turns == []
+
+
+def test_ctrl_c_during_startup_exits_130_without_a_traceback(harness, monkeypatch, capsys):
+    def interrupt(*_args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(memory, "configure", interrupt)  # memory's warmup takes seconds
+    assert _exit_code([]) == executors.SIGINT_EXIT
+    monkeypatch.setattr(cli, "OpenAI", interrupt)
+    assert _exit_code([]) == executors.SIGINT_EXIT
+    assert capsys.readouterr().out.count("! interrupted") == 2
     assert harness.turns == []
 
 

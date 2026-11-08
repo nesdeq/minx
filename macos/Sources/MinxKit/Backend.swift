@@ -130,6 +130,7 @@ public final class Backend {
                     return write(self.requests, base, buffer.count)
                 }
                 guard written > 0 else {
+                    if written < 0 && errno == EINTR { continue }  // a signal cut the write short; the same bytes go again
                     self.close()  // the bridge is gone; its exit reports why
                     return
                 }
@@ -188,6 +189,7 @@ public final class Backend {
     private func read(_ descriptor: Int32, part: String, onData: @escaping (Data) -> Void) {
         let thread = Thread { [weak self] in
             var held = Data()
+            var scanned = 0  // bytes at the front of held already searched and found to hold no newline
             var buffer = [UInt8](repeating: 0, count: 64 * 1024)
             while true {
                 let count = Darwin.read(descriptor, &buffer, buffer.count)
@@ -195,12 +197,14 @@ public final class Backend {
                 guard count > 0 else { break }
                 held.append(contentsOf: buffer[0..<count])
                 if part == "events" {
-                    // whole lines only: a delta may arrive split across reads
-                    while let newline = held.firstIndex(of: 0x0A) {
+                    // whole lines only: a delta may arrive split across reads, and a line many reads long is searched once
+                    while let newline = held[(held.startIndex + scanned)...].firstIndex(of: 0x0A) {
                         let line = held[held.startIndex..<newline]
                         held.removeSubrange(held.startIndex...newline)
+                        scanned = 0
                         onData(Data(line))
                     }
+                    scanned = held.count
                 } else {
                     // whole characters only: one split across reads would decode as replacement marks
                     let whole = wholeUTF8Prefix(Array(held))
@@ -214,7 +218,6 @@ public final class Backend {
             Darwin.close(descriptor)
             self?.finish(part)
         }
-        thread.stackSize = 512 * 1024
         thread.start()
     }
 
@@ -269,7 +272,7 @@ public final class Backend {
 
 /// The same descriptor, moved above the numbers a spawned child is handed.
 private func lift(_ descriptor: Int32) -> Int32 {
-    let high = fcntl(descriptor, F_DUPFD, 10)
+    let high = fcntl(descriptor, F_DUPFD, max(Backend.requestFD, Backend.eventFD) + 1)
     guard high >= 0 else { return descriptor }
     Darwin.close(descriptor)
     return high

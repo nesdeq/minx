@@ -215,11 +215,6 @@ public struct ShellOutcome: Equatable, Sendable {
         exitCode = value?["exit_code"]?.int
     }
 
-    public init(kind: String, exitCode: Int?) {
-        self.kind = kind
-        self.exitCode = exitCode
-    }
-
     public func text(interrupted: Bool) -> String {
         switch kind {
         case "exit":
@@ -301,6 +296,13 @@ public enum MinxEvent: Equatable, Sendable {
         default:
             return nil
         }
+    }
+}
+
+public extension MinxEvent {
+    /// A review block's body as its card shows it: the newline that ends it terminates the last line rather than adding a blank one, as in the GTK window.
+    static func cardText(_ body: String) -> String {
+        body.hasSuffix("\n") ? String(body.dropLast()) : body
     }
 }
 

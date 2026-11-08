@@ -5,7 +5,7 @@ import sqlite3
 import sys
 import threading
 import time
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -81,6 +81,8 @@ class _FakeMem:
 
     def add(self, payload, **kwargs):
         self.added.append((payload, kwargs))
+        # as mem0 does, the new entry is listed from then on, under an id of its own
+        self.results.append({"id": f"new{len(self.added)}", "memory": payload, "metadata": kwargs.get("metadata")})
 
     def delete(self, memory_id):
         self.deleted.append(memory_id)
@@ -184,10 +186,8 @@ def test_save_adds_before_deleting_so_a_failed_add_keeps_the_old_fact():
         raise RuntimeError("embedding endpoint down")
 
     backend.mem.add = boom
-    try:
+    with pytest.raises(RuntimeError, match="embedding endpoint down"):  # the facade reports it as a failed save
         backend.save("favorite language is Rust", core=True, replaces="Python")
-    except RuntimeError:
-        pass
     assert backend.mem.deleted == []  # the old fact is still there to correct later
 
 
@@ -197,6 +197,7 @@ def test_save_replaces_cannot_delete_the_entry_it_just_wrote():
     result = backend.save("lives in Berlin-Mitte now", core=True, replaces="Berlin")
     assert "replacing 1 outdated entry" in result
     assert backend.mem.deleted == ["a1"]
+    assert [m["memory"] for m in backend.mem.get_all()["results"]] == ["lives in Berlin-Mitte now"]
 
 
 def test_supersession_and_forget_fold_case_fully():
@@ -296,6 +297,11 @@ def test_format_carries_timestamp_and_tier_marker():
     assert hits[2] == "[2026-07-10 10:00] untagged legacy"
 
 
+def test_an_entry_without_a_readable_date_says_undated():
+    hits = _backend([{"id": "a1", "memory": "no stamp"}, _memory("a2", "bad stamp", created="last tuesday")]).search("q", None)
+    assert hits == ["[undated] no stamp", "[undated] bad stamp"]
+
+
 def test_recent_sorts_newest_first_and_caps():
     entries = [
         _memory(f"a{i}", f"note {i}", created=f"2026-07-{i + 1:02d}T10:00:00Z")
@@ -390,16 +396,53 @@ def test_a_purge_that_fails_is_said_not_swallowed():
     assert result.startswith("deleted 1 memory; their history was not purged: OperationalError")
 
 
+def test_the_purge_fits_mem0s_own_history_database():
+    # the purge reaches mem0's private lock, connection and history.memory_id; the installed release must still have them
+    from mem0.memory.storage import SQLiteManager
+
+    backend = _backend()
+    db = backend.mem.db = SQLiteManager(":memory:")
+    db.add_history("a1", None, "lives in Berlin", "ADD")
+    db.add_history("a1", "lives in Berlin", None, "DELETE", is_deleted=1)
+    db.add_history("a2", None, "likes tea", "ADD")
+    backend._purge_history(["a1"])
+    assert db.get_history("a1") == []
+    assert [row["new_memory"] for row in db.get_history("a2")] == ["likes tea"]
+    assert db.connection.execute("PRAGMA secure_delete").fetchone() == (1,)
+    db.close()
+
+
+@pytest.mark.filterwarnings("ignore:Payload indexes have no effect")
+def test_the_count_and_the_capability_probes_fit_mem0s_own_classes():
+    from mem0.utils import spacy_models
+    from mem0.vector_stores.qdrant import Qdrant
+    from qdrant_client import QdrantClient, models
+
+    assert callable(spacy_models.get_nlp_full) and callable(spacy_models.get_nlp_lemma)
+    client = QdrantClient(":memory:")
+    # a collection with no bm25 slot, as one made before mem0's hybrid search, answers the probe before any model loads
+    client.create_collection("minx", vectors_config=models.VectorParams(size=2, distance=models.Distance.COSINE))
+    store = Qdrant(collection_name="minx", embedding_model_dims=2, client=client)
+    backend = _backend()
+    backend.mem.vector_store = store
+    assert backend._stored_count() == 0
+    client.upsert("minx", points=[models.PointStruct(id=1, vector=[1.0, 0.0], payload={})])
+    assert backend._stored_count() == 1
+    assert store.keyword_search("warmup", top_k=1, filters={"user_id": "u1"}) is None  # what the check reads as no BM25
+    client.close()
+
+
 _CONSTRUCTION_ENV = (
     "MEM0_DIR", "MEM0_TELEMETRY", "FASTEMBED_CACHE_PATH", "HF_HUB_DISABLE_PROGRESS_BARS", "HF_HUB_VERBOSITY",
 )
 
 
 def _fake_mem0(monkeypatch, seen, nlp=True, bm25=True, errors=None):
-    """A mem0 stand-in recording the environment it is built in and the closes it gets, answering the capability checks as told and raising errors["search"] or errors["close"] when given."""
+    """A mem0 stand-in recording the environment at its import and its build and the closes it gets, answering the capability checks as told and raising errors["search"] or errors["close"] when given."""
     errors = errors or {}
     for key in _CONSTRUCTION_ENV:
-        monkeypatch.delenv(key, raising=False)  # the constructor's setdefaults are then undone after the test
+        monkeypatch.setenv(key, "")  # recorded first, so teardown also removes what the constructor's setdefaults add
+        monkeypatch.delenv(key)
 
     class _Store:
         def keyword_search(self, query, top_k, filters):
@@ -421,12 +464,14 @@ def _fake_mem0(monkeypatch, seen, nlp=True, bm25=True, errors=None):
     class _Memory:
         @staticmethod
         def from_config(config):
-            seen.update(
-                config=config,
-                mem0_dir=os.environ.get("MEM0_DIR"),
-                openrouter=os.environ.get("OPENROUTER_API_KEY"),
-            )
+            seen.update(config=config, openrouter=os.environ.get("OPENROUTER_API_KEY"))
             return _Mem()
+
+    def imported(name):
+        if name != "Memory":
+            raise AttributeError(name)
+        seen.setdefault("import_env", {key: os.environ.get(key) for key in _CONSTRUCTION_ENV})
+        return _Memory
 
     real_find_spec = backends.importlib.util.find_spec
     # the installed spaCy model is the environment's, which these tests stand in for like mem0 itself
@@ -436,7 +481,9 @@ def _fake_mem0(monkeypatch, seen, nlp=True, bm25=True, errors=None):
     )
     loaded = object() if nlp else None
     spacy_models = SimpleNamespace(get_nlp_full=lambda: loaded, get_nlp_lemma=lambda: loaded)
-    monkeypatch.setitem(sys.modules, "mem0", SimpleNamespace(Memory=_Memory))
+    mem0 = ModuleType("mem0")
+    mem0.__getattr__ = imported  # PEP 562: `from mem0 import Memory` fetches it here, so the snapshot is the import's
+    monkeypatch.setitem(sys.modules, "mem0", mem0)
     monkeypatch.setitem(sys.modules, "mem0.utils", SimpleNamespace(spacy_models=spacy_models))
 
 
@@ -444,10 +491,59 @@ def test_mem0s_own_folder_lives_in_the_memory_dir_and_the_store_is_private(monke
     seen: dict = {}
     _fake_mem0(monkeypatch, seen)
     Mem0Memory(tmp_path, "u1")
-    assert seen["mem0_dir"] == str(tmp_path / "mem0")  # read at mem0's import: --memory-dir moves the lot
+    assert seen["import_env"]["MEM0_DIR"] == str(tmp_path / "mem0")  # read at mem0's import: --memory-dir moves the lot
     for folder in ("mem0", "qdrant"):
         assert (tmp_path / folder).stat().st_mode & 0o777 == 0o700
     assert (tmp_path / "mem0-history.db").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("xdg_cache", [None, "", "xdg"])
+def test_the_environment_mem0_reads_at_import_is_set_before_it(monkeypatch, tmp_path, xdg_cache):
+    seen: dict = {}
+    _fake_mem0(monkeypatch, seen)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    if xdg_cache is None:
+        monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    else:
+        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / xdg_cache) if xdg_cache else "")
+    Mem0Memory(tmp_path, "u1")
+    cache = tmp_path / xdg_cache if xdg_cache else tmp_path / "home" / ".cache"  # an empty XDG_CACHE_HOME counts as unset
+    assert seen["import_env"] == {
+        "MEM0_DIR": str(tmp_path / "mem0"),
+        "MEM0_TELEMETRY": "False",
+        "FASTEMBED_CACHE_PATH": str(cache / "fastembed"),
+        "HF_HUB_DISABLE_PROGRESS_BARS": "1",
+        "HF_HUB_VERBOSITY": "error",
+    }
+
+
+def test_values_the_user_set_stand_and_a_mem0_dir_elsewhere_is_left_alone(monkeypatch, tmp_path):
+    seen: dict = {}
+    _fake_mem0(monkeypatch, seen)
+    preset = {
+        "MEM0_DIR": str(tmp_path / "elsewhere"),
+        "MEM0_TELEMETRY": "True",
+        "FASTEMBED_CACHE_PATH": str(tmp_path / "models"),
+        "HF_HUB_DISABLE_PROGRESS_BARS": "0",
+        "HF_HUB_VERBOSITY": "info",
+    }
+    for key, value in preset.items():
+        monkeypatch.setenv(key, value)
+    Mem0Memory(tmp_path, "u1")
+    assert seen["import_env"] == preset
+    assert not (tmp_path / "mem0").exists()  # minx makes and locks down only the folder it chose
+    assert not (tmp_path / "elsewhere").exists()
+
+
+def test_a_mem0_that_will_not_import_names_why_and_the_repair(monkeypatch, tmp_path):
+    # mem0's own import pulls in posthog, qdrant_client and more, so the failing module is the useful part
+    _fake_mem0(monkeypatch, {})
+    monkeypatch.setitem(sys.modules, "mem0", None)
+    with pytest.raises(
+        MemoryBackendError,
+        match=r"^mem0 could not be imported \(ModuleNotFoundError: import of mem0 halted; None in sys\.modules\); \./install\.sh",
+    ):
+        Mem0Memory(tmp_path, "u1")
 
 
 def test_an_openrouter_key_never_reroutes_extraction(monkeypatch, tmp_path):

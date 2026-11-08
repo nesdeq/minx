@@ -130,9 +130,17 @@ SERVICE_TIERS = ("auto", "default", "flex", "priority", "fast", "ultrafast")
 CACHE_RETENTIONS = ("in_memory", "24h")
 TOOL_CHOICES = ("auto", "required", "none")
 SEARCH_CONTEXT_SIZES = ("low", "medium", "high")
+MCP_APPROVALS = ("always", "never")
 
 # the API's own floor for max_output_tokens: 15 is rejected as below its minimum (verified 2026-09-30)
 MIN_OUTPUT_TOKENS = 16
+
+# the float settings' ranges, held alike by their switch, /set and the saved file
+TEMPERATURE_RANGE = (0.0, 2.0)
+TOP_P_RANGE = (0.0, 1.0)
+# a fraction of the context window, so 1.0 is the ceiling by definition
+AUTO_COMPACT_RANGE = (0.0, 1.0)
+STALL_NOTICE_RANGE: tuple[float, float | None] = (0.0, None)
 
 IMAGE_SIZES = ("auto", "1024x1024", "1024x1536", "1536x1024")
 IMAGE_QUALITIES = ("auto", "low", "medium", "high")
@@ -264,6 +272,32 @@ def price_for(
     return PRICES.get(base)
 
 
+# the price tables hold the standard tier's rates; None is a response that names no tier
+_STANDARD_TIERS = (None, "auto", "default")
+
+
+def turn_cost(usage, model: str, web_calls: int = 0, service_tier: str | None = None) -> float | None:
+    """USD estimate for one turn; None when the model has no price entry or the response was served on another tier."""
+    if usage is None or service_tier not in _STANDARD_TIERS:
+        return None
+    prices = price_for(model, usage.input_tokens)  # picks the long-context tier when it applies
+    if prices is None:
+        return None
+    per_in, per_cached, per_write, per_out = prices
+    details = usage.input_tokens_details
+    cached = getattr(details, "cached_tokens", 0) or 0
+    written = getattr(details, "cache_write_tokens", 0) or 0
+    # disjoint subsets of input_tokens; counts above it would price a turn negative
+    cached = min(max(cached, 0), usage.input_tokens)
+    written = min(max(written, 0), usage.input_tokens - cached)
+    uncached = usage.input_tokens - cached - written
+    cost = uncached / 1e6 * per_in + usage.output_tokens / 1e6 * per_out
+    cost += cached / 1e6 * (per_cached if per_cached is not None else per_in)
+    # with no published write rate the write is free: ordinary uncached input
+    cost += written / 1e6 * (per_write if per_write is not None else per_in)
+    return cost + web_calls * WEB_SEARCH_PRICE_PER_CALL
+
+
 def window_for(model: str) -> int | None:
     """Context-window lookup that tolerates dated snapshot ids."""
     return CONTEXT_WINDOWS.get(model) or CONTEXT_WINDOWS.get(_SNAPSHOT_SUFFIX.sub("", model))
@@ -355,14 +389,14 @@ class Settings:
     show_reasoning: bool = False  # gates both display and the summary request
     stats: bool = False  # per-turn token/cost line; session totals stay at /usage and exit
     log_json: bool = False
-    yes: bool = False  # auto-approve confirmation gates
+    yes: bool = False  # approve the y/N gates unasked; create_tool still asks
     auto: bool = False  # answer every gate unasked: background at the shell, yes everywhere else
     stall_notice_seconds: float = 5.0  # 0 disables the notice
     auto_compact_threshold: float = 0.8  # fraction of the context window; 0 disables auto-compaction and overflow recovery
     memory_dir: Path = field(default_factory=default_memory_dir)
     memory_user: str | None = None  # mem0 user_id; defaults to the OS user
     memory_digest: str | None = None  # loaded at startup; kept fresh by the digest listener
-    usertools: bool = True  # model may create new local tools (creation always prompts)
+    usertools: bool = True  # model may create new local tools (creation asks unless auto is on)
 
     def sampling_allowed(self) -> bool:
         """temperature/top_p pass through at effort none alone; an omitted effort is the model default, which reasoning models reject them at."""

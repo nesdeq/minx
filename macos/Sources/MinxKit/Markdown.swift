@@ -43,6 +43,8 @@ public struct MarkdownStream: Sendable {
 
 public enum Markdown {
     public static let linkSchemes = ["http", "https", "mailto"]
+    /// Quotes and lists nest this deep, then read as text: markdown-it's commonmark preset, which the GTK window parses under, stops at the same depth.
+    public static let maxNesting = 20
 
     /// The top-level blocks of a markdown document, by CommonMark's block rules and GFM's tables.
     public static func blocks(_ source: String) -> [MDBlock] {
@@ -51,13 +53,28 @@ public enum Markdown {
         return parse(lines)
     }
 
-    /// Inline markdown as an attributed string, with unsafe link targets dropped.
+    /// Inline markdown as an attributed string, with unsafe link targets dropped; an image is a link to its source, labelled by its alt text or else the source itself, as the GTK window shows one.
     public static func inline(_ source: String) -> AttributedString {
         var options = AttributedString.MarkdownParsingOptions()
         options.interpretedSyntax = .inlineOnlyPreservingWhitespace
         options.failurePolicy = .returnPartiallyParsedIfPossible
         guard var text = try? AttributedString(markdown: source, options: options) else {
             return AttributedString(source)
+        }
+        let images = text.runs.compactMap { run -> (Range<AttributedString.Index>, URL)? in
+            run.imageURL.map { (run.range, $0) }
+        }
+        for (range, url) in images.reversed() {  // from the end, so replacing one leaves the earlier ranges valid
+            let unlabelled = String(text[range].characters) == "\u{FFFC}"  // what an image with no alt text parses to
+            if !safe(url) {
+                if unlabelled { text.removeSubrange(range) }
+            } else if unlabelled {
+                var shown = AttributedString(url.absoluteString)
+                shown.link = url
+                text.replaceSubrange(range, with: shown)
+            } else {
+                text[range].link = url
+            }
         }
         let unsafe = text.runs.compactMap { run -> Range<AttributedString.Index>? in
             guard let link = run.link, !safe(link) else { return nil }
@@ -73,12 +90,12 @@ public enum Markdown {
 
     // -- blocks ------------------------------------------------------------
 
-    private static func parse(_ lines: [String]) -> [MDBlock] {
-        located(lines).map(\.block)
+    private static func parse(_ lines: [String], depth: Int = 0) -> [MDBlock] {
+        located(lines, depth: depth).map(\.block)
     }
 
-    /// Each block with the line it starts on.
-    static func located(_ lines: [String]) -> [(block: MDBlock, line: Int)] {
+    /// Each block with the line it starts on; depth counts the quotes and list items around the lines.
+    static func located(_ lines: [String], depth: Int = 0) -> [(block: MDBlock, line: Int)] {
         var blocks: [(block: MDBlock, line: Int)] = []
         var index = 0
         while index < lines.count {
@@ -86,7 +103,7 @@ public enum Markdown {
                 index += 1
                 continue
             }
-            let (block, next) = read(lines, from: index)
+            let (block, next) = read(lines, from: index, depth: depth)
             blocks.append((block, index))
             index = next
         }
@@ -94,14 +111,15 @@ public enum Markdown {
     }
 
     /// The block starting at a line that is not blank, and the line after it.
-    private static func read(_ lines: [String], from index: Int) -> (MDBlock, Int) {
+    private static func read(_ lines: [String], from index: Int, depth: Int) -> (MDBlock, Int) {
         let line = lines[index]
         if indent(line) >= 4 { return readIndented(lines, from: index) }
         if let fence = fence(line) { return readFence(lines, from: index, marker: fence) }
         if let heading = heading(line) { return (heading, index + 1) }
         if isRule(line) { return (.rule, index + 1) }
-        if quoted(line) != nil { return readQuote(lines, from: index) }
-        if let first = marker(line) { return readList(lines, from: index, first: first) }
+        let nests = depth < maxNesting
+        if nests, quoted(line) != nil { return readQuote(lines, from: index, depth: depth) }
+        if nests, let first = marker(line) { return readList(lines, from: index, first: first, depth: depth) }
         if let alignment = tableStart(lines, at: index) {
             return readTable(lines, from: index, alignment: alignment)
         }
@@ -112,12 +130,38 @@ public enum Markdown {
         line.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
+    /// Columns of leading whitespace, a tab reaching the next multiple of four as CommonMark counts it.
     private static func indent(_ line: String) -> Int {
-        line.prefix(while: { $0 == " " }).count
+        var column = 0
+        for character in line {
+            if character == " " {
+                column += 1
+            } else if character == "\t" {
+                column += 4 - column % 4
+            } else {
+                break
+            }
+        }
+        return column
+    }
+
+    /// The line less up to columns of leading whitespace; a tab straddling the cut leaves its remaining columns as spaces.
+    private static func dropIndent(_ line: String, _ columns: Int) -> String {
+        var column = 0
+        var rest = Substring(line)
+        while column < columns, let first = rest.first, first == " " || first == "\t" {
+            let width = first == "\t" ? 4 - column % 4 : 1
+            if column + width > columns {
+                return String(repeating: " ", count: column + width - columns) + rest.dropFirst()
+            }
+            column += width
+            rest = rest.dropFirst()
+        }
+        return String(rest)
     }
 
     private static func body(_ line: String) -> String {
-        String(line.drop(while: { $0 == " " }))
+        String(line.drop(while: { $0 == " " || $0 == "\t" }))
     }
 
     /// Lines four or more spaces in, outside a paragraph: code, with the blank lines inside it kept.
@@ -128,7 +172,7 @@ public enum Markdown {
         while index < lines.count {
             let line = lines[index]
             if !blank(line) && indent(line) < 4 { break }
-            code.append(String(line.dropFirst(min(4, indent(line)))))
+            code.append(dropIndent(line, 4))
             index += 1
             if !blank(line) { end = index }
         }
@@ -158,11 +202,11 @@ public enum Markdown {
             let line = lines[index]
             let text = body(line)
             let run = text.prefix(while: { $0 == marker.character }).count
-            if indent(line) < 4, run >= marker.run, text.dropFirst(run).allSatisfy({ $0 == " " }) {
+            if indent(line) < 4, run >= marker.run, text.dropFirst(run).allSatisfy({ $0 == " " || $0 == "\t" }) {
                 index += 1
                 break
             }
-            code.append(String(line.dropFirst(min(opening, indent(line)))))
+            code.append(dropIndent(line, opening))
             index += 1
         }
         let language = marker.info.split(separator: " ").first.map { language(String($0)) } ?? ""
@@ -212,54 +256,66 @@ public enum Markdown {
         return String(rest.hasPrefix(" ") ? rest.dropFirst() : rest)
     }
 
-    private static func readQuote(_ lines: [String], from start: Int) -> (MDBlock, Int) {
+    private static func readQuote(_ lines: [String], from start: Int, depth: Int) -> (MDBlock, Int) {
         var inner: [String] = []
         var index = start
         while index < lines.count {
             let line = lines[index]
             if let text = quoted(line) {
                 inner.append(text)
-            } else if lazy(inner, line) {
+            } else if lazy(inner, line, depth: depth + 1) {
                 inner.append(line)
             } else {
                 break
             }
             index += 1
         }
-        return (.quote(parse(inner)), index)
+        return (.quote(parse(inner, depth: depth + 1)), index)
     }
 
     /// Whether an unmarked line runs on the paragraph the quote's lines so far end in, as CommonMark's lazy lines do.
-    private static func lazy(_ inner: [String], _ line: String) -> Bool {
+    private static func lazy(_ inner: [String], _ line: String, depth: Int) -> Bool {
         guard let last = inner.last, !blank(last), !blank(line),
-              case .paragraph? = located(inner).last?.block
+              case .paragraph? = located(inner, depth: depth).last?.block
         else { return false }
         return !interrupts([line], at: 0)
     }
 
-    /// (marker width, ordered, number) for a list line.
-    private static func marker(_ line: String) -> (width: Int, ordered: Bool, number: Int)? {
+    /// (marker width, ordered, number, the bullet or the delimiter) for a list line; a changed bullet or delimiter starts another list, as CommonMark has it.
+    private static func marker(_ line: String) -> (width: Int, ordered: Bool, number: Int, symbol: Character)? {
         guard indent(line) < 4 else { return nil }
         let text = body(line)
-        if let first = text.first, "-*+".contains(first), text.dropFirst().first == " " {
-            return (indent(line) + 2, false, 1)
+        if let first = text.first, "-*+".contains(first), separates(text.dropFirst()) {
+            return (indent(line) + 2, false, 1, first)
         }
         let digits = text.prefix(while: \.isNumber)
         guard !digits.isEmpty, digits.count <= 9 else { return nil }
         let after = text.dropFirst(digits.count)
-        guard let dot = after.first, dot == "." || dot == ")", after.dropFirst().first == " " else {
+        guard let delimiter = after.first, delimiter == "." || delimiter == ")", separates(after.dropFirst()) else {
             return nil
         }
-        return (indent(line) + digits.count + 2, true, Int(digits) ?? 1)
+        return (indent(line) + digits.count + 2, true, Int(digits) ?? 1, delimiter)
+    }
+
+    /// What may follow a list marker: a space, a tab, or the end of the line, which leaves the item empty.
+    private static func separates(_ rest: Substring) -> Bool {
+        rest.first.map { $0 == " " || $0 == "\t" } ?? true
+    }
+
+    /// An item line's text after its marker and the one character that separates it.
+    private static func itemText(_ line: String, _ marker: (width: Int, ordered: Bool, number: Int, symbol: Character)) -> String {
+        String(body(line).dropFirst(marker.width - indent(line)))
     }
 
     private static func readList(_ lines: [String], from start: Int,
-                                 first: (width: Int, ordered: Bool, number: Int)) -> (MDBlock, Int) {
+                                 first: (width: Int, ordered: Bool, number: Int, symbol: Character),
+                                 depth: Int) -> (MDBlock, Int) {
         var items: [[MDBlock]] = []
         var index = start
         while index < lines.count {
-            guard let current = marker(lines[index]), current.ordered == first.ordered else { break }
-            var item = [String(lines[index].dropFirst(current.width))]
+            guard let current = marker(lines[index]), current.ordered == first.ordered,
+                  current.symbol == first.symbol else { break }
+            var item = [itemText(lines[index], current)]
             index += 1
             while index < lines.count {
                 let line = lines[index]
@@ -273,15 +329,15 @@ public enum Markdown {
                 }
                 if marker(line) != nil, indent(line) < current.width { break }
                 guard indent(line) >= current.width || lazyContinuation(line) else { break }
-                item.append(String(line.dropFirst(min(current.width, indent(line)))))
+                item.append(dropIndent(line, current.width))
                 index += 1
             }
-            items.append(parse(item))
+            items.append(parse(item, depth: depth + 1))
             // blank lines do not end a list when the next line opens another item of its kind; a rule opens none
             var ahead = index
             while ahead < lines.count, blank(lines[ahead]) { ahead += 1 }
             if ahead < lines.count, let next = marker(lines[ahead]), next.ordered == first.ordered,
-               !isRule(lines[ahead]) {
+               next.symbol == first.symbol, !isRule(lines[ahead]) {
                 index = ahead
             }
         }
@@ -316,7 +372,7 @@ public enum Markdown {
     private static func interrupts(_ lines: [String], at index: Int) -> Bool {
         let line = lines[index]
         if let item = marker(line) {
-            return (!item.ordered || item.number == 1) && !blank(String(line.dropFirst(item.width)))
+            return (!item.ordered || item.number == 1) && !blank(itemText(line, item))
         }
         return fence(line) != nil || heading(line) != nil || isRule(line) || quoted(line) != nil
             || tableStart(lines, at: index) != nil

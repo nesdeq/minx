@@ -67,6 +67,7 @@ struct CodeCard: View {
 }
 
 struct CopyButton: View {
+    private static let copiedSeconds = 1.2  // how long the checkmark says the copy happened
     let text: String
     @StateObject private var copied = Local(false)
 
@@ -75,7 +76,7 @@ struct CopyButton: View {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
             copied.value = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { copied.value = false }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.copiedSeconds) { copied.value = false }
         } label: {
             Image(systemName: copied.value ? "checkmark" : "doc.on.doc")
         }

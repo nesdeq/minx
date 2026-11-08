@@ -1,4 +1,4 @@
-"""Flag-to-Settings translation, the one place argv shapes every request, and the startup warning for unknown models."""
+"""cli's own pieces: argv to Settings, the startup warnings, the output link, the job report, readline history and the memory-dir claim."""
 
 import datetime as dt
 import os
@@ -77,7 +77,7 @@ def test_sampling_that_will_not_be_sent_is_said_at_startup(capsys):
 
 
 def test_empty_text_switches_are_usage_errors():
-    # an empty --model once fell through as unset and the saved or default model ran instead
+    # an empty text switch is a usage error, never unset, or the saved or default value would run in its place
     for argv in (
         ["--model", ""], ["--system", "  "], ["--image-model", ""], ["--memory-user", ""],
         ["--out-dir", ""], ["--memory-dir", " "],
@@ -146,7 +146,7 @@ def test_programmatic_tool_calling_is_off_until_asked_for():
 def test_service_tier_accepts_fast_and_refuses_scale():
     assert _settings(["--service-tier", "fast"]).service_tier == "fast"
     assert _settings(["--service-tier", "priority"]).service_tier == "priority"
-    # every Responses model rejects scale (verified 2026-09-30), so the vocabulary no longer offers it
+    # every Responses model rejects scale (verified 2026-09-30), so the vocabulary omits it
     with pytest.raises(SystemExit):
         cli.parse_args(["--service-tier", "scale"])
 
@@ -234,6 +234,24 @@ def test_domain_lists_and_web_context():
     assert s.web_context_size == "low"
 
 
+def test_ci_memory_takes_only_the_container_sizes():
+    assert _settings(["--ci-memory", "4g"]).ci_memory_limit == "4g"
+    assert _settings([]).ci_memory_limit is None
+    with pytest.raises(SystemExit):
+        cli.parse_args(["--ci-memory", "2g"])
+
+
+def test_no_color_turns_color_off_before_anything_prints(monkeypatch, capsys):
+    from minx import ui
+
+    monkeypatch.setattr(ui, "_color", True)  # a terminal's color
+    with pytest.raises(SystemExit):
+        cli.main(["--no-color", "--prompt", ""])  # an empty prompt stops at its usage error, before the memory dir
+    assert ui.color_enabled() is False
+    out = capsys.readouterr().out
+    assert "--prompt needs a value" in out and "\033[" not in out
+
+
 def test_behavior_flags():
     s = _settings(["--no-usertools", "--yes", "--stats", "--log-json",
                    "--reasoning", "--memory-user", "u9"])
@@ -272,8 +290,21 @@ def test_output_lands_in_the_days_folder_under_the_memory_dir(tmp_path, monkeypa
     assert _settings([]).out_dir == tmp_path / ".minx" / "output" / day
     moved = _settings(["--memory-dir", str(tmp_path / "elsewhere")])
     assert moved.out_dir == tmp_path / "elsewhere" / "output" / day
-    # only an explicit --out-dir escapes the scheme, and it is taken verbatim
-    assert _settings(["--out-dir", "somewhere"]).out_dir == Path("somewhere")
+    # only an explicit --out-dir escapes the scheme, and it is taken as given, made absolute
+    assert _settings(["--out-dir", "somewhere"]).out_dir == Path.cwd() / "somewhere"
+
+
+def test_relative_paths_are_made_absolute_where_argv_enters(tmp_path, monkeypatch):
+    # children run in the day folder and ~/Offline/MINX resolves its target from ~/Offline, so neither may get a relative path
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    here = Path.cwd()
+    s = _settings(["--memory-dir", "store"])
+    assert s.memory_dir == here / "store"
+    assert s.out_dir.parent == here / "store" / "output"
+    assert _settings(["--out-dir", "day"]).out_dir == here / "day"
+    cli._link_output(s)
+    assert os.readlink(tmp_path / "home" / "Offline" / "MINX") == str(here / "store" / "output")
 
 
 def test_link_output_creates_the_symlink(tmp_path, monkeypatch):
@@ -481,19 +512,3 @@ def test_the_claim_clears_readline_temp_files_no_live_minx_owns(tmp_path):
 def test_a_new_memory_dir_is_created_private(tmp_path):
     os.close(cli._claim(tmp_path / "fresh"))
     assert (tmp_path / "fresh").stat().st_mode & 0o777 == 0o700
-
-
-def test_a_background_line_moves_above_an_open_prompt(monkeypatch, capsys):
-    from minx import ui
-
-    monkeypatch.setattr(ui.sys.stdout, "isatty", lambda: True, raising=False)
-    monkeypatch.setitem(sys.modules, "readline", types.SimpleNamespace(get_line_buffer=lambda: "half typ"))
-    ui.prompt_open("\001x\002> ")
-    try:
-        ui.status("job 1 finished")
-    finally:
-        ui.prompt_open(None)
-    out = capsys.readouterr().out
-    assert out.startswith("\r\033[K")  # the prompt row is erased first
-    assert out.endswith("> half typ")  # then prompt and typing come back, readline's markers dropped
-    assert "job 1 finished\n" in out

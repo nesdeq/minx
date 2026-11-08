@@ -275,14 +275,14 @@ class SettingsPanel(Adw.PreferencesPage):
 
         self._mcp = ListGroup("MCP Servers", "Remote servers the mcp tool group reaches", self._mcp_row)
         self._place(self._mcp)
-        self._mcp_form()
+        self._mcp_form(vocab.get("mcp_approval", []))
 
         self._stores = ListGroup("Vector Stores", "Stores the file_search tool group searches", self._store_row)
         self._place(self._stores)
         stores_actions = self._group("")
         upload = Adw.ButtonRow(title="Upload a File", start_icon_name="document-send-symbolic")
         upload.connect("activated", lambda _row: self._choose_file(
-            lambda path: self.run(f"/ui-files-add {path}")))
+            lambda path: self.run(f"/files add {path}")))
         stores_actions.add(upload)
         stores_actions.add(ValueRow(self, "Attach a Store by ID", lambda text: f"/files store {text}" if text else None))
 
@@ -353,13 +353,13 @@ class SettingsPanel(Adw.PreferencesPage):
     def _store_row(self, store_id: object) -> Gtk.Widget:
         return plain_row(Adw.ActionRow(title_selectable=True), str(store_id))
 
-    def _mcp_form(self) -> None:
+    def _mcp_form(self, approvals: list[str]) -> None:
         group = self._group("")
         form = Adw.ExpanderRow(title="Add an MCP Server")
         label = Adw.EntryRow(title="Label")
         url = Adw.EntryRow(title="URL")
         token = Adw.PasswordEntryRow(title="Bearer Token (optional)")
-        approval = Adw.ComboRow(title="Approval", model=Gtk.StringList.new(["always", "never"]))
+        approval = Adw.ComboRow(title="Approval", model=Gtk.StringList.new(approvals))
         add = Adw.ButtonRow(title="Add Server", start_icon_name="list-add-symbolic")
 
         def submit(_row: Adw.ButtonRow) -> None:
@@ -370,7 +370,8 @@ class SettingsPanel(Adw.PreferencesPage):
             if secret:
                 line += f" auth {shlex.quote(secret)}"
             choice = approval.get_selected_item()
-            line += f" approve {choice.get_string() if choice else 'always'}"
+            if choice:  # none picked leaves minx's own default
+                line += f" approve {choice.get_string()}"
             self.run(line)
             for entry in (label, url, token):
                 entry.set_text("")

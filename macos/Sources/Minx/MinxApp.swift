@@ -17,7 +17,7 @@ struct MinxApp: App {
             ContentView(sheet: $sheet.value, attaching: $attaching.value)
                 .environmentObject(session)
                 .environment(\.fonts, Fonts(scale: textScale))
-                .frame(minWidth: 520, minHeight: 400)
+                .frame(minWidth: Layout.minimumWidth, minHeight: Layout.minimumHeight)
                 .background(WindowReader { delegate.guardClose($0) })
                 .onAppear {
                     delegate.adopt(session)
@@ -78,7 +78,6 @@ struct MinxApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var session: Session?
-    private var lock: Int32 = -1
     private var terminating = false
     private var closeGuard: CloseGuard?  // the window holds its delegate weakly, so the guard lives here
     static let activate = Notification.Name("local.minx.activate")
@@ -162,12 +161,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             close(descriptor)
             return false
         }
-        lock = descriptor
         return true
     }
 }
 
 struct ContentView: View {
+    private static let toastSeconds = 3  // how long a toast stays before it clears itself
     @EnvironmentObject private var session: Session
     @Environment(\.fonts) private var fonts
     @Binding var sheet: Sheet?
@@ -262,7 +261,7 @@ struct ContentView: View {
                     .transition(.opacity)
                     .task(id: toast.id) {
                         // a newer toast cancels this task; only an uncancelled one clears, and only its own toast
-                        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                        do { try await Task.sleep(for: .seconds(Self.toastSeconds)) } catch { return }
                         if session.toast?.id == toast.id { session.toast = nil }
                     }
             }
@@ -354,7 +353,7 @@ struct ContentView: View {
             }
         }
         .padding(18)
-        .frame(width: 460)
+        .frame(width: Layout.keySheetWidth)
     }
 
     private func store() {

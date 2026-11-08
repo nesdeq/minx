@@ -9,8 +9,6 @@ from pathlib import Path
 APP_ENV = "MINX_APP"
 PYTHON_ENV = "MINX_PYTHON"
 BUNDLE = Path("Minx.app") / "Contents" / "MacOS" / "Minx"
-# switches that print and exit, which minx's own parser answers instead of the app opening
-_PRINT_FLAGS = ("-h", "--help", "--version")
 
 
 def roots() -> tuple[Path, ...]:
@@ -32,11 +30,6 @@ def binary() -> Path | None:
 
 
 def main(argv: list[str]) -> int:
-    if any(flag in argv for flag in _PRINT_FLAGS):
-        # imported here alone: the handoff itself never needs the CLI's stack
-        from minx import cli
-
-        cli.parse_args(argv)  # argparse prints minx's switches or version and exits
     if not sys.executable:
         print("minx: this Python cannot name its own interpreter, which the app runs minx with", file=sys.stderr)
         return 1

@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 import feedparser
 import httpx2
 
-# Windows Chrome is the most accepted UA.
+# Windows Chrome is the most widely accepted browser user agent
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
@@ -22,7 +22,6 @@ USER_AGENT = (
 # a compressed body could inflate far past the bytes that crossed the wire, so identity is asked for and any other encoding refused unread
 _IDENTITY_ENCODING = {"Accept-Encoding": "identity"}
 
-# Curated feed tables.
 CATEGORY_FEEDS: dict[str, tuple[str, ...]] = {
     "news": (
         "https://venturebeat.com/feed/",
@@ -113,18 +112,15 @@ def _clean_html(text: str) -> str:
 
 def _feed_domain(url: str) -> str:
     """Source name for a feed: feedburner by its path slug, the rest by their last two host labels."""
-    try:
-        parsed = urlparse(url)
-        # hostname drops userinfo and lowercases; netloc would leak credentials
-        domain = parsed.hostname or ""
-        if "feedburner.com" in domain:
-            return parsed.path.strip("/").split("/")[0]
-        prefix = "www."
-        domain = domain.removeprefix(prefix)
-        parts = domain.split(".")
-        return ".".join(parts[-2:]) if len(parts) > 2 else domain
-    except ValueError:
-        return url.replace("https://", "").replace("http://", "").split("/")[0]
+    parsed = urlparse(url)
+    # hostname drops userinfo and lowercases; netloc would leak credentials
+    domain = parsed.hostname or ""
+    if "feedburner.com" in domain:
+        return parsed.path.strip("/").split("/")[0]
+    prefix = "www."
+    domain = domain.removeprefix(prefix)
+    parts = domain.split(".")
+    return ".".join(parts[-2:]) if len(parts) > 2 else domain
 
 
 def _public_host(url: str) -> bool:

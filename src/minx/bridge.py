@@ -14,7 +14,7 @@ import threading
 
 from minx import __version__ as MINX_VERSION
 from minx import cli, commands, memory, settings, ui
-from minx.core import engine, events, stores
+from minx.core import engine, events
 from minx.tools import executors, jobs, usertools
 
 _EOF = object()
@@ -151,18 +151,14 @@ class Session:
         self.channel.emit("block", title=ui.reveal_controls(title), body=ui.reveal_controls(body))
 
     def confirm(self, prompt: str, auto_yes: bool = False) -> bool:
-        if auto_yes:
-            ui.info(f"{prompt} [auto-approved]")
+        if ui.standing_answer(prompt, auto_yes) is not None:
             return True
         return self._gate(prompt, ("yes", "no")) == "yes"
 
     def confirm_shell(self, prompt: str, auto_yes: bool = False, auto_background: bool = False) -> str:
-        if auto_background:
-            ui.info(f"{prompt} [auto-backgrounded]")
-            return "background"
-        if auto_yes:
-            ui.info(f"{prompt} [auto-approved]")
-            return "yes"
+        standing = ui.standing_answer(prompt, auto_yes, auto_background)
+        if standing is not None:
+            return standing
         return self._gate(prompt, ("yes", "background", "no"))
 
     def _gate(self, prompt: str, choices: tuple[str, ...]) -> str:
@@ -269,7 +265,8 @@ class Session:
             "auto_compact_threshold": s.auto_compact_threshold,
             "memory_dir": str(s.memory_dir),
             "memory_user": backend.user_id if backend is not None else s.memory_user,
-            "memory_digest": s.memory_digest,
+            # model-written core facts; only this copy is stripped, the request carries the digest's own bytes
+            "memory_digest": ui.strip_controls(s.memory_digest) if s.memory_digest is not None else None,
             "usertools": s.usertools,
             "user_tools": [definition["name"] for definition in usertools.definitions()],
             "history_items": len(repl.state.history),
@@ -287,7 +284,7 @@ class Session:
                 "id": job.id,
                 "status": jobs.describe(job),
                 "running": jobs.alive(job),
-                "commands": list(job.commands),
+                "commands": [ui.strip_controls(command) for command in job.commands],
                 "log": str(job.log_path),
             }
             for job in jobs.listing()
@@ -419,14 +416,6 @@ class Session:
         del repl.attachments[index]
         ui.status(f"attachment removed: {self.attachment_names.pop(index)}")
 
-    @staticmethod
-    def files_add(repl, arg: str):
-        """/ui-files-add <path>: /files add for a path that may hold spaces."""
-        if not arg:
-            ui.warn("usage: /ui-files-add <path>")
-            return
-        stores.add_file(repl.client, repl.settings, arg)
-
     def parse_args(self, original):
         """minx's argv parser; a --prompt becomes the first message of a session that stays open."""
 
@@ -497,7 +486,6 @@ class Session:
         cli.input = self.input  # type: ignore[attr-defined]
         commands._COMMANDS["attach"] = self.attach(commands._COMMANDS["attach"])
         commands._COMMANDS["ui-detach"] = self.detach
-        commands._COMMANDS["ui-files-add"] = self.files_add
 
 
 def hello() -> dict:
@@ -523,6 +511,7 @@ def hello() -> dict:
             "image_format": settings.IMAGE_FORMATS,
             "image_background": settings.IMAGE_BACKGROUNDS,
             "image_fidelity": settings.IMAGE_FIDELITIES,
+            "mcp_approval": settings.MCP_APPROVALS,
         },
     }
 

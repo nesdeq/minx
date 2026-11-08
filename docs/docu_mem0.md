@@ -31,8 +31,9 @@ Mechanics that matter:
   with **no LLM at all**. `search()` costs **zero LLM calls** unless a
   reranker is configured and asked for. Custom `metadata` passed to `add()`
   is deep-copied onto every stored fact in both infer modes, minus any
-  `user_id`, `agent_id`, `run_id` or `actor_id` in it, which only the
-  entity arguments may set.
+  `user_id`, `agent_id`, `run_id` or `actor_id` in it: the first three come
+  from `add()`'s entity arguments alone, and `actor_id` from a message's
+  `name` under `infer=False`.
 - What extraction sees: the new messages, the ten stored memories most
   similar to them in the same scope, the last ten raw messages of that scope,
   and the custom instructions (`add(prompt=...)`, else the config's). A fact
@@ -41,7 +42,8 @@ Mechanics that matter:
   store.
 - The history database (SQLite) holds two tables. `history` gets a row for
   every ADD, UPDATE and DELETE, and a DELETE's row keeps the deleted text;
-  mem0 has no call that removes history rows. `messages` gets the raw
+  mem0 has no call that removes one memory's history rows (`reset()` wipes
+  the whole store). `messages` gets the raw
   messages of every `infer=True` add whose extraction call answered, trimmed
   to the latest ten per scope (`user_id=...` and its siblings, joined).
 - Default storage is embedded Qdrant on a local path (no daemon) with that

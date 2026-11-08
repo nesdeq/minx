@@ -29,15 +29,7 @@ final class MemoryModel: ObservableObject {
         let number = ask()
         session.query("memory_list") { [weak self] ok, data in
             guard let self, number == asked else { return }
-            guard ok, let lines = data.array?.compactMap(\.string) else {
-                entries = [MemoryEntry(id: "", meta: "", text: "error: \(data.string ?? "failed")")]
-                status = ""
-                return
-            }
-            entries = lines.map { MemoryEntry.listed($0) ?? MemoryEntry(id: "", meta: "", text: $0) }
-            let counted = entries.filter { !$0.id.isEmpty }.count
-            status = counted == 0 ? "No memories stored yet."
-                : "\(counted) entr\(counted == 1 ? "y" : "ies")"
+            (entries, status) = MemoryEntry.listing(ok: ok, data: data)
         }
     }
 
@@ -52,12 +44,7 @@ final class MemoryModel: ObservableObject {
         let number = ask()
         session.query("memory_search", arg: .string(text)) { [weak self] ok, data in
             guard let self, number == asked else { return }
-            let body = ok ? (data.string ?? "") : "error: \(data.string ?? "failed")"
-            entries = body.components(separatedBy: "\n").filter { !$0.isEmpty }.map { line in
-                let parts = MemoryEntry.split(line)
-                return MemoryEntry(id: "", meta: parts.meta, text: parts.text)
-            }
-            status = "Results for “\(text)”, best match first"
+            (entries, status) = MemoryEntry.found(ok: ok, data: data, query: text)
         }
     }
 }
@@ -317,9 +304,15 @@ struct DiagnosticsDialog: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.fonts) private var fonts
 
+    /// stderr as a terminal would leave it, since it can carry escapes and model text; a finished copy, so the session's filter feeds on.
+    private var filtered: String {
+        var term = session.shownDiagnostics
+        term.finish()
+        return term.text
+    }
+
     var body: some View {
-        // stderr can carry escapes and model text, shown the way a terminal would leave them
-        let shown = TermText(session.diagnostics).text
+        let shown = filtered
         DialogFrame(title: "minx Stderr", dismiss: { dismiss() }) {
             CopyButton(text: shown)
         } content: {
@@ -355,7 +348,7 @@ struct SaveReplyDialog: View {
             }
         }
         .padding(18)
-        .frame(width: 420)
+        .frame(width: Layout.saveSheetWidth)
     }
 
     private func save() {
@@ -392,7 +385,7 @@ struct ShortcutsDialog: View {
             }
         }
         .padding(18)
-        .frame(width: 360)
+        .frame(width: Layout.smallDialogWidth)
     }
 }
 
@@ -415,7 +408,7 @@ struct AboutDialog: View {
             Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
         }
         .padding(24)
-        .frame(width: 360)
+        .frame(width: Layout.smallDialogWidth)
     }
 }
 

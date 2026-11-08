@@ -18,6 +18,7 @@ class _FakeBackend:
         self.forgotten = []
         self.closed = False
         self.search_calls = 0
+        self.caps = []
 
     def _maybe_fail(self, op):
         if self.fail == op:
@@ -29,10 +30,12 @@ class _FakeBackend:
 
     def search(self, query, max_results):
         self.search_calls += 1
+        self.caps.append(("search", max_results))
         self._maybe_fail("search")
         return [f"hit for {query}"]
 
     def recent(self, max_results):
+        self.caps.append(("recent", max_results))
         self._maybe_fail("recent")
         return ["newest entry"]
 
@@ -67,12 +70,6 @@ def _settings(tmp_path):
     return s
 
 
-@pytest.fixture(autouse=True)
-def _reset_listener():
-    yield
-    memory.set_digest_listener(None)
-
-
 def test_configure_wraps_constructor_failures(monkeypatch, tmp_path):
     monkeypatch.setattr(memory, "_backend", None)
 
@@ -86,14 +83,15 @@ def test_configure_wraps_constructor_failures(monkeypatch, tmp_path):
     assert "qdrant locked" in str(exc.value)
 
 
-def test_configure_builds_the_backend_and_reads_its_digest(monkeypatch, tmp_path):
-    built = {}
+def test_configure_builds_the_backend_and_reads_its_digest_once(monkeypatch, tmp_path):
+    built = {"reads": 0}
 
     class _Fake:
         def __init__(self, directory, user_id):
             built["args"] = (directory, user_id)
 
         def digest(self):
+            built["reads"] += 1
             return "- core fact"
 
     monkeypatch.setattr(memory, "Mem0Memory", _Fake)
@@ -102,7 +100,8 @@ def test_configure_builds_the_backend_and_reads_its_digest(monkeypatch, tmp_path
     memory.configure(settings)
     assert built["args"] == (tmp_path, "u9")
     assert isinstance(memory.get(), _Fake)
-    assert memory._last_digest == "- core fact"
+    assert memory.digest() == "- core fact"
+    assert built["reads"] == 1  # startup scans the collection once, not again for the prompt
 
 
 def test_a_first_digest_that_fails_stops_startup(monkeypatch, tmp_path):
@@ -187,11 +186,11 @@ def test_reload_digest_with_no_backend_is_none(monkeypatch):
     assert memory.reload_digest() is None
 
 
-def test_a_failed_digest_read_warns_and_returns_the_last_one(monkeypatch, capsys):
-    monkeypatch.setattr(memory, "_backend", _FakeBackend(fail="digest"))
+def test_digest_hands_back_the_last_read_without_touching_the_store(monkeypatch, capsys):
+    monkeypatch.setattr(memory, "_backend", _FakeBackend(fail="digest"))  # any read would raise
     monkeypatch.setattr(memory, "_last_digest", "- last")
     assert memory.digest() == "- last"
-    assert "memory digest failed: RuntimeError: digest exploded" in capsys.readouterr().out
+    assert capsys.readouterr().out == ""
 
 
 def test_unconfigured_backend_guards(monkeypatch):
@@ -222,6 +221,17 @@ def test_tool_wrappers_route_and_stringify_errors(monkeypatch):
     assert memory.forget("x").startswith("error: memory forget failed")
     failing.fail = "entries"
     assert memory.list_entries()[0].startswith("error: memory list failed")
+
+
+def test_the_result_cap_reaches_the_backend_from_both_entry_points(monkeypatch):
+    # recent() returns every entry when the cap is lost, so a dropped cap would dump the archive into context
+    fake = _FakeBackend()
+    monkeypatch.setattr(memory, "_backend", fake)
+    memory.tool_search("q", 3)
+    memory.tool_search("", 3)
+    memory.HANDLERS["search_memory"]({"query": "q", "max_results": 4})
+    memory.HANDLERS["search_memory"]({"query": "", "max_results": 4})
+    assert fake.caps == [("search", 3), ("recent", 3), ("search", 4), ("recent", 4)]
 
 
 def test_a_failed_search_is_reported_once_without_a_retry_of_our_own(monkeypatch):
@@ -289,6 +299,18 @@ def test_auto_add_runs_in_background_and_flush_drains(monkeypatch):
     assert fake.auto == [("user text", "assistant text")]
     assert fake.closed
     assert not any(t.is_alive() for t in memory._auto_threads)
+
+
+def test_retention_threads_are_daemons_and_finished_ones_are_dropped(monkeypatch):
+    # a daemon dies with the process, so a write Ctrl+C abandoned cannot hold up interpreter exit
+    monkeypatch.setattr(memory, "_backend", _FakeBackend())
+    memory.auto_add("u1", "a1")
+    first = memory._auto_threads[0]
+    first.join()
+    assert first.daemon
+    memory.auto_add("u2", "a2")
+    assert memory._auto_threads[0] is not first and len(memory._auto_threads) == 1
+    memory._auto_threads[0].join()
 
 
 def test_auto_worker_failure_warns_not_raises(monkeypatch, capsys):

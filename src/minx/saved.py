@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import json
-import os
-import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
+from minx.core.content import write_atomic
 from minx.settings import (
+    AUTO_COMPACT_RANGE,
     CACHE_RETENTIONS,
     EFFORTS,
     IMAGE_BACKGROUNDS,
@@ -16,12 +16,16 @@ from minx.settings import (
     IMAGE_FORMATS,
     IMAGE_QUALITIES,
     IMAGE_SIZES,
+    MCP_APPROVALS,
     REASONING_CONTEXTS,
     SEARCH_CONTEXT_SIZES,
     SERVICE_TIERS,
+    STALL_NOTICE_RANGE,
     SUMMARIES,
+    TEMPERATURE_RANGE,
     TOOL_CHOICES,
     TOOL_KEYS,
+    TOP_P_RANGE,
     VERBOSITIES,
     McpServer,
     Settings,
@@ -35,8 +39,6 @@ FILE_NAME = "settings.json"
 _TOOL = "tool."
 _MCP = "mcp."
 _STORE = "vector_store."
-
-_APPROVALS = ("always", "never")
 
 _ABSENT = object()
 
@@ -94,7 +96,7 @@ def _count(value: object) -> object:
     raise ValueError("expected a whole number or null")
 
 
-# every saved setting with a value of its own, by attribute path, with the check a loaded value must pass; the ranges are the ones /set enforces
+# every saved setting with a value of its own, by attribute path, with the check a loaded value must pass; the ranges are settings.py's, held by the switches and /set too
 _SCALARS: dict[str, Callable[[object], object]] = {
     "model": _text,
     "instructions": _text,
@@ -103,16 +105,16 @@ _SCALARS: dict[str, Callable[[object], object]] = {
     "summary": _one_of(SUMMARIES),
     "show_reasoning": _flag,
     "reasoning_context": _one_of(REASONING_CONTEXTS, clearable=True),
-    "temperature": _number(0.0, 2.0, clearable=True),
-    "top_p": _number(0.0, 1.0, clearable=True),
+    "temperature": _number(*TEMPERATURE_RANGE, clearable=True),
+    "top_p": _number(*TOP_P_RANGE, clearable=True),
     "max_output_tokens": _count,
     "tool_choice": _one_of(TOOL_CHOICES),
     "parallel_tool_calls": _optional_flag,
     "service_tier": _one_of(SERVICE_TIERS, clearable=True),
     "cache_retention": _one_of(CACHE_RETENTIONS),
     "web_context_size": _one_of(SEARCH_CONTEXT_SIZES, clearable=True),
-    "stall_notice_seconds": _number(0.0, None),
-    "auto_compact_threshold": _number(0.0, 1.0),
+    "stall_notice_seconds": _number(*STALL_NOTICE_RANGE),
+    "auto_compact_threshold": _number(*AUTO_COMPACT_RANGE),
     "stats": _flag,
     "log_json": _flag,
     "auto": _flag,
@@ -140,8 +142,8 @@ def _server(label: str, value: object) -> McpServer:
         raise ValueError("url must be non-empty text")
     if token is not None and not isinstance(token, str):
         raise ValueError("authorization must be text or null")
-    if approval not in _APPROVALS:
-        raise ValueError(f"require_approval must be one of {', '.join(_APPROVALS)}")
+    if approval not in MCP_APPROVALS:
+        raise ValueError(f"require_approval must be one of {', '.join(MCP_APPROVALS)}")
     return McpServer(label=label, url=url, authorization=token, require_approval=str(approval))
 
 
@@ -258,21 +260,9 @@ class Saved:
         return existed
 
     def _write(self, values: dict[str, object]) -> None:
-        """Replaces the file whole through a synced same-directory temp file, owner-only from its first byte, since MCP tokens ride it; no values removes it."""
+        """Replaces the file whole, owner-only from its first byte since MCP tokens ride it; no values removes it."""
         if not values:
             self.path.unlink(missing_ok=True)
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=f".{self.path.name}.")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(json.dumps(values, indent=2) + "\n")
-                fh.flush()
-                os.fsync(fh.fileno())  # a crash between write and rename must not leave an empty file in its place
-            os.replace(tmp, self.path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
+        write_atomic(self.path, json.dumps(values, indent=2) + "\n")

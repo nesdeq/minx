@@ -12,36 +12,26 @@ import selectors
 import signal
 import stat
 import subprocess
-import tempfile
 import termios
 import threading
 import time
 from pathlib import Path
 
 from minx import ui
+from minx.core import content
+from minx.core.conversation import dump_item
 from minx.settings import Settings
 from minx.tools import apply_patch, builtin_tools, jobs, usertools
 
-LOCAL_TYPES = (
-    "function_call",
-    "custom_tool_call",
-    "shell_call",
-    "apply_patch_call",
-    "mcp_approval_request",
-)
+# the call types answered by call_id; an MCP approval request is answered by its own id
+_CALL_TYPES = ("function_call", "custom_tool_call", "shell_call", "apply_patch_call")
+# every item the client answers, so each one executed is also one an aborted turn stubs
+LOCAL_TYPES = (*_CALL_TYPES, "mcp_approval_request")
 
 _INTERRUPT_NOTE = "interrupted by the user before this call finished"
 
-# the call types answered by call_id; an MCP approval request is answered by its own id
-_CALL_TYPES = ("function_call", "custom_tool_call", "shell_call", "apply_patch_call")
-
 # 128 + SIGINT, the shell's convention for a process killed by an interrupt; the bridge exits with it too
 SIGINT_EXIT = 128 + int(signal.SIGINT)
-
-# what open() asks the kernel for when creating a file, before the umask applies
-_OPEN_CREATION_MODE = (
-    stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IWGRP | stat.S_IROTH | stat.S_IWOTH
-)
 
 # every permission bit and no elevation bit
 _PERMISSION_BITS = stat.S_IRWXU | stat.S_IRWXG | stat.S_IRWXO
@@ -57,7 +47,7 @@ def _with_caller(output: dict, item) -> dict:
     if caller is None:
         return output
     if hasattr(caller, "model_dump"):
-        caller = caller.model_dump(mode="json", exclude_none=True, warnings=False, by_alias=True)
+        caller = dump_item(caller)  # resent, so dumped as every resent item is
     output["caller"] = caller
     return output
 
@@ -471,7 +461,7 @@ def _truncate_pair(stdout: str, stderr: str, max_len: int | None) -> tuple[str, 
 
 
 def _write_atomic(path: Path, text: str) -> None:
-    """Synced same-directory temp file renamed over a symlink's target, an update keeping its mode; the new inode leaves hard links and xattrs behind."""
+    """A patch's write: a symlink's target replaced whole, an update keeping its mode; the new inode leaves hard links and xattrs behind."""
     path = path.resolve()
     try:
         # rwx bits only: S_IMODE would carry setuid, setgid and sticky across a rewrite by model-authored text
@@ -479,28 +469,15 @@ def _write_atomic(path: Path, text: str) -> None:
     except FileNotFoundError:
         umask = os.umask(0)
         os.umask(umask)
-        mode = _OPEN_CREATION_MODE & ~umask
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    try:
-        # newline="" writes the text's own line endings, so a CRLF file stays CRLF
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+        mode = content.OPEN_CREATION_MODE & ~umask
+    content.write_atomic(path, text, mode)
 
 
 def _apply_patch_call(item, settings: Settings) -> dict:
     op = item.operation
     title = f"apply_patch {op.type} {op.path}"
-    ui.show_block(getattr(op, "diff", "") or "(no diff: delete)", title)
+    placeholder = "(no diff: delete)" if op.type == "delete_file" else "(empty diff)"
+    ui.show_block(getattr(op, "diff", "") or placeholder, title)
 
     try:
         # the one resolver read_file uses too: generated files land in the output folder

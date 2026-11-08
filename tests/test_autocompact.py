@@ -75,10 +75,7 @@ def _overflow_error(message="Your input exceeds the context window of this model
 
 
 def _completed_stream(output=(), usage=None):
-    # _Item, not SimpleNamespace: run_turn dumps the final response for the log even with logging off
-    response = _Item({
-        "status": "completed", "output": list(output), "output_text": "", "usage": usage,
-    })
+    response = SimpleNamespace(status="completed", output=list(output), output_text="", usage=usage)
     return [SimpleNamespace(type="response.completed", response=response)]
 
 
@@ -290,13 +287,42 @@ def test_run_turn_midturn_overflow_preserves_turn_and_flags():
 
 
 def test_run_turn_records_last_context_tokens():
-    usage = SimpleNamespace(
-        input_tokens=100,
-        output_tokens=10,
-        total_tokens=110,
-        input_tokens_details=SimpleNamespace(cached_tokens=0),
-        output_tokens_details=SimpleNamespace(reasoning_tokens=0),
-    )
-    repl = _repl(script=[_completed_stream(usage=usage)])
+    repl = _repl(script=[_completed_stream(usage=_usage(100, 10))])
     engine.run_turn(repl, [{"role": "user", "content": "hi"}])
     assert repl.last_context_tokens == 110
+
+
+def test_a_compaction_that_fails_during_the_retry_keeps_the_turn(capsys):
+    repl = _repl(script=[_overflow_error()])
+    repl.state.history = [{"role": "user", "content": "old"}]
+    repl.client.responses.compact_error = APIConnectionError(
+        request=httpx2.Request("POST", "https://api.openai.com/v1/responses/compact")
+    )
+    assert engine.run_turn(repl, [{"role": "user", "content": "hi"}]) is False
+    assert len(repl.client.responses.calls) == 1  # no retry without a compacted history
+    assert repl.state.history == [{"role": "user", "content": "old"}, {"role": "user", "content": "hi"}]
+    assert repl.compact_pending is False
+    assert "compact failed" in capsys.readouterr().out
+
+
+def test_ctrl_c_during_auto_compaction_leaves_the_history(capsys):
+    import pytest
+
+    repl = _repl(model="gpt-5.1")
+    repl.state.history = [{"role": "user", "content": "old"}]
+    repl.last_context_tokens = 330_000  # >= 0.8 * 400k
+    repl.client.responses.compact_error = KeyboardInterrupt()
+    try:
+        engine.maybe_auto_compact(repl)
+    except KeyboardInterrupt:
+        pytest.fail("a Ctrl+C during compaction left maybe_auto_compact")
+    assert repl.state.history == [{"role": "user", "content": "old"}]
+    assert "auto-compact interrupted; history unchanged" in capsys.readouterr().out
+
+
+def test_a_forced_compaction_of_an_empty_history_asks_nothing():
+    repl = _repl()
+    repl.compact_pending = True
+    engine.maybe_auto_compact(repl)
+    assert repl.client.responses.compact_calls == []
+    assert repl.compact_pending is False

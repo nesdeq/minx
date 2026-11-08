@@ -20,20 +20,26 @@ pipes, so neither is a second implementation of the harness.
 
 `./install.sh` on either platform. it builds `.venv`, installs minx editable,
 pulls the spacy model memory needs, writes `~/.local/bin/minx`, and builds this
-platform's window. minx runs from the checkout itself, so after a pull run it
-again, with minx closed: it deletes the venv and builds a fresh one, so every
-dependency lands at its newest release within the ranges `pyproject.toml` pins,
-and puts the launcher and the window back in place.
+platform's window. memory's keyword-search data comes from the hugging face hub
+on the first start and stays in `~/.cache/fastembed`, or
+`$XDG_CACHE_HOME/fastembed` where that is set. minx runs from the checkout
+itself, so after a pull run it
+again, with minx closed: it builds a fresh venv, so every dependency lands at
+its newest release within the ranges `pyproject.toml` pins, and puts the
+launcher and the window back in place. the old venv waits beside the new one
+until the install has passed its checks, and comes back if the install fails
+or is interrupted.
 
 `./install.sh --uninstall` takes the launcher and the app back out and names
 what it leaves for you to delete: the venv, `~/.minx`, `~/Offline/MINX`, the
-window's zoom file on linux, the keychain entry and the instance-lock folder on
-macos, and `~/.mem0` if an older minx made one.
+fastembed cache, the window's zoom file on linux, the keychain entry and the
+instance-lock folder on macos, and `~/.mem0` if an older minx made one.
 
 **linux** wants gnome or another libadwaita desktop,
 [uv](https://docs.astral.sh/uv/), and the system python (3.10 or later) with
 pygobject, gtk 4, libadwaita 1.8 or later, gtksourceview 5 and glib's
-`GioUnix` typelib. on arch and cachyos:
+`GioUnix` typelib; `SYSTEM_PYTHON=/path/to/python3 ./install.sh` builds on
+another interpreter that has them. on arch and cachyos:
 
 ```sh
 sudo pacman -S git uv python python-gobject gtk4 libadwaita gtksourceview5 glib2
@@ -53,7 +59,8 @@ is not needed.
 ```
 
 nothing in the window comes from the system here, so the venv is a plain one on
-any python 3.10 or later, or one uv fetches. the installer builds the swiftui
+any python 3.10 or later, or one uv fetches; `SYSTEM_PYTHON` names the one to
+try first. the installer builds the swiftui
 app, runs its own checks against your venv, and puts `Minx.app` in
 `/Applications`: the new app is assembled beside the old one and swapped in
 only once it is whole. that takes an admin account;
@@ -180,8 +187,11 @@ history in `~/.minx/history` keeps every line you typed, readable by you alone.
 the design, module by module, is in
 [docs/docu_codebase.md](docs/docu_codebase.md); the api surface it drives in
 [docs/docu_openai.md](docs/docu_openai.md); the memory library in
-[docs/docu_mem0.md](docs/docu_mem0.md). `pytest tests/` is offline and needs no
-key, `ruff check src tests` and `mypy src/minx` are clean and stay that way. the
+[docs/docu_mem0.md](docs/docu_mem0.md). the checks need the dev tools, which
+install.sh leaves out, so after each install.sh run:
+`uv pip install --python .venv/bin/python -e '.[dev]'`. `pytest tests/` is
+offline and needs no key, `ruff check src tests` and `mypy src/minx` are clean
+and stay that way. the
 macos window is its own swift package under `macos/`, and
 `swift run --package-path macos minx-selftest .venv/bin/python`, from the
 checkout, checks it the same way, offline, booting the real bridge from that

@@ -26,4 +26,27 @@ public struct MemoryEntry: Equatable, Sendable {
         return (String(line[line.index(after: line.startIndex)..<closed.lowerBound]),
                 String(line[closed.upperBound...]))
     }
+
+    /// The archive's rows and caption for a memory_list answer.
+    public static func listing(ok: Bool, data: JSONValue) -> (entries: [MemoryEntry], status: String) {
+        guard ok, let lines = data.array?.compactMap(\.string) else { return failed(data) }
+        let entries = lines.map { listed($0) ?? MemoryEntry(id: "", meta: "", text: $0) }
+        let counted = entries.filter { !$0.id.isEmpty }.count
+        return (entries, counted == 0 ? "No memories stored yet." : "\(counted) entr\(counted == 1 ? "y" : "ies")")
+    }
+
+    /// The archive's rows and caption for a memory_search answer.
+    public static func found(ok: Bool, data: JSONValue, query: String) -> (entries: [MemoryEntry], status: String) {
+        guard ok else { return failed(data) }
+        let entries = (data.string ?? "").components(separatedBy: "\n").filter { !$0.isEmpty }.map { line in
+            let parts = split(line)
+            return MemoryEntry(id: "", meta: parts.meta, text: parts.text)
+        }
+        return (entries, "Results for “\(query)”, best match first")
+    }
+
+    /// A lookup that failed: its error alone, with no caption that would call it empty or a result.
+    private static func failed(_ data: JSONValue) -> (entries: [MemoryEntry], status: String) {
+        ([MemoryEntry(id: "", meta: "", text: "error: \(data.string ?? "failed")")], "")
+    }
 }

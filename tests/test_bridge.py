@@ -11,17 +11,26 @@ import types
 
 import pytest
 
-from minx import bridge, cli, commands, settings, ui
+from minx import bridge, cli, commands, memory, settings, ui
 from minx.core import conversation, engine, events
-from minx.core import markdown as minx_markdown
 from minx.tools import builtin_tools, executors, jobs
 
-BOUND_UI = (
-    "status", "info", "plain", "warn", "error", "_line", "_raw", "ensure_line_start", "newline",
-    "rule", "write_reply_prefix", "write_delta", "write_dim", "show_block", "confirm",
-    "confirm_shell", "print_citations",
-)
+# every name bind() writes, by module: restore_minx puts each back, and a tripwire test holds bind() to this list
+BOUND = {
+    ui: (
+        "status", "info", "plain", "warn", "error", "_line", "_raw", "ensure_line_start", "newline",
+        "rule", "write_reply_prefix", "write_delta", "write_dim", "show_block", "confirm",
+        "confirm_shell", "print_citations", "_color",
+    ),
+    events: ("render_stream",),
+    executors: ("_run_live", "_execute"),
+    engine: ("build_request", "maybe_auto_compact"),
+    cli: ("parse_args", "banner", "_init_readline", "input"),
+}
 RLO = chr(0x202E)
+# the bound test_jobs.py's waits use; every path waited on here finishes in milliseconds
+WAIT_SECONDS = 5.0
+_ABSENT = object()
 
 
 class Recorder:
@@ -43,21 +52,11 @@ class Recorder:
 
 @pytest.fixture
 def restore_minx(monkeypatch):
-    """Everything bind() rewires in minx, put back after the test."""
-    for name in BOUND_UI:
-        monkeypatch.setattr(ui, name, getattr(ui, name))
-    monkeypatch.setattr(ui, "_color", ui._color)
-    monkeypatch.setattr(events, "render_stream", events.render_stream)
-    monkeypatch.setattr(executors, "_run_live", executors._run_live)
-    monkeypatch.setattr(executors, "_execute", executors._execute)
-    monkeypatch.setattr(engine, "build_request", engine.build_request)
-    monkeypatch.setattr(engine, "maybe_auto_compact", engine.maybe_auto_compact)
-    for name in ("parse_args", "banner", "_init_readline", "main"):
-        monkeypatch.setattr(cli, name, getattr(cli, name))
-    monkeypatch.setattr(cli, "input", None, raising=False)
+    """Every name in BOUND put back after the test, a missing one removed again, and commands._COMMANDS handed over as a copy."""
+    for module, names in BOUND.items():
+        for name in names:
+            monkeypatch.setattr(module, name, getattr(module, name, None), raising=False)
     monkeypatch.setattr(commands, "_COMMANDS", dict(commands._COMMANDS))
-    monkeypatch.setattr(jobs, "_jobs", {})
-    monkeypatch.setattr(jobs, "_next_id", 1)
 
 
 @pytest.fixture
@@ -66,6 +65,26 @@ def session(restore_minx):
     s.inbox = bridge.Inbox(-1, s)
     s.bind()
     return s
+
+
+def test_restore_minx_puts_back_every_name_bind_writes(restore_minx, monkeypatch):
+    # a rebinding bind() gains that BOUND lacks would leave a dead session behind for every later test
+    monkeypatch.setattr(ui, "_color", True)  # so bind's switch to False shows
+    before = {module: dict(vars(module)) for module in BOUND}
+    bridge.Session(Recorder()).bind()
+    written = {
+        (module.__name__, name)
+        for module, seen in before.items()
+        for name, value in vars(module).items()
+        if seen.get(name, _ABSENT) is not value
+    }
+    assert written == {(module.__name__, name) for module, names in BOUND.items() for name in names}
+
+
+def test_bind_wraps_the_renderer_the_shell_tee_and_readline_setup(session):
+    assert events.render_stream.__qualname__ == "Session.render_stream.<locals>.render"
+    assert executors._run_live.__qualname__ == "Session.run_live.<locals>.run"
+    assert cli._init_readline.__qualname__ == "Session.init_readline.<locals>.init"
 
 
 def make_repl() -> engine.Repl:
@@ -105,7 +124,8 @@ def test_the_usage_line_arrives_whole(session):
     assert "in 10 (4 cached) | out 5" in line["text"]
 
 
-def test_stream_output_events(session):
+def test_stream_output_events(session, monkeypatch):
+    monkeypatch.setattr(ui, "_dirty", True)  # the terminal's rule would print here
     ui.write_reply_prefix()
     ui.write_delta("hi")
     ui.write_delta("")
@@ -114,13 +134,26 @@ def test_stream_output_events(session):
     ui.ensure_line_start()
     ui.rule()
     ui._raw("")
-    assert session.channel.kinds() == ["reply", "delta", "break", "break"]
+    ui._raw("x")
+    assert session.channel.kinds() == ["reply", "delta", "break", "break", "out"]
+    assert session.channel.of("out") == [{"kind": "raw", "text": "x"}]
 
 
-def test_replies_reach_the_gui_as_raw_markdown(session):
+def test_replies_reach_the_gui_as_raw_markdown(restore_minx, monkeypatch):
+    monkeypatch.setattr(ui, "_color", True)  # a terminal's color; the GUI renders the markdown itself
+    session = bridge.Session(Recorder())
+    session.bind()
     cite = chr(0xE200) + "cite" + chr(0xE201)
-    stream = minx_markdown.MarkdownStream(ui.color_enabled(), width=ui.wrap_width())
-    assert stream.feed("**bold** " + cite + "\x1b[2J") + stream.flush() == "**bold** [2J"
+    stream = [
+        types.SimpleNamespace(type="response.reasoning_summary_text.delta", delta="plan"),
+        types.SimpleNamespace(type="response.output_text.delta", delta="**bold** " + cite + "\x1b[2J"),
+        types.SimpleNamespace(type="response.output_text.done"),
+        types.SimpleNamespace(type="response.completed", response="final"),
+    ]
+    ctx = events.StreamContext(settings.Settings(stall_notice_seconds=0, show_reasoning=True))
+    assert events.render_stream(stream, ctx) == "final"
+    assert "".join(f["text"] for f in session.channel.of("delta")) == "**bold** [2J"
+    assert session.channel.of("dim") == [{"kind": "reasoning", "text": "plan"}]
 
 
 @pytest.mark.parametrize(
@@ -273,6 +306,20 @@ def test_the_snapshot_is_plain_json_without_secrets(session):
     assert state["jobs"] == []
 
 
+def test_model_written_text_reaches_the_snapshot_stripped(session, tmp_path):
+    session.repl = make_repl()
+    assert session.snapshot()["memory_digest"] is None  # the windows show their empty-digest text on None
+    session.repl.settings.memory_digest = "- likes tea" + RLO + "\x1b[2J"
+    job = jobs.start(["printf hi" + RLO], tmp_path)
+    job.proc.wait()
+    state = session.snapshot()
+    assert state["memory_digest"] == "- likes tea[2J"
+    assert state["jobs"][0]["commands"] == ["printf hi"]
+    session.answer_query({"id": 1, "name": "jobs", "arg": None})
+    assert session.channel.of("result")[0]["data"][0]["commands"] == ["printf hi"]
+    assert session.repl.settings.memory_digest == "- likes tea" + RLO + "\x1b[2J"  # the request keeps its bytes
+
+
 def test_the_snapshot_is_asked_for_only_once_minx_has_started(session):
     with pytest.raises(AssertionError):
         session.snapshot()
@@ -352,16 +399,6 @@ def test_attachments_are_named_and_detachable(session, tmp_path):
     commands.handle(repl, "/ui-detach all")
     assert repl.attachments == []
     assert session.snapshot()["attachments"] == []
-
-
-def test_files_add_takes_the_whole_path(session, monkeypatch):
-    repl = make_repl()
-    seen: list[str] = []
-    monkeypatch.setattr(bridge.stores, "add_file", lambda _client, _settings, path: seen.append(path))
-    commands.handle(repl, "/ui-files-add docs/a file.pdf")
-    commands.handle(repl, "/ui-files-add")
-    assert seen == ["docs/a file.pdf"]
-    assert session.channel.of("out")[-1] == {"kind": "warn", "text": "usage: /ui-files-add <path>"}
 
 
 def test_stream_events_tag_dim_text_and_announce_images(session):
@@ -479,6 +516,25 @@ def test_queries_answer_with_data_or_an_error(session):
     assert results[4] == {"id": 5, "ok": True, "data": []}
 
 
+def test_memory_queries_strip_entries_and_answer_failures_as_failures(session, monkeypatch):
+    monkeypatch.setattr(memory, "list_entries", lambda: ["id:1 [stamp · core] tea" + RLO + "\x1b[2J"])
+    monkeypatch.setattr(memory, "tool_search", lambda query, max_results: f"1 hit for {query!r}: tea\x1b")
+    session.answer_query({"id": 1, "name": "memory_list", "arg": None})
+    session.answer_query({"id": 2, "name": "memory_search", "arg": "tea"})
+    session.answer_query({"id": 3, "name": "memory_search", "arg": None})
+    monkeypatch.setattr(memory, "list_entries", lambda: ["error: memory list failed: RuntimeError: x"])
+    monkeypatch.setattr(memory, "tool_search", lambda query, max_results: "error: memory search failed: RuntimeError: y")
+    session.answer_query({"id": 4, "name": "memory_list", "arg": None})
+    session.answer_query({"id": 5, "name": "memory_search", "arg": "tea"})
+    assert session.channel.of("result") == [
+        {"id": 1, "ok": True, "data": ["id:1 [stamp · core] tea[2J"]},
+        {"id": 2, "ok": True, "data": "1 hit for 'tea': tea"},
+        {"id": 3, "ok": True, "data": "1 hit for '': tea"},
+        {"id": 4, "ok": False, "data": "memory list failed: RuntimeError: x"},
+        {"id": 5, "ok": False, "data": "memory search failed: RuntimeError: y"},
+    ]
+
+
 def test_job_queries_read_minx_registry(session, tmp_path):
     job = jobs.start(["printf hi"], tmp_path)
     job.proc.wait()
@@ -497,7 +553,7 @@ def test_a_job_with_processes_left_behind_is_listed_as_running(tmp_path, monkeyp
     monkeypatch.setattr(ui, "status", lambda _msg: finished.set())  # the reaper's last act
     job = jobs.start(["sleep 30 &"], tmp_path)
     try:
-        finished.wait()
+        assert finished.wait(WAIT_SECONDS)
         [listed] = bridge.Session.job_list()
         assert job.exit_code == 0
         assert listed["running"] is True
@@ -540,7 +596,7 @@ def test_the_inbox_routes_requests_and_ends_both_queues(monkeypatch):
     ))
     os.close(write_end)
     inbox._run()
-    served.wait()
+    assert served.wait(WAIT_SECONDS)
     assert inbox.lines.get_nowait()["id"] == 1
     assert inbox.lines.get_nowait() is bridge._EOF
     assert inbox.answers.get_nowait()["id"] == 2
@@ -558,7 +614,7 @@ def test_a_gui_leaving_mid_turn_interrupts_the_turn():
     previous = signal.signal(signal.SIGINT, lambda *_args: received.set())
     try:
         bridge.Inbox(read_end, session)._run()
-        received.wait()
+        assert received.wait(WAIT_SECONDS)
     finally:
         signal.signal(signal.SIGINT, previous)
 
@@ -574,7 +630,8 @@ def test_the_interrupt_for_a_closed_gui_goes_to_the_main_thread(monkeypatch):
     monkeypatch.setattr(os, "kill", lambda pid, sig: sent.append((pid, sig)))
     reader = threading.Thread(target=bridge.Inbox(read_end, session)._run)
     reader.start()
-    reader.join()
+    reader.join(WAIT_SECONDS)
+    assert not reader.is_alive()
     assert sent == [(threading.main_thread().ident, signal.SIGINT)]
 
 
@@ -588,7 +645,8 @@ def test_a_request_that_breaks_its_reader_is_skipped_and_the_end_still_arrives(c
     with os.fdopen(write_end, "wb") as stream:
         stream.write(b"[" * 200_000 + b"\n")
         stream.write(b'{"op":"line","id":2,"text":"after"}\n')
-    reader.join()
+    reader.join(WAIT_SECONDS)
+    assert not reader.is_alive()
     assert inbox.lines.get_nowait()["id"] == 2
     assert inbox.lines.get_nowait() is bridge._EOF
     assert inbox.answers.get_nowait() is bridge._EOF
@@ -631,9 +689,6 @@ class FakeResponse:
 
     def __init__(self, output: list) -> None:
         self.output = output
-
-    def model_dump(self, **_kwargs) -> dict:
-        return {"status": self.status}
 
 
 def test_a_closed_gui_ends_the_turn_before_another_tool_runs(session, monkeypatch):
@@ -679,6 +734,7 @@ def test_hello_carries_minx_vocabularies():
     data = json.loads(json.dumps(bridge.hello()))
     assert data["vocab"]["tool_keys"] == list(settings.TOOL_KEYS)
     assert data["vocab"]["effort"] == list(settings.EFFORTS)
+    assert data["vocab"]["mcp_approval"] == list(settings.MCP_APPROVALS)
     assert data["default_model"] == settings.DEFAULT_MODEL
     assert data["default_instructions"] == settings.DEFAULT_INSTRUCTIONS
     assert data["models"] == list(settings.PRICES)

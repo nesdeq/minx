@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from minx import ui
+from minx.settings import turn_cost
 
 
 def dump_item(item) -> dict:
-    """Output item to input-ready dict, by alias since the wire's async is the SDK's async_; warnings=False for union variants newer than the SDK."""
+    """An SDK model minx resends as an input-ready dict, by alias since the wire's async is the SDK's async_; warnings=False for union variants newer than the SDK."""
     return item.model_dump(mode="json", exclude_none=True, warnings=False, by_alias=True)
 
 
@@ -84,7 +84,7 @@ class SessionUsage:
         self.reasoning_tokens += (
             getattr(usage.output_tokens_details, "reasoning_tokens", 0) or 0
         )
-        cost = ui.turn_cost(usage, model, web_calls, service_tier)
+        cost = turn_cost(usage, model, web_calls, service_tier)
         if cost is None:
             self.cost_complete = False
         else:

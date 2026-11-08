@@ -151,6 +151,26 @@ def test_newlineless_original_adopts_diff_crlf():
     assert apply_patch.apply_update("x", "-x\r\n+y\r\n+z\r\n") == "y\r\nz"
 
 
+def test_a_bare_blank_diff_line_is_an_empty_context_line():
+    # an editor that strips trailing spaces drops the lone space a blank context line carries
+    assert apply_patch.apply_update("a\n\nb\n", "@@\n a\n\n-b\n+B\n") == "a\n\nB\n"
+    assert apply_patch.apply_update("a\n\nb\n", "-a\n\n-b\n+B\n") == apply_patch.apply_update("a\n\nb\n", "-a\n \n-b\n+B\n")
+
+
+@pytest.mark.parametrize(
+    ("original", "diff", "why"),
+    [
+        ("a\nb\n", "*** End of File\n", "end-of-file marker before any hunk"),
+        ("a\nb\n", "@@\nx\n", "invalid diff line: 'x'"),
+        ("a\nb\n", "@@\n-a\n+A\n*** End of File\n", "end-of-file hunk does not match file tail"),
+    ],
+)
+def test_a_diff_the_engine_cannot_place_is_refused_by_name(original, diff, why):
+    # these texts are what the model reads back, so each refusal says which rule it broke
+    with pytest.raises(apply_patch.PatchError, match=why.replace("(", r"\(")):
+        apply_patch.apply_update(original, diff)
+
+
 def _v4a(before: list[str], after: list[str], context: int = 2) -> str:
     """V4A diff between two line lists: difflib's hunk groups as anchorless hunks, the engine's hardest mode."""
     out: list[str] = []

@@ -37,10 +37,10 @@ class _FakeVectorStores:
 
 
 class _Streamed:
-    """with_streaming_response's context manager: the body arrives in chunks, and a broken one dies midway."""
+    """with_streaming_response's context manager: the body arrives in chunks, and a broken one dies midway with its failure."""
 
-    def __init__(self, broken):
-        self.broken = broken
+    def __init__(self, failure):
+        self.failure = failure
 
     def __enter__(self):
         return self
@@ -50,15 +50,16 @@ class _Streamed:
 
     def iter_bytes(self):
         yield b"artifact-"
-        if self.broken:
-            raise RuntimeError("connection reset")
+        if self.failure is not None:
+            raise self.failure
         yield b"bytes"
 
 
 class _FakeContainerContent:
-    def __init__(self, bad_file_ids=(), broken_file_ids=()):
+    def __init__(self, bad_file_ids=(), broken_file_ids=(), failure=None):
         self.bad = set(bad_file_ids)
         self.broken = set(broken_file_ids)
+        self.failure = failure or RuntimeError("connection reset")
         self.fetched: list[str] = []
         self.with_streaming_response = SimpleNamespace(retrieve=self._retrieve)
 
@@ -66,14 +67,14 @@ class _FakeContainerContent:
         if file_id in self.bad:
             raise RuntimeError("expired container")
         self.fetched.append(file_id)
-        return _Streamed(file_id in self.broken)
+        return _Streamed(self.failure if file_id in self.broken else None)
 
 
-def _client(bad_file_ids=(), broken_file_ids=()):
+def _client(bad_file_ids=(), broken_file_ids=(), failure=None):
     return SimpleNamespace(
         vector_stores=_FakeVectorStores(),
         containers=SimpleNamespace(
-            files=SimpleNamespace(content=_FakeContainerContent(bad_file_ids, broken_file_ids))
+            files=SimpleNamespace(content=_FakeContainerContent(bad_file_ids, broken_file_ids, failure))
         ),
     )
 
@@ -110,6 +111,29 @@ def test_a_failed_upload_records_nothing_and_drops_the_store_it_made(tmp_path):
         stores.add_file(client, settings, str(doc))
     assert settings.vector_store_ids == [] and "file_search" not in settings.enabled_tools
     assert client.vector_stores.deleted == ["vs_new"]
+
+
+def test_ctrl_c_during_an_upload_drops_the_store_it_made(tmp_path):
+    # commands.handle catches the interrupt, so nothing after this would delete a billed store nothing records
+    import pytest
+
+    client, settings = _client(), Settings()
+    client.vector_stores.files.error = KeyboardInterrupt()
+    doc = tmp_path / "doc.txt"
+    doc.write_text("body")
+    with pytest.raises(KeyboardInterrupt):
+        stores.add_file(client, settings, str(doc))
+    assert client.vector_stores.deleted == ["vs_new"] and settings.vector_store_ids == []
+
+
+def test_an_upload_to_an_attached_store_turns_file_search_on(tmp_path):
+    client, settings = _client(), Settings()
+    settings.vector_store_ids.append("vs_mine")  # attached earlier, its group turned off since
+    doc = tmp_path / "doc.txt"
+    doc.write_text("body")
+    stores.add_file(client, settings, str(doc))
+    assert client.vector_stores.files.uploads == ["vs_mine"] and client.vector_stores.created == 0
+    assert "file_search" in settings.enabled_tools
 
 
 def test_a_failed_upload_keeps_a_store_it_did_not_make(tmp_path):
@@ -188,6 +212,12 @@ def test_download_sanitizes_hostile_filenames(tmp_path):
     assert list(tmp_path.iterdir()) == [target]  # nothing escaped out_dir
 
 
+def test_a_download_makes_the_days_folder_it_lands_in(tmp_path):
+    # nothing earlier in a turn need have created it
+    stores.download_container_files(_client(), tmp_path / "day", [("cntr_1", "file_1", "a.csv")])
+    assert (tmp_path / "day" / "a.csv").read_bytes() == b"artifact-bytes"
+
+
 def test_download_falls_back_to_file_id_name(tmp_path):
     stores.download_container_files(_client(), tmp_path, [("cntr_1", "file_9", "")])
     assert (tmp_path / "file_9").read_bytes() == b"artifact-bytes"
@@ -231,3 +261,15 @@ def test_a_download_that_dies_midway_leaves_no_partial_file(tmp_path, capsys):
     )
     assert list(tmp_path.iterdir()) == []  # a truncated artifact would pass for the whole one
     assert "could not download half.bin" in capsys.readouterr().out
+
+
+def test_ctrl_c_during_a_download_leaves_no_partial_file_and_ends_the_turn(tmp_path):
+    import pytest
+
+    client = _client(broken_file_ids={"file_1"}, failure=KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        stores.download_container_files(
+            client, tmp_path, [("cntr_1", "file_1", "half.bin"), ("cntr_1", "file_2", "later.bin")]
+        )
+    assert list(tmp_path.iterdir()) == []
+    assert client.containers.files.content.fetched == ["file_1"]  # nothing after the interrupt is fetched

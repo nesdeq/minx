@@ -81,13 +81,9 @@ def reload_digest() -> str | None:
 
 
 def digest() -> str | None:
-    """The current core digest; a failed read keeps the last one rather than blanking the instructions."""
+    """The core digest as configure, a save, a forget or reload_digest last read it; the store is not read again here."""
     if _backend is None:
         return None
-    try:
-        reload_digest()
-    except Exception as exc:
-        ui.warn(f"memory digest failed: {type(exc).__name__}: {exc}")
     return _last_digest
 
 
@@ -126,19 +122,25 @@ def tool_search(query: str, max_results: int | None) -> str:
     return "\n".join(results)
 
 
-def tool_save(content: str, core: bool, replaces: str | None) -> str:
-    if _backend is None:
+def _mutate(verb: str, change: Callable[[Mem0Memory], str]) -> str:
+    """Runs one store change under the lock, refreshes the digest even when the change fails, then hands it to the listener."""
+    backend = _backend
+    if backend is None:
         return "error: memory is disabled"
     try:
         with _lock:
             try:
-                result = _backend.save(content, core, replaces)
+                result = change(backend)
             finally:
                 _refresh_digest_locked()  # a failure midway may still have changed the store
     except Exception as exc:
-        result = f"error: memory save failed: {type(exc).__name__}: {exc}"
+        result = f"error: memory {verb} failed: {type(exc).__name__}: {exc}"
     _notify_digest()
     return result
+
+
+def tool_save(content: str, core: bool, replaces: str | None) -> str:
+    return _mutate("save", lambda backend: backend.save(content, core, replaces))
 
 
 def list_entries() -> list[str]:
@@ -152,18 +154,7 @@ def list_entries() -> list[str]:
 
 
 def forget(target: str) -> str:
-    if _backend is None:
-        return "error: memory is disabled"
-    try:
-        with _lock:
-            try:
-                result = _backend.forget(target)
-            finally:
-                _refresh_digest_locked()  # a failure midway may still have changed the store
-    except Exception as exc:
-        result = f"error: memory forget failed: {type(exc).__name__}: {exc}"
-    _notify_digest()
-    return result
+    return _mutate("forget", lambda backend: backend.forget(target))
 
 
 def auto_add(user_text: str, assistant_text: str) -> None:

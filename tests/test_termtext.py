@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import random
+import re
+import sys
+from pathlib import Path
 
 import pytest
 
+from minx.controls import CONTROL_RE
 from minx.gtk.termtext import TermFilter, TermText
+
+SWIFT_TERMTEXT = Path(__file__).resolve().parent.parent / "macos" / "Sources" / "MinxKit" / "TermText.swift"
 
 
 def render(chunks: list[str]) -> str:
@@ -99,3 +105,20 @@ def test_a_bare_return_before_a_newline_keeps_the_line():
 def test_joiners_survive():
     coder = chr(0x1F469) + chr(0x200D) + chr(0x1F4BB)
     assert render([coder]) == coder
+
+
+def test_one_insert_per_text_operation():
+    inserts: list[str] = []
+    term = TermText(inserts.append, lambda: inserts.append("<clear>"))
+    term.feed("one\ntwo\nthree\r50%\r100%\nend\n")
+    assert inserts == ["one\ntwo\nthree", "<clear>", "50%", "<clear>", "100%\nend\n"]
+
+
+def test_the_macos_filter_strips_the_same_set():
+    # the Swift window cannot import the shared set, so its own spelling is compared with it at every code point
+    source = SWIFT_TERMTEXT.read_text(encoding="utf-8")
+    found = re.search(r'controls = try! NSRegularExpression\(\s*pattern: #"(.*?)"#', source)
+    assert found, "TermText.swift no longer spells its control set where this test reads it"
+    swift = re.compile(re.sub(r"\\x\{([0-9a-fA-F]+)\}", lambda m: f"\\U{int(m.group(1), 16):08x}", found.group(1)))
+    everything = "".join(map(chr, range(sys.maxunicode + 1)))
+    assert swift.sub("", everything) == CONTROL_RE.sub("", everything)

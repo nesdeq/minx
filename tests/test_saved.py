@@ -1,14 +1,24 @@
 """Saved settings: what a live change writes, what the next start applies, and what never reaches the file."""
 
 import json
+import math
 import os
 import stat
 from types import SimpleNamespace
 
+import pytest
+
 from minx import cli, commands, saved
 from minx.core import engine
 from minx.core.conversation import SessionUsage, StatelessState
-from minx.settings import McpServer, Settings
+from minx.settings import (
+    AUTO_COMPACT_RANGE,
+    STALL_NOTICE_RANGE,
+    TEMPERATURE_RANGE,
+    TOP_P_RANGE,
+    McpServer,
+    Settings,
+)
 from minx.tools import usertools
 
 
@@ -197,6 +207,64 @@ def test_every_settings_command_saves_its_change(tmp_path):
     }
 
 
+@pytest.mark.parametrize(
+    ("line", "key", "value"),
+    [
+        ("/verbosity high", "verbosity", "high"),
+        ("/summary detailed", "summary", "detailed"),
+        ("/reasoning on", "show_reasoning", True),
+        ("/system be terse", "instructions", "be terse"),
+        ("/json on", "log_json", True),
+        ("/set top_p 0.5", "top_p", 0.5),
+        ("/set max_output_tokens 256", "max_output_tokens", 256),
+        ("/set service_tier flex", "service_tier", "flex"),
+        ("/set cache_retention in_memory", "cache_retention", "in_memory"),
+        ("/set reasoning_context all_turns", "reasoning_context", "all_turns"),
+        ("/set tool_choice none", "tool_choice", "none"),
+        ("/set web_context high", "web_context_size", "high"),
+        ("/set parallel false", "parallel_tool_calls", False),
+        ("/set stall_notice 2.5", "stall_notice_seconds", 2.5),
+        ("/set auto_compact 0.5", "auto_compact_threshold", 0.5),
+        ("/image model gpt-image-2", "image.model", "gpt-image-2"),
+        ("/image size 1024x1024", "image.size", "1024x1024"),
+        ("/image format webp", "image.output_format", "webp"),
+        ("/image background opaque", "image.background", "opaque"),
+        ("/image fidelity high", "image.input_fidelity", "high"),
+    ],
+)
+def test_each_settings_command_saves_a_value_the_next_start_takes(tmp_path, line, key, value):
+    # a command whose setting lacks a key in saved.py, or whose check refuses what the command accepts, fails here
+    repl = _repl(tmp_path)
+    commands.handle(repl, line)
+    assert _file(repl.saved) == {key: value}
+    _, restarted, problems = _started(tmp_path)
+    assert problems == []
+    assert saved.snapshot(restarted)[key] == value
+
+
+def test_a_bounded_setting_takes_one_range_from_its_switch_set_and_the_file(tmp_path):
+    for flag, key, field, (low, high) in (
+        ("--temperature", "temperature", "temperature", TEMPERATURE_RANGE),
+        ("--top-p", "top_p", "top_p", TOP_P_RANGE),
+        ("--stall-notice", "stall_notice", "stall_notice_seconds", STALL_NOTICE_RANGE),
+        ("--auto-compact", "auto_compact", "auto_compact_threshold", AUTO_COMPACT_RANGE),
+    ):
+        inside = [low] if high is None else [low, high]
+        outside = [math.nextafter(low, -math.inf)] + ([] if high is None else [math.nextafter(high, math.inf)])
+        for value in inside + outside:
+            try:
+                switched = getattr(cli.build_settings(cli.parse_args([f"{flag}={value!r}"])), field) == value
+            except ValueError:
+                switched = False
+            repl = engine.Repl(SimpleNamespace(), Settings(), StatelessState(), SessionUsage())
+            commands.handle(repl, f"/set {key} {value!r}")
+            typed = getattr(repl.settings, field) == value
+            (tmp_path / "settings.json").write_text(json.dumps({field: value}))
+            _, loaded, problems = _started(tmp_path)
+            filed = getattr(loaded, field) == value and not problems
+            assert (switched, typed, filed) == ((value in inside),) * 3, (field, value)
+
+
 def test_a_failed_write_warns_and_the_next_command_saves_it(tmp_path, monkeypatch, capsys):
     repl = _repl(tmp_path)
     write = saved.Saved._write
@@ -283,7 +351,7 @@ def test_a_reset_whose_delete_fails_changes_nothing(tmp_path, monkeypatch, capsy
 
 
 def test_a_write_that_fails_commits_nothing(tmp_path, monkeypatch):
-    # the values changed before the write once, so a later sync could see no change and drop an entry
+    # a failed write keeps the saved entries as the file holds them, or a later sync could see no change and drop one
     store, settings, _ = _started(tmp_path)
     settings.effort = "high"
     store.sync(settings)
@@ -294,10 +362,8 @@ def test_a_write_that_fails_commits_nothing(tmp_path, monkeypatch):
 
     monkeypatch.setattr(saved.Saved, "_write", fail)
     settings.effort = Settings().effort
-    try:
+    with pytest.raises(OSError, match="disk full"):
         store.sync(settings)
-    except OSError:
-        pass
     assert store.values == {"effort": "high"}  # the file still holds it, so the state says so
     monkeypatch.setattr(saved.Saved, "_write", write)
     settings.effort = "high"
@@ -306,13 +372,14 @@ def test_a_write_that_fails_commits_nothing(tmp_path, monkeypatch):
 
 
 def test_the_file_is_synced_before_it_replaces_the_old_one(tmp_path, monkeypatch):
-    synced = []
-    real = os.fsync
-    monkeypatch.setattr(saved.os, "fsync", lambda fd: synced.append(fd) or real(fd))
     store, settings, _ = _started(tmp_path)
+    order = []
+    fsync, replace = os.fsync, os.replace
+    monkeypatch.setattr(os, "fsync", lambda fd: order.append("fsync") or fsync(fd))
+    monkeypatch.setattr(os, "replace", lambda src, dst: order.append("replace") or replace(src, dst))
     settings.stats = True
     store.sync(settings)
-    assert len(synced) == 1
+    assert order == ["fsync", "replace"]  # a crash between the two must not leave an empty file in its place
 
 
 def test_numbers_past_float_range_and_below_the_token_floor_are_skipped(tmp_path):

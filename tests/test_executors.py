@@ -1,6 +1,9 @@
 """Local-work dispatch, the security boundary: gates and their declines, live shell, budgets, atomic patches, MCP shapes."""
 
 import os
+import signal
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -337,6 +340,68 @@ def test_capture_is_bounded_by_the_models_own_limit_not_the_tee(monkeypatch, tmp
     assert whole["output"][0]["stdout"] == "aaaaaaaaaaaaaaaaaaaa\nbbbb\n"
 
 
+def _recording_popen(monkeypatch):
+    """Records every process _run_live starts, so a test can check its group is gone and kill what a failure left."""
+    started = []
+    real = executors.subprocess.Popen
+
+    def popen(*args, **kwargs):
+        proc = real(*args, **kwargs)
+        started.append(proc)
+        return proc
+
+    monkeypatch.setattr(executors.subprocess, "Popen", popen)
+    return started
+
+
+def _kill_all(started):
+    for proc in started:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def test_ctrl_c_kills_the_running_command_and_reports_it(monkeypatch):
+    # the command runs in its own session, outside the terminal's SIGINT, so the kill is the only thing that ends it
+    class _Interrupted(executors.selectors.DefaultSelector):
+        def select(self, timeout=None):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(executors.selectors, "DefaultSelector", _Interrupted)
+    started = _recording_popen(monkeypatch)
+    try:
+        result = executors._run_live("exec sleep 30", None)
+        assert result == ("", "[interrupted by user]\n", {"type": "exit", "exit_code": executors.SIGINT_EXIT}, True)
+        with pytest.raises(ProcessLookupError):
+            os.killpg(started[0].pid, 0)
+    finally:
+        _kill_all(started)
+
+
+def test_a_watch_that_breaks_still_kills_its_command(monkeypatch):
+    started = _recording_popen(monkeypatch)
+
+    def broken(proc, timeout_s, capture_limit):
+        raise RuntimeError("watch bug")
+
+    monkeypatch.setattr(executors, "_watch", broken)
+    try:
+        with pytest.raises(RuntimeError, match="watch bug"):
+            executors._run_live("exec sleep 30", None)
+        with pytest.raises(ProcessLookupError):
+            os.killpg(started[0].pid, 0)
+        assert started[0].stdout.closed and started[0].stderr.closed
+    finally:
+        _kill_all(started)
+
+
+def test_killing_a_command_that_already_ended_raises_nothing():
+    proc = subprocess.Popen([sys.executable, "-c", ""], stdin=subprocess.DEVNULL, start_new_session=True)
+    proc.wait()
+    executors._kill(proc)  # its group is gone; there is nothing to signal
+
+
 def test_interrupted_command_skips_followers(monkeypatch, tmp_path):
     monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
     monkeypatch.setattr(
@@ -588,16 +653,26 @@ def test_interrupt_stubs_keep_the_caller():
     items = [
         {"type": "function_call", "call_id": "f1", "name": "x", "arguments": "{}",
          "caller": caller},
+        {"type": "custom_tool_call", "call_id": "k1", "name": "run_python", "input": "", "caller": caller},
         {"type": "shell_call", "call_id": "s1", "action": {"commands": ["ls"]},
          "caller": caller},
         {"type": "apply_patch_call", "call_id": "a1", "operation": {}, "caller": caller},
         {"type": "function_call", "call_id": "f2", "name": "y", "arguments": "{}"},
     ]
     by = {s["call_id"]: s for s in executors.interrupted_outputs(items)}
-    assert by["f1"]["caller"] == caller
-    assert by["s1"]["caller"] == caller
-    assert by["a1"]["caller"] == caller
+    for call_id in ("f1", "k1", "s1", "a1"):
+        assert by[call_id]["caller"] == caller, call_id
     assert "caller" not in by["f2"]  # a direct call gains nothing
+
+
+def test_a_crashed_program_call_still_answers_with_its_caller(monkeypatch):
+    def crash(item, settings):
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(executors, "_execute", crash)
+    done: list[dict] = []
+    executors.execute_all([SimpleNamespace(type="function_call", call_id="f1", caller=_PROGRAM)], Settings(), done)
+    assert done == [{"type": "function_call_output", "call_id": "f1", "output": "error: RuntimeError: bug", "caller": _PROGRAM}]
 
 
 def test_program_items_are_not_local_work():
@@ -882,6 +957,15 @@ def test_create_file_over_an_existing_file_says_it_replaces_it(monkeypatch, tmp_
     assert approved == {"type": "apply_patch_call_output", "call_id": "p1", "status": "completed", "output": note}
     assert target.read_text() == "new\n"
     assert note in capsys.readouterr().out
+
+
+def test_an_empty_diff_is_reviewed_as_one_and_only_a_delete_says_delete(monkeypatch, tmp_path):
+    shown = []
+    monkeypatch.setattr(ui, "show_block", lambda body, title: shown.append(body))
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: False)
+    for op_type in ("create_file", "update_file", "delete_file"):
+        executors._apply_patch_call(_patch_item(op_type, tmp_path / "f.txt"), Settings())
+    assert shown == ["(empty diff)", "(empty diff)", "(no diff: delete)"]
 
 
 def test_a_delete_through_a_symlink_is_asked_about_the_link_not_its_target(monkeypatch, tmp_path):

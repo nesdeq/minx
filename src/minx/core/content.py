@@ -1,11 +1,16 @@
-"""Files crossing the API boundary: attachments in, generated images out."""
+"""Files: attachments in and generated images out across the API boundary, and the safe-name and write primitives every module shares."""
 
 from __future__ import annotations
 
 import base64
+import contextlib
 import mimetypes
 import os
+import stat
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
+from typing import BinaryIO
 
 # the image types the API takes, typed here since mimetypes knows no webp before Python 3.11
 IMAGE_TYPES = {
@@ -20,6 +25,11 @@ IMAGE_SUFFIXES = tuple(IMAGE_TYPES)
 # the API's raw-size bounds (it bills the file, not the base64): 50 MB a document; 512 MB of images is per request, so one image is checked here and the API judges the sum
 ATTACHMENT_LIMIT_BYTES = 50_000_000
 IMAGE_LIMIT_BYTES = 512_000_000
+
+# what open() asks the kernel for when creating a file, before the umask applies
+OPEN_CREATION_MODE = (
+    stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IWGRP | stat.S_IROTH | stat.S_IWOTH
+)
 
 
 def safe_name(name: str, fallback: str) -> str:
@@ -39,13 +49,47 @@ def name_max(directory: Path) -> int | None:
         return None
 
 
-def unclaimed(path: Path) -> Path:
-    """The path itself, or its first numbered sibling when it is already taken."""
+def claim(path: Path, mode: int = OPEN_CREATION_MODE) -> tuple[Path, int]:
+    """Creates a new file at path, or at its first numbered sibling nothing holds, exclusively; returns where, and a descriptor open for writing."""
     candidate, n = path, 1
-    while candidate.exists():
-        n += 1
-        candidate = path.with_name(f"{path.stem}-{n}{path.suffix}")
-    return candidate
+    while True:
+        try:
+            return candidate, os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+        except FileExistsError:  # a file, a directory or a dangling link holds the name; it stays as it is
+            n += 1
+            candidate = path.with_name(f"{path.stem}-{n}{path.suffix}")
+
+
+@contextlib.contextmanager
+def created(path: Path, mode: int = OPEN_CREATION_MODE) -> Iterator[tuple[Path, BinaryIO]]:
+    """claim as a binary handle; a block that fails, Ctrl+C included, removes the file, so a truncated one never passes for the whole."""
+    path, fd = claim(path, mode)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            yield path, fh
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
+def write_atomic(path: Path, text: str, mode: int | None = None) -> None:
+    """Replaces path whole through a synced temp file beside it, given mode or mkstemp's owner-only one from the first byte; a failure leaves the old file and no temp."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        # newline="" writes the text's own line endings, so a CRLF file stays CRLF
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())  # a crash between write and rename must not leave an empty file in its place
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def encode_attachment(path: str | Path) -> dict:
@@ -80,18 +124,10 @@ def user_message(text: str, attachments: list[dict]) -> dict:
 
 
 def save_image(b64: str, out_dir: Path, stem: str, output_format: str) -> Path:
-    """Writes one base64 image under out_dir on a name nothing holds yet, removing it if the write fails; the API-supplied stem reduces to a safe leaf, and bad base64 raises ValueError before a byte lands."""
+    """Writes one base64 image under out_dir on a name nothing holds yet; the API-supplied stem reduces to a safe leaf, and bad base64 raises ValueError before a byte lands."""
     stem = safe_name(stem, "image")
     data = base64.b64decode(b64, validate=True)
     out_dir.mkdir(parents=True, exist_ok=True)
-    path = unclaimed(out_dir / f"{stem}.{output_format}")
-    created = False
-    try:
-        with path.open("xb") as fh:  # exclusive: a file that appeared since the name was chosen stays untouched
-            created = True
-            fh.write(data)
-    except BaseException:
-        if created:
-            path.unlink(missing_ok=True)  # a truncated image would pass for the whole one
-        raise
+    with created(out_dir / f"{stem}.{output_format}") as (path, fh):
+        fh.write(data)
     return path

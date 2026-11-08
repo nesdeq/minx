@@ -65,7 +65,7 @@ class Mem0Memory:
             from mem0 import Memory as Mem0
         except ImportError as exc:
             raise MemoryBackendError(
-                "the mem0 backend needs the mem0ai package: pip install mem0ai"
+                f"mem0 could not be imported ({type(exc).__name__}: {exc}); ./install.sh rebuilds the venv"
             ) from exc
         self.user_id = user_id or getpass.getuser()
         # embedded Qdrant has no payload indexes; mem0 says so on every open

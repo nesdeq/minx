@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 import json
 import os
 import stat
@@ -163,7 +164,7 @@ def approval(name: str, arguments: str) -> str | None:
     rule = _APPROVALS.get(name)
     if rule is None:
         return None
-    args = _arguments(arguments)
+    args = parse_arguments(arguments)
     if isinstance(args, str):
         return None  # nothing runs: call_function answers the malformed arguments
     try:
@@ -184,18 +185,16 @@ def _read_file(args: dict) -> str:
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError("not a regular file; directories, devices, pipes and sockets are not read")
-        with open(fd, encoding="utf-8", closefd=False) as fh:
-            text = fh.read()
+        start, end = args.get("start_line"), args.get("end_line")
+        # clamp to the 1-based contract: a zero or negative bound must not index from the end like a bare slice
+        lo = max(1, start) - 1 if start is not None else 0
+        hi = end if end is not None and end >= 0 else None
+        # binary lines end at \n alone, as grep -n and apply_patch count them; iteration stops at the range's end, and only its lines are decoded
+        with open(fd, "rb", closefd=False) as fh:
+            text = "".join(line.decode("utf-8") for line in itertools.islice(fh, lo, hi))
     finally:
         os.close(fd)  # the one owner of the descriptor, so it closes once on every path
-    start, end = args.get("start_line"), args.get("end_line")
-    if start is None and end is None:
-        return text
-    lines = text.splitlines(keepends=True)
-    # clamp to the 1-based contract: a zero or negative bound must not index from the end like a bare slice
-    lo = max(1, start) - 1 if start is not None else 0
-    hi = end if end is not None and end >= 0 else len(lines)
-    return "".join(lines[lo:hi])
+    return text.replace("\r\n", "\n")  # a CRLF reads as LF; a lone CR inside a line stays
 
 
 def _list_dir(args: dict) -> str:
@@ -240,13 +239,19 @@ EPHEMERAL_TOOLS = frozenset(
 )
 
 
-def _arguments(arguments: str) -> dict | str:
-    """A call's arguments as a dict, or the error text that tells the model why they are not one."""
+def function_names() -> frozenset[str]:
+    """Every function tool name this module answers, as the handler table holds it now."""
+    return frozenset(_HANDLERS)
+
+
+def parse_arguments(arguments: str) -> dict | str:
+    """A function call's arguments as a dict, or the error text that tells the model why they are not one."""
     try:
         args = json.loads(arguments or "{}")
     except json.JSONDecodeError as exc:
         return f"error: arguments were not valid JSON: {exc}"
     except RecursionError:
+        # json recurses per nesting level with per-interpreter headroom; the model gets feedback either way
         return "error: arguments are nested too deeply to parse"
     if not isinstance(args, dict):
         return "error: arguments must be a JSON object"
@@ -255,7 +260,7 @@ def _arguments(arguments: str) -> dict | str:
 
 def call_function(name: str, arguments: str) -> str:
     """Runs one function call; errors return as strings the model can react to."""
-    args = _arguments(arguments)
+    args = parse_arguments(arguments)
     if isinstance(args, str):
         return args
     handler = _HANDLERS.get(name)

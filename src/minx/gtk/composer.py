@@ -28,7 +28,6 @@ class Composer(Gtk.Box):
         self._composing = False
         self._history: list[str] = []
         self._cursor: int | None = None
-        self._draft = ""
         self._chips = Adw.WrapBox(child_spacing=6, line_spacing=6, visible=False)
         self.append(self._chips)
 
@@ -174,14 +173,13 @@ class Composer(Gtk.Box):
         if self._cursor is None:
             if not self._history:
                 return False
-            self._draft = self.text
             self._cursor = len(self._history)
         target = self._cursor + step
         if target < 0:
             return True
         if target >= len(self._history):
             self._cursor = None
-            self._buffer.set_text(self._draft)
+            self._buffer.set_text("")  # only an empty field starts a walk, so its end empties the field again
         else:
             self._cursor = target
             self._buffer.set_text(self._history[target])

@@ -15,8 +15,10 @@ dependencies = [
     "httpx2>=2.13.0",
     # RSS/Atom parsing for the fetch_news tool, whose stream-only parse is verified against 6.0.14
     "feedparser>=6.0.14",
-    # extras: fastembed for BM25; nlp: spaCy (install.sh fetches en_core_web_sm); capped, since minx reaches its history db and capabilities as 2.1.0 has them
-    "mem0ai[extras,nlp]>=2.1.0,<2.2",
+    # nlp: spaCy (install.sh fetches en_core_web_sm); capped, since minx reaches its history db and capabilities as 2.1.0 has them
+    "mem0ai[nlp]>=2.1.0,<2.2",
+    # mem0's Qdrant store loads it for the BM25 search minx requires; mem0 lists it only in its extras bundle, which also pulls torch, langchain and cloud SDKs minx never loads
+    "fastembed>=0.8.1",
     # the GTK window renders replies with it, verified against 4.2.0; PyGObject and GTK come from the system, see README
     "markdown-it-py>=4.2.0",
 ]
@@ -63,11 +65,10 @@ ignore = [
     # tool handlers return "error: ..." strings the model reacts to; a bare `except Exception` there is the design
     "BLE001",
     "TRY003",  # the message belongs at the raise site, not in a new class
-    "TRY300",  # a return in try reads better than an else here
     "PLR0911", "PLR0912", "PLR0915",  # dispatchers branch once per case, by design
     "PLR2004",  # inline literals; the numbers that matter are named already
     "E501",    # line length is not enforced; comments carry reasoning
-    "S404", "S602", "S603", "S607",  # running a shell is what the shell tool is
+    "S602", "S603",  # running a shell is what the shell tool is
     "S110",    # best-effort cleanup on a path that must not raise
     "PERF203",  # try/except in a loop is how per-item failures stay isolated
     "PLW0603",  # module singletons (the backend, the ui cursor state) are the design
@@ -83,7 +84,6 @@ ignore = [
 ]
 "src/minx/gtk/*" = [
     "S101",     # asserts state the type checker cannot see through gi's objects
-    "PLR0913",  # the panel and the row helpers take one argument per control
 ]
 "tests/*" = [
     "S101",  # asserts are what a test is

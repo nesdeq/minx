@@ -5,6 +5,7 @@ import stat
 from types import SimpleNamespace
 
 import httpx2
+import pytest
 from openai import APIError, APIStatusError
 
 from minx import commands, memory
@@ -50,15 +51,13 @@ def _repl(state=None):
 class _FakeBackend:
     def __init__(self):
         self.saved = []
+        self.forgotten = []
 
     def digest(self):
         return "- reloaded fact"
 
     def search(self, query, max_results):
         return [f"hit {query}"]
-
-    def recent(self, max_results):
-        return ["newest"]
 
     def save(self, text, core, replaces=None):
         self.saved.append((text, core, replaces))
@@ -68,6 +67,7 @@ class _FakeBackend:
         return ["one"]
 
     def forget(self, target):
+        self.forgotten.append(target)
         return "deleted 1 memory"
 
 
@@ -91,13 +91,35 @@ def test_os_errors_are_reported_not_raised(capsys):
     assert repl.attachments == []
 
 
-def test_unknown_home_directory_is_reported_not_raised(capsys):
+def test_unknown_home_directory_is_reported_not_raised(tmp_path, capsys):
     # Path.expanduser raises RuntimeError for an unknown ~user, outside the usual clauses; a typo must not end the session
-    repl = _repl()
-    repl.transcript = [("minx", "a reply")]  # so /save reaches the path
+    repl = _saving_repl(tmp_path)  # a reply for /save, and an output folder that is not the real one
     for line in ("/attach ~nosuchuser123456xyz/x.png", "/save ~nosuchuser123456xyz/t.txt"):
         assert commands.handle(repl, line) is True
-    assert "✗" in capsys.readouterr().out
+    assert sum(line.startswith("✗") for line in capsys.readouterr().out.splitlines()) == 2  # each one reported
+
+
+def test_an_api_error_or_ctrl_c_inside_a_command_reports_and_keeps_the_session(capsys):
+    # the REPL's own net catches Exception only, so a Ctrl+C that left handle would end the session
+    request = httpx2.Request("POST", "https://api.openai.com/v1/responses/input_tokens")
+    synced = []
+    for raised, said in (
+        (APIError("boom", request, body=None), "✗ API error: boom"),
+        (KeyboardInterrupt(), "! command interrupted"),
+    ):
+        def count(raised=raised, **_request):
+            raise raised
+
+        repl = _repl()
+        repl.client = SimpleNamespace(responses=SimpleNamespace(input_tokens=SimpleNamespace(count=count)))
+        repl.saved = SimpleNamespace(sync=synced.append)
+        try:
+            kept = commands.handle(repl, "/tokens")
+        except KeyboardInterrupt:
+            pytest.fail("a Ctrl+C inside a command left handle")
+        assert kept is True
+        assert said in capsys.readouterr().out
+    assert len(synced) == 2  # settings still sync after a command that failed
 
 
 def test_set_refuses_nonfinite_and_out_of_range_numbers(capsys):
@@ -250,6 +272,22 @@ def test_set_rejects_bad_values(capsys):
     assert len(_warnings(capsys.readouterr().out)) == 8  # every one warned, once
 
 
+def test_set_clears_only_where_off_does_and_takes_default_as_a_service_tier(capsys):
+    repl = _repl()
+    s = repl.settings
+    commands.handle(repl, "/set service_tier default")
+    assert s.service_tier == "default"  # a real tier, not a clearing word
+    commands.handle(repl, "/set service_tier off")
+    assert s.service_tier is None
+    commands.handle(repl, "/set web_context low")
+    commands.handle(repl, "/set web_context off")
+    assert s.web_context_size is None
+    for line in ("/set tool_choice off", "/set cache_retention off"):
+        commands.handle(repl, line)
+    assert s.tool_choice == "auto" and s.cache_retention == "24h"  # neither has an unset state
+    assert len(_warnings(capsys.readouterr().out)) == 2
+
+
 def test_set_warns_when_sampling_is_not_sent(capsys):
     repl = _repl()  # default effort xhigh: temperature will not be sent
     commands.handle(repl, "/set temperature 0.5")
@@ -288,7 +326,7 @@ def test_tool_rm_unknown_usertool_warns(capsys):
 
 
 def test_tool_takes_only_on_or_off(capsys):
-    # anything but "off" once meant on
+    # a /tool state other than on or off, or an extra word, is a usage error
     repl = _repl()
     before = set(repl.settings.enabled_tools)
     for line in ("/tool code_interpreter maybe", "/tool shell off now"):
@@ -374,6 +412,19 @@ def test_mcp_rm_of_an_unknown_label_warns(capsys):
     assert "! no MCP server labeled 'ghost'" in capsys.readouterr().out
 
 
+def test_bare_mcp_lists_the_servers(capsys):
+    repl = _repl()
+    commands.handle(repl, "/mcp")
+    assert "no MCP servers configured" in capsys.readouterr().out
+    commands.handle(repl, "/mcp add lab https://x approve never")
+    commands.handle(repl, "/mcp add docs https://d approve maybe")
+    out = capsys.readouterr().out
+    assert "! ignored: approve" in out and "! ignored: maybe" in out  # a policy outside the vocabulary is no policy
+    commands.handle(repl, "/mcp")
+    out = capsys.readouterr().out
+    assert "lab  https://x  approval=never" in out and "docs  https://d  approval=always" in out
+
+
 def test_files_store_attaches():
     repl = _repl()
     commands.handle(repl, "/files store vs_9")
@@ -391,8 +442,6 @@ def test_set_max_output_tokens_holds_the_apis_floor(capsys):
 
 
 def test_range_messages_say_the_range():
-    import pytest
-
     from minx.settings import bounded_float
 
     with pytest.raises(ValueError, match="from 0 to 2"):
@@ -474,11 +523,26 @@ def test_a_core_save_says_the_digest_changed_only_when_it_did(monkeypatch, capsy
         memory.set_digest_listener(None)
 
 
-def test_remember_routes_to_add(monkeypatch):
+def test_remember_routes_to_add(monkeypatch, capsys):
     fake = _FakeBackend()
     monkeypatch.setattr(memory, "_backend", fake)
     commands.handle(_repl(), "/remember drinks mate")
     assert fake.saved == [("drinks mate", False, None)]
+    commands.handle(_repl(), "/remember")
+    assert "usage: /remember <text>" in capsys.readouterr().out
+    assert len(fake.saved) == 1
+
+
+def test_memory_forget_reaches_the_backend_and_bare_memory_shows_status(monkeypatch, capsys):
+    fake = _FakeBackend()
+    monkeypatch.setattr(memory, "_backend", fake)
+    repl = _repl()
+    commands.handle(repl, "/memory forget id:abc")
+    assert fake.forgotten == ["id:abc"] and fake.saved == []
+    assert "deleted 1 memory" in capsys.readouterr().out
+    commands.handle(repl, "/memory")
+    out = capsys.readouterr().out
+    assert "digest: empty" in out and "usage: /memory list" in out
 
 
 # -- misc ---------------------------------------------------------------------
@@ -583,7 +647,8 @@ def test_save_with_no_reply_yet_warns(tmp_path, capsys):
     assert not (tmp_path / "out").exists()
 
 
-def test_save_falls_back_to_a_timestamp_when_naming_fails(tmp_path, capsys):
+def test_save_falls_back_to_a_timestamp_when_naming_fails(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(commands, "_stamp", lambda: "20261107-120000")
     request = httpx2.Request("POST", "https://api.openai.com/v1/responses")
     for client in (
         _NamingClient(error=APIError("boom", request, body=None)),
@@ -593,22 +658,26 @@ def test_save_falls_back_to_a_timestamp_when_naming_fails(tmp_path, capsys):
         commands.handle(repl, "/save")
         assert "could not name the reply" in capsys.readouterr().out
     saved = sorted((tmp_path / "out").glob("reply-*.md"))
-    assert saved and all(p.read_text() == "the last reply\n" for p in saved)
+    assert [p.name for p in saved] == ["reply-20261107-120000-2.md", "reply-20261107-120000.md"]
+    assert all(p.read_text() == "the last reply\n" for p in saved)
 
 
-def test_save_all_writes_the_whole_transcript_stamped_and_private(tmp_path, capsys):
+def test_save_all_writes_the_whole_transcript_stamped_and_private(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(commands, "_stamp", lambda: "20261107-120000")
     repl = _saving_repl(tmp_path)
     commands.handle(repl, "/save all")
     saved = list((tmp_path / "out").glob("transcript-*.md"))
-    assert len(saved) == 1
+    assert [p.name for p in saved] == ["transcript-20261107-120000.md"]
     body = saved[0].read_text()
     assert body == "## you\n\nq1\n\n## minx\n\nfirst\n\n## you\n\nq2\n\n## minx\n\nthe last reply\n\n"
     mode = saved[0].stat().st_mode & 0o777
     assert mode & stat.S_IRUSR and not mode & (stat.S_IRWXG | stat.S_IRWXO)  # owner only
     assert repl.client.sent == {}  # the transcript is never sent for naming
     assert str(saved[0]) in capsys.readouterr().out
-    commands.handle(repl, "/save all")  # a second save inside the same second
-    assert len(list((tmp_path / "out").glob("transcript-*.md"))) == 2
+    commands.handle(repl, "/save all")  # a second save under the same stamp
+    assert sorted(p.name for p in (tmp_path / "out").glob("transcript-*.md")) == [
+        "transcript-20261107-120000-2.md", "transcript-20261107-120000.md",
+    ]
 
 
 def test_save_all_with_no_transcript_warns(tmp_path, capsys):
@@ -815,7 +884,6 @@ def test_tokens_forwards_only_what_the_endpoint_accepts(capsys):
     repl.client = _CountingClient()
     commands.handle(repl, "/tokens")
     sent = repl.client.sent
-    assert set(sent) <= set(commands._COUNT_KEYS)
     for refused in ("store", "stream", "prompt_cache_key", "prompt_cache_retention", "include"):
         assert refused not in sent
     # the endpoint demands input, a chain id, or a prompt; stateless has no chain

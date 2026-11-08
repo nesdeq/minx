@@ -87,6 +87,36 @@ def test_records_append_one_json_object_per_line(tmp_path):
     assert all(r["ts"] for r in records)
 
 
+class _Response:
+    """A completed response that records each dump asked of it."""
+
+    status = "completed"
+    output: tuple = ()
+    usage = None
+
+    def __init__(self):
+        self.dumped = []
+
+    def model_dump(self, **kwargs):
+        self.dumped.append(kwargs)
+        return {"status": "completed"}
+
+
+def test_a_turn_dumps_its_response_into_the_log_and_only_while_logging(tmp_path):
+    for log_json in (False, True):
+        response = _Response()
+        repl = _repl(tmp_path, log_json=log_json, stall_notice_seconds=0)
+        replies = [SimpleNamespace(type="response.completed", response=response)]
+        repl.client = SimpleNamespace(responses=SimpleNamespace(create=lambda replies=replies, **request: replies))
+        assert engine.run_turn(repl, [{"role": "user", "content": "hi"}]) is True
+        if log_json:
+            assert [r["kind"] for r in _records(repl)] == ["request", "response"]
+            assert _records(repl)[1]["payload"] == {"status": "completed"}
+            assert response.dumped == [{"mode": "json", "exclude_none": True, "warnings": False}]
+        else:
+            assert response.dumped == [] and repl.log_path is None  # nothing built for a log nobody keeps
+
+
 def test_a_payload_json_cannot_encode_still_lands(tmp_path):
     # default=str: a stray SDK object must not take the turn down with a TypeError from the logger
     repl = _repl(tmp_path, log_json=True)

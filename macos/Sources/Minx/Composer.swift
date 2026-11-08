@@ -2,13 +2,12 @@ import AppKit
 import MinxKit
 import SwiftUI
 
-/// What the composer holds between keystrokes: the draft and the walk through past input.
+/// What the composer holds between keystrokes: the text being written and the walk through past input.
 @MainActor
 final class ComposerState: ObservableObject {
     @Published var text = ""
     @Published var history: [String] = []
     var cursor: Int?
-    var draft = ""
 }
 
 /// The message box: Return sends, Shift+Return breaks the line, Up and Down walk past input.
@@ -122,11 +121,10 @@ struct Composer: View {
         (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() ?? false
     }
 
-    /// Up and Down walk past input, the draft coming back at the end; only an empty field starts.
+    /// Up and Down walk past input; only an empty field starts a walk, so walking off its end empties the field again.
     private func walk(_ step: Int) -> Bool {
         if input.cursor == nil {
             guard step < 0, input.text.isEmpty, !input.history.isEmpty else { return false }
-            input.draft = input.text
             input.cursor = input.history.count
         }
         guard let position = input.cursor else { return false }
@@ -134,7 +132,7 @@ struct Composer: View {
         if target < 0 { return true }
         if target >= input.history.count {
             input.cursor = nil
-            input.text = input.draft
+            input.text = ""
         } else {
             input.cursor = target
             input.text = input.history[target]

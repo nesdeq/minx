@@ -79,12 +79,12 @@ call sent to the background, rides with `shell`.
 
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
-| `--out-dir` | path | `<memory-dir>/output/<yyyymmdd>` | Everything minx produces goes here instead of the day's folder: images, downloads, job logs, wire logs, saved replies, and whatever shell commands, Python, user tools and patches write by a relative path, since they run in it. Taken verbatim. | |
+| `--out-dir` | path | `<memory-dir>/output/<yyyymmdd>` | Everything minx produces goes here instead of the day's folder: images, downloads, job logs, wire logs, saved replies, and whatever shell commands, Python, user tools and patches write by a relative path, since they run in it. Taken as given; a relative path is made absolute against the directory minx starts in, as is `--memory-dir`'s. | |
 | `--memory-dir` | path | `~/.minx` | What minx keeps between sessions: the Qdrant store, mem0's history database and its own folder, user tools, the input history, `settings.json`, and the output root. A running minx holds the `lock` file in it, so a second one on the same directory stops at startup with exit 2. | |
 | `--memory-user` | id | OS user | mem0 `user_id`. | |
 | `--stats` | flag | off | Per-turn token and cost line. | `/stats` |
 | `--log-json` | flag | off | Logs requests and responses as JSONL under the output folder, readable by you alone. | `/json` |
-| `--no-color` | flag | color on a tty | Drops ANSI color and width-aware wrapping. Inert in the window, which renders replies itself. | |
+| `--no-color` | flag | color on a tty | Drops ANSI color, width-aware wrapping and the markdown rendering: the reply prints as the raw markdown the model wrote, control bytes and citation tokens still stripped. `NO_COLOR` and output that is not a terminal do the same. Inert in the window, which renders replies itself. | |
 
 ## Approval
 
@@ -95,9 +95,9 @@ call sent to the background, rides with `shell`.
 
 ## Launch-only versus live
 
-29 of the 41 switches also have a slash command, since a one-shot `--prompt`
-run has no REPL to type into. The 12 that exist only here, because they shape
-startup or the process itself:
+Every setting a slash command changes also has a switch, since a one-shot
+`--prompt` run has no REPL to type into: 29 of the 41 switches. The other 12
+are settable only at launch:
 
 `--cli`, `--version`, `--prompt`, `--allow-domain`, `--block-domain`,
 `--ci-memory`, `--out-dir`, `--memory-dir`, `--memory-user`, `--no-usertools`,

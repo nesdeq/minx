@@ -24,6 +24,29 @@ def test_read_file_zero_and_negative_start_clamp_to_top(tmp_path):
     assert _read(tmp_path, 2, -1) == "L2\nL3\nL4\nL5\n"  # negative end clamps to EOF
 
 
+def _read_bytes(tmp_path, data, start="null", end="null"):
+    p = tmp_path / "f.txt"
+    p.write_bytes(data)
+    return bt.call_function("read_file", f'{{"path": "{p}", "start_line": {start}, "end_line": {end}}}')
+
+
+def test_read_file_numbers_lines_as_grep_and_apply_patch_do(tmp_path):
+    # the model takes line numbers from grep -n and sed -n, which end a line at \n alone
+    assert _read_bytes(tmp_path, b"int a;\n\x0c\nint b;\nint c;\n", 4, 4) == "int c;\n"
+    progress = b"start\n10%\r20%\r30%\ndone\n"
+    assert _read_bytes(tmp_path, progress, 3, 3) == "done\n"
+    assert _read_bytes(tmp_path, progress, 2, 2) == "10%\r20%\r30%\n"  # a lone CR inside a line stays
+    assert _read_bytes(tmp_path, "a\nb c\x85d\nd\n".encode(), 3, 3) == "d\n"
+    assert _read_bytes(tmp_path, b"a\r\nb\r\nc", 2, 3) == "b\nc"  # a CRLF reads as LF; the unterminated last line stays so
+    assert _read_bytes(tmp_path, b"a\r\nb\r\nc") == "a\nb\nc"
+
+
+def test_a_range_read_stops_at_its_last_line(tmp_path):
+    # read lazily, a range never decodes what lies past it
+    assert _read_bytes(tmp_path, b"one\ntwo\n\xff\xfe not text\n", 1, 2) == "one\ntwo\n"
+    assert _read_bytes(tmp_path, b"one\ntwo\n\xff\xfe not text\n").startswith("error: UnicodeDecodeError")
+
+
 def test_relative_paths_resolve_against_the_output_folder(tmp_path, monkeypatch):
     # the model's shell runs in the output folder, so a relative path names the same file here; an absolute one stands
     monkeypatch.setattr(bt, "_workdir", tmp_path / "out")
@@ -119,6 +142,16 @@ def test_arith_imports_nothing_of_minx():
 def test_arguments_that_are_not_an_object_answer_as_errors():
     assert bt.call_function("get_local_time", "[1]") == "error: arguments must be a JSON object"
     assert bt.call_function("get_local_time", "[" * 100_000) == "error: arguments are nested too deeply to parse"
+    assert bt.call_function("get_local_time", "not json").startswith("error: arguments were not valid JSON")
+
+
+def test_a_function_minx_does_not_have_answers_as_an_error():
+    assert bt.call_function("nope", "{}") == "error: unknown function 'nope'"
+
+
+def test_a_gate_asks_nothing_about_arguments_that_will_not_parse():
+    # nothing runs, and call_function answers the model; a question here would ask the user about a call that only errors
+    assert bt.approval("read_file", "not json") is None
 
 
 def test_read_file_refuses_what_is_not_a_regular_file(tmp_path):
@@ -202,6 +235,18 @@ def test_calc_reports_a_spawn_failure(monkeypatch):
     monkeypatch.setattr(bt.subprocess, "run", boom)
     out = bt._calc({"expression": "1+1"})
     assert out.startswith("error:") and "could not be run" in out
+
+
+def test_run_python_reports_a_script_that_cannot_start(monkeypatch, tmp_path):
+    monkeypatch.setattr(bt, "_workdir", tmp_path)
+    out = bt.run_python("print(1)\0")  # the source rides argv, where a NUL fails at spawn
+    assert out.startswith("error: the script could not be run: ValueError")
+
+    def boom(*args, **kwargs):
+        raise OSError("Argument list too long")
+
+    monkeypatch.setattr(bt.subprocess, "run", boom)
+    assert bt.run_python("print(1)") == "error: the script could not be run: OSError: Argument list too long"
 
 
 def test_run_python_passes_no_deadline(monkeypatch):

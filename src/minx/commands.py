@@ -15,6 +15,7 @@ from openai import APIError, APIStatusError
 from minx import memory, saved, ui
 from minx.core import content, engine, stores
 from minx.settings import (
+    AUTO_COMPACT_RANGE,
     CACHE_RETENTIONS,
     EFFORTS,
     IMAGE_BACKGROUNDS,
@@ -22,13 +23,17 @@ from minx.settings import (
     IMAGE_FORMATS,
     IMAGE_QUALITIES,
     IMAGE_SIZES,
+    MCP_APPROVALS,
     MODEL_DATA_VERIFIED,
     REASONING_CONTEXTS,
     SEARCH_CONTEXT_SIZES,
     SERVICE_TIERS,
+    STALL_NOTICE_RANGE,
     SUMMARIES,
+    TEMPERATURE_RANGE,
     TOOL_CHOICES,
     TOOL_KEYS,
+    TOP_P_RANGE,
     VERBOSITIES,
     McpServer,
     bounded_float,
@@ -70,14 +75,14 @@ _FILENAME_FORMAT = {
 }
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 
-HELP = """\
+HELP = f"""\
 /help                       this text
 /exit, /quit                leave (Ctrl+D works too)
 /new                        reset the conversation thread
 /model [id]                 show or switch the model
-/effort [none|minimal|low|medium|high|xhigh|max|off]  reasoning effort (off = model default)
-/verbosity [low|medium|high|off]     text verbosity
-/summary [auto|concise|detailed]     reasoning summary style
+/effort [{'|'.join(EFFORTS)}|off]  reasoning effort (off = model default)
+/verbosity [{'|'.join(VERBOSITIES)}|off]     text verbosity
+/summary [{'|'.join(SUMMARIES)}]     reasoning summary style
 /reasoning [on|off]         show or hide reasoning summaries
 /system [text]              show or replace the system instructions
 /tools                      list tool groups, user tools, and their status
@@ -85,7 +90,7 @@ HELP = """\
 /tool rm <name>             delete a model-created user tool
 /image [key value]          image tool settings (model size quality format
                             background fidelity)
-/mcp [add <label> <url> [auth <token>] [approve always|never] | rm <label>]
+/mcp [add <label> <url> [auth <token>] [approve {'|'.join(MCP_APPROVALS)}] | rm <label>]
                             manage remote MCP servers; bare /mcp lists them
 /files [add <path> | store <id>]  vector stores for file_search; bare /files
                             lists attached store ids
@@ -107,7 +112,7 @@ HELP = """\
 /compact                    compact the conversation history
 /stats [on|off]             show or hide the per-turn token/cost line
 /usage                      session totals (memory's own mem0 calls not included)
-/id                         state, response ids, cache key
+/id                         state, cache key, cache retention
 /json [on|off]              JSONL request/response logging
 /save [name]                write the last reply to the output folder as
                             <title>.md, titled by the model; a name puts it
@@ -207,21 +212,31 @@ def _model(repl, arg: str):
     ui.status(f"model = {arg}{note}")
 
 
-def _choice_setter(attr: str, choices: tuple, clearable: bool = True):
+def _choose(settings, attr: str, value: str, choices: tuple, clear: tuple[str, ...]) -> bool:
+    """Sets attr to a word from its vocabulary, or None for a clearing word; any other word warns and changes nothing, returning False."""
+    if value in clear:
+        setattr(settings, attr, None)
+        return True
+    if value not in choices:
+        ui.warn(f"expected one of {', '.join(choices)}")
+        return False
+    setattr(settings, attr, value)
+    return True
+
+
+def _warn_narrow(field: str, value: str | None) -> None:
+    note = narrow_value_note(field, value)
+    if note:
+        ui.warn(note)
+
+
+def _choice_setter(attr: str, choices: tuple, clear: tuple[str, ...] = ("off", "default")):
     def setter(repl, arg: str):
         if not arg:
             ui.info(f"{attr}: {getattr(repl.settings, attr)}")
-        elif clearable and arg in ("off", "default"):
-            setattr(repl.settings, attr, None)
-            ui.status(f"{attr} cleared (model default)")
-        elif arg in choices:
-            setattr(repl.settings, attr, arg)
-            ui.status(f"{attr} = {arg}")
-            note = narrow_value_note(attr, arg)
-            if note:
-                ui.warn(note)
-        else:
-            ui.warn(f"expected one of {', '.join(choices)}")
+        elif _choose(repl.settings, attr, arg, choices, clear):
+            ui.status(f"{attr} cleared (model default)" if arg in clear else f"{attr} = {arg}")
+            _warn_narrow(attr, getattr(repl.settings, attr))
 
     return setter
 
@@ -339,7 +354,7 @@ def _mcp(repl, arg: str):
                 match options:
                     case ["auth", token, *rest]:
                         server.authorization = token
-                    case ["approve", ("always" | "never") as policy, *rest]:
+                    case ["approve", policy, *rest] if policy in MCP_APPROVALS:
                         server.require_approval = policy
                     case [ignored, *rest]:
                         ui.warn(f"ignored: {ignored}")
@@ -363,7 +378,7 @@ def _mcp(repl, arg: str):
             if not repl.settings.mcp_servers:
                 ui.info("  no MCP servers configured")
         case _:
-            ui.warn("usage: /mcp add <label> <url> [auth <token>] [approve always|never] | /mcp rm <label>")
+            ui.warn(f"usage: /mcp add <label> <url> [auth <token>] [approve {'|'.join(MCP_APPROVALS)}] | /mcp rm <label>")
 
 
 def _files(repl, arg: str):
@@ -419,6 +434,16 @@ def _reset(repl) -> None:
     ui.status(f"settings back to the built-in defaults, {file_note}; memory, user tools and this thread are kept")
 
 
+# the /set keys that take a word: the attribute each sets, its vocabulary, and the words that clear it ("default" is a service tier)
+_SET_CHOICES: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {
+    "service_tier": ("service_tier", SERVICE_TIERS, ("off",)),
+    "cache_retention": ("cache_retention", CACHE_RETENTIONS, ()),
+    "reasoning_context": ("reasoning_context", REASONING_CONTEXTS, ("off",)),
+    "tool_choice": ("tool_choice", TOOL_CHOICES, ()),
+    "web_context": ("web_context_size", SEARCH_CONTEXT_SIZES, ("off",)),
+}
+
+
 def _set(repl, arg: str):
     if arg == "reset":
         _reset(repl)
@@ -431,49 +456,20 @@ def _set(repl, arg: str):
     s = repl.settings
     try:
         if key == "temperature":
-            s.temperature = None if value == "off" else bounded_float(float(value), 0.0, 2.0, key)
+            s.temperature = None if value == "off" else bounded_float(float(value), *TEMPERATURE_RANGE, key)
             if s.temperature is not None and not s.sampling_allowed():
                 ui.warn("temperature is sent only at reasoning effort none; /effort none sends it")
         elif key == "top_p":
-            s.top_p = None if value == "off" else bounded_float(float(value), 0.0, 1.0, key)
+            s.top_p = None if value == "off" else bounded_float(float(value), *TOP_P_RANGE, key)
             if s.top_p is not None and not s.sampling_allowed():
                 ui.warn("top_p is sent only at reasoning effort none; /effort none sends it")
         elif key == "max_output_tokens":
             s.max_output_tokens = None if value == "off" else output_tokens(int(value), key)
-        elif key == "service_tier":
-            if value not in SERVICE_TIERS and value != "off":
-                ui.warn(f"expected one of {', '.join(SERVICE_TIERS)}")
+        elif key in _SET_CHOICES:
+            attr, choices, clear = _SET_CHOICES[key]
+            if not _choose(s, attr, value, choices, clear):
                 return
-            s.service_tier = None if value == "off" else value
-            note = narrow_value_note("service_tier", s.service_tier)
-            if note:
-                ui.warn(note)
-        elif key == "cache_retention":
-            if value not in CACHE_RETENTIONS:
-                ui.warn(f"expected one of {', '.join(CACHE_RETENTIONS)}")
-                return
-            s.cache_retention = value
-            note = narrow_value_note("cache_retention", s.cache_retention)
-            if note:
-                ui.warn(note)
-        elif key == "reasoning_context":
-            if value not in REASONING_CONTEXTS and value != "off":
-                ui.warn(f"expected one of {', '.join(REASONING_CONTEXTS)}")
-                return
-            s.reasoning_context = None if value == "off" else value
-            note = narrow_value_note("reasoning_context", s.reasoning_context)
-            if note:
-                ui.warn(note)
-        elif key == "tool_choice":
-            if value not in TOOL_CHOICES:
-                ui.warn(f"expected one of {', '.join(TOOL_CHOICES)}")
-                return
-            s.tool_choice = value
-        elif key == "web_context":
-            if value not in SEARCH_CONTEXT_SIZES and value != "off":
-                ui.warn(f"expected one of {', '.join(SEARCH_CONTEXT_SIZES)}")
-                return
-            s.web_context_size = None if value == "off" else value
+            _warn_narrow(attr, getattr(s, attr))
         elif key == "parallel":
             if value not in ("true", "false", "off"):
                 ui.warn("expected true, false, or off")
@@ -481,12 +477,11 @@ def _set(repl, arg: str):
             s.parallel_tool_calls = None if value == "off" else value == "true"
         elif key == "stall_notice":
             s.stall_notice_seconds = (
-                0.0 if value == "off" else bounded_float(float(value), 0.0, None, key)
+                0.0 if value == "off" else bounded_float(float(value), *STALL_NOTICE_RANGE, key)
             )
         elif key == "auto_compact":
-            # a fraction of the context window, so 1.0 is the ceiling by definition
             s.auto_compact_threshold = (
-                0.0 if value == "off" else bounded_float(float(value), 0.0, 1.0, key)
+                0.0 if value == "off" else bounded_float(float(value), *AUTO_COMPACT_RANGE, key)
             )
         else:
             ui.warn(f"unknown key {key!r}")
@@ -665,14 +660,11 @@ def _save_transcript(repl) -> None:
     if not repl.transcript:
         ui.warn("no transcript to save yet")
         return
-    path = content.unclaimed(repl.settings.out_dir / f"transcript-{_stamp()}.md")
-    path.parent.mkdir(parents=True, exist_ok=True)
+    repl.settings.out_dir.mkdir(parents=True, exist_ok=True)
     # a full unredacted record, like the wire log: owner-only from the first byte
-    path.touch(mode=stat.S_IRUSR | stat.S_IWUSR, exist_ok=False)
-    path.write_text(
-        "".join(f"## {who}\n\n{text.rstrip()}\n\n" for who, text in repl.transcript),
-        encoding="utf-8",
-    )
+    target = repl.settings.out_dir / f"transcript-{_stamp()}.md"
+    with content.created(target, stat.S_IRUSR | stat.S_IWUSR) as (path, fh):
+        fh.write("".join(f"## {who}\n\n{text.rstrip()}\n\n" for who, text in repl.transcript).encode("utf-8"))
     ui.status(f"transcript saved to {path}")
 
 
@@ -688,11 +680,12 @@ def _save(repl, arg: str):
         named = Path(arg).expanduser()
         if not named.is_absolute():
             named = repl.settings.out_dir / named
-        path = content.unclaimed(named)  # a name already taken keeps its file; the reply goes beside it
+        target = named
     else:
-        path = content.unclaimed(repl.settings.out_dir / f"{_name_reply(repl, reply)}.md")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(reply if reply.endswith("\n") else reply + "\n", encoding="utf-8")
+        target = repl.settings.out_dir / f"{_name_reply(repl, reply)}.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with content.created(target) as (path, fh):  # a name already taken keeps its file; the reply goes beside it
+        fh.write((reply if reply.endswith("\n") else reply + "\n").encode("utf-8"))
     taken = f" ({named.name} was taken)" if arg and path != named else ""
     ui.status(f"last reply saved to {path}{taken}")
 
@@ -705,7 +698,7 @@ _COMMANDS = {
     "model": _model,
     "effort": _choice_setter("effort", EFFORTS),
     "verbosity": _choice_setter("verbosity", VERBOSITIES),
-    "summary": _choice_setter("summary", SUMMARIES, clearable=False),
+    "summary": _choice_setter("summary", SUMMARIES, clear=()),
     "reasoning": _bool_setter("show_reasoning", "reasoning summaries", "reasoning"),
     "system": _system,
     "tools": _tools,

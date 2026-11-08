@@ -583,7 +583,7 @@ def test_settings_follow_state_and_run_commands():
         "/tool shell off",
         "/set temperature off",
         "/image fidelity high",
-        "/ui-files-add /docs/a b.pdf",
+        "/files add /docs/a b.pdf",
         "/auto on",
     ]
 
@@ -785,17 +785,6 @@ def test_rows_show_markup_characters_as_text():
     assert "Failed to set text" not in result.stderr
 
 
-def test_memory_listing_lines_parse():
-    assert dialogs.parse_entry("id:abc-1  [2026-09-16 10:00 · core] likes tea") == (
-        "abc-1", "2026-09-16 10:00 · core", "likes tea",
-    )
-    assert dialogs.parse_entry("id:x  [undated] plain") == ("x", "undated", "plain")
-    assert dialogs.parse_entry("id:x  no brackets") == ("x", "", "no brackets")
-    assert dialogs.parse_entry("error: memory list failed: boom") is None
-    assert dialogs.split_meta("[2026-09-16 10:00 · auto] a ] b") == ("2026-09-16 10:00 · auto", "a ] b")
-    assert dialogs.split_meta("no matching memories") == ("", "no matching memories")
-
-
 class FakeWindow(Gtk.Window):
     """What the dialogs ask of the main window: its state, lookups and commands, recorded."""
 
@@ -837,6 +826,21 @@ def test_the_memory_dialog_shows_only_the_newest_answer_and_refreshes_at_idle_al
     assert parent.commands == [("/memory add a fact", None)]
 
 
+def test_a_failed_memory_lookup_is_shown_as_a_failure_not_as_empty_or_results():
+    parent = FakeWindow()
+    dialog = dialogs.MemoryDialog(parent)
+    parent.queries[-1][2](False, "minx is not running")
+    shown = [row.get_title() for row in descendants(dialog._entries) if isinstance(row, Adw.ActionRow)]
+    assert shown == ["error: minx is not running"]
+    assert dialog._status.get_text() == ""
+    dialog._search.set_text("tea")
+    dialog._searched(dialog._search)
+    parent.queries[-1][2](False, "minx exited")
+    shown = [row.get_title() for row in descendants(dialog._entries) if isinstance(row, Adw.ActionRow)]
+    assert shown == ["error: minx exited"]
+    assert dialog._status.get_text() == ""
+
+
 def test_the_jobs_dialog_reloads_a_log_once_its_job_ends_and_stops_a_running_job():
     running = {"id": 1, "status": "running, 3s", "running": True, "commands": ["sleep 60"], "log": "/logs/job-1.log"}
     parent = FakeWindow({"jobs": [running]})
@@ -859,6 +863,21 @@ def test_the_jobs_dialog_reloads_a_log_once_its_job_ends_and_stops_a_running_job
     dialog._popped()
     dialog.refresh([running])
     assert log_reads() == 2
+
+
+def test_the_jobs_dialog_keeps_its_listing_and_the_newest_log_when_lookups_misbehave():
+    running = {"id": 1, "status": "running, 3s", "running": True, "commands": ["sleep 60"], "log": "/logs/job-1.log"}
+    parent = FakeWindow({"jobs": [running]})
+    dialog = dialogs.JobsDialog(parent)
+    parent.queries[-1][2](False, "minx exited")  # the jobs are detached and may still run
+    assert dialog._listing.get_visible() and not dialog._empty.get_visible()
+    dialog._open(running)
+    view = dialog._log[1]
+    dialog._load(1, view)  # Reload, asked before the first log answered
+    older, newer = (callback for name, _arg, callback in parent.queries if name == "job_log")
+    newer(True, "whole log\n")
+    older(True, "part")
+    assert view.text == "whole log\n"
 
 
 def test_the_stderr_dialog_drops_its_placeholder_for_the_first_output():
@@ -948,6 +967,26 @@ def test_an_unexpected_exit_ends_the_shell_card():
     )
     window.MainWindow._exited(fake, backend, 1)
     assert ended == [True]
+
+
+@pytest.mark.parametrize(
+    ("startup", "stderr", "page"),
+    [
+        (["the API refused the key (401)"], [], "the API refused the key (401)\nexit code 1"),
+        ([], [], "exit code 1"),
+        (["starting"], ["\nTraceback\n  boom\n"], "starting\nTraceback\n  boom\nexit code 1"),
+    ],
+)
+def test_the_failure_page_joins_only_what_there_is(startup, stderr, page):
+    failed: list[str] = []
+    backend = object()
+    fake = types.SimpleNamespace(
+        backend=backend, props=types.SimpleNamespace(ready=False, busy=True), _origins={}, _done={}, _queries={},
+        _origin=None, _closing=False, _startup=startup, _stderr=stderr, _session_stderr=0, _fail=failed.append,
+        chat=types.SimpleNamespace(split=lambda: None, retract_gates=lambda: None, end_shell=lambda: None),
+    )
+    window.MainWindow._exited(fake, backend, 1)
+    assert failed == [page]
 
 
 @pytest.mark.parametrize("backend", [None, types.SimpleNamespace(running=False)], ids=["no backend", "a dead backend"])

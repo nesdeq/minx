@@ -14,10 +14,10 @@ def _response(*output):
 def test_stateless_commit_appends_sent_then_output():
     state = StatelessState()
     user = {"role": "user", "content": "hi"}
-    state.commit([user], _response())
-    assert state.history == [user]
+    state.commit([user], _response(_Item({"type": "message", "id": "m1"})))
+    assert state.history == [user, {"type": "message", "id": "m1"}]
     state.commit([{"type": "function_call_output", "call_id": "c1", "output": "x"}], _response())
-    assert len(state.history) == 2
+    assert len(state.history) == 3
 
 
 def test_stateless_input_is_history_plus_pending():

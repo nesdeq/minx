@@ -2,6 +2,7 @@
 
 from minx.core import toolkit
 from minx.settings import McpServer, Settings
+from minx.tools import usertools
 
 
 def _types(settings):
@@ -31,6 +32,35 @@ def test_usertools_off_drops_create_tool():
     s = Settings()
     s.usertools = False
     assert "create_tool" not in [t.get("name") for t in toolkit.build_tools(s)]
+
+
+def test_registered_user_tools_follow_create_tool_and_take_the_runtimes_callers(tmp_path):
+    definition = {
+        "type": "function", "name": "word_count", "description": "Count words.", "strict": True,
+        "parameters": {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+    }
+    (tmp_path / "word_count.py").write_text(
+        usertools.render_tool_file(definition, "def run(args):\n    return ''\n", "created test")
+    )
+    usertools.configure(tmp_path)
+    s = Settings()
+    names = [t.get("name") for t in toolkit.build_tools(s)]
+    assert names[names.index("create_tool") + 1] == "word_count"
+    s.enable_tool("programmatic_tool_calling")
+    tool = next(t for t in toolkit.build_tools(s) if t.get("name") == "word_count")
+    assert tool["allowed_callers"] == ["direct", "programmatic"]
+    s.usertools = False
+    assert "word_count" not in [t.get("name") for t in toolkit.build_tools(s)]
+
+
+def test_a_group_turned_off_sends_nothing_of_itself():
+    s = Settings()
+    s.mcp_servers.append(McpServer(label="saved", url="https://a"))  # a saved server with its group off stays home
+    for group in ("python", "web_search", "image_generation", "apply_patch"):
+        s.enabled_tools.discard(group)
+    types = _types(s)
+    for kind in ("custom", "web_search", "image_generation", "apply_patch", "mcp"):
+        assert kind not in types, kind
 
 
 def test_check_job_rides_the_shell_group_not_functions():
@@ -127,3 +157,10 @@ def test_build_include_tracks_tools_and_always_ships_reasoning():
     assert "file_search_call.results" in include
     assert "code_interpreter_call.outputs" in include
     assert include[-1] == "reasoning.encrypted_content"  # stateless passback, always
+
+
+def test_build_include_asks_only_for_what_an_emitted_tool_produces():
+    s = Settings()
+    s.enabled_tools.discard("web_search")
+    s.enable_tool("file_search")  # on, but with no store it is not emitted, so its results cannot come back
+    assert toolkit.build_include(s) == ["reasoning.encrypted_content"]

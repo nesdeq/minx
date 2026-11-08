@@ -1,5 +1,6 @@
-"""Stream rendering: stall notices fire between lines, never inside one, and a stream's ends are all accounted for."""
+"""Stream rendering: each event's line, controls stripped from model text, one stall notice per silence and never inside a line, and a stream's ends accounted for."""
 
+import base64
 import time
 from types import SimpleNamespace
 
@@ -10,12 +11,23 @@ from minx.core import events
 from minx.settings import Settings
 
 
-def test_stall_notice_prints_when_no_line_is_open(capsys):
+def test_one_silence_gets_one_notice_however_long_it_lasts(capsys):
     ctx = events.StreamContext(Settings())
     wd = events._StallWatchdog(0.05, ctx).start()
     time.sleep(0.3)
     wd.stop()
-    assert "·" in capsys.readouterr().out
+    assert capsys.readouterr().out.count("·") == 1
+
+
+def test_output_rearms_the_notice_for_the_next_silence(capsys):
+    ctx = events.StreamContext(Settings())
+    wd = events._StallWatchdog(0.05, ctx).start()
+    time.sleep(0.3)
+    with ctx.lock:  # beat's caller holds the lock, as an event that renders does
+        wd.beat()
+    time.sleep(0.3)
+    wd.stop()
+    assert capsys.readouterr().out.count("·") == 2
 
 
 def test_stall_notice_suppressed_while_text_is_open(capsys):
@@ -65,6 +77,73 @@ def _ctx(tmp_path=None):
 
 def _completed():
     return SimpleNamespace(type="response.completed", response="final")
+
+
+@pytest.mark.parametrize(
+    "etype", ["response.reasoning_summary_text.delta", "response.code_interpreter_call_code.delta"]
+)
+def test_reasoning_and_code_deltas_reach_the_terminal_without_controls(etype, capsys):
+    # write_dim keeps raw bytes for the shell tee, so these call sites are the only strip model text gets
+    ctx = _ctx()
+    ctx.settings.show_reasoning = True
+    events.render_stream([SimpleNamespace(type=etype, delta="\x1b[2Jx\x9b"), _completed()], ctx)
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\x9b" not in out and "[2Jx" in out
+
+
+@pytest.mark.parametrize(
+    ("event", "line"),
+    [
+        (SimpleNamespace(type="response.output_item.added", item=SimpleNamespace(type="function_call", name="calc")),
+         "function call: calc"),
+        (SimpleNamespace(type="response.output_item.added", item=SimpleNamespace(type="mcp_call", name="lookup")),
+         "MCP call: lookup"),
+        (SimpleNamespace(type="response.output_item.added", item=SimpleNamespace(type="web_search_call")), "web search"),
+        (SimpleNamespace(type="response.web_search_call.searching"), "searching the web..."),
+        (SimpleNamespace(type="response.file_search_call.searching"), "searching files..."),
+        (SimpleNamespace(type="response.code_interpreter_call.interpreting"), "interpreting..."),
+        (SimpleNamespace(type="response.mcp_call.failed"), "! mcp call failed"),
+        (SimpleNamespace(type="response.mcp_list_tools.failed"), "! mcp list tools failed"),
+        (SimpleNamespace(type="response.refusal.done", refusal="no"), "! refusal: no"),
+        (SimpleNamespace(type="response.queued"), "queued..."),
+    ],
+)
+def test_each_streamed_event_says_its_line(event, line, capsys):
+    events.render_stream([event, _completed()], _ctx())
+    assert line in capsys.readouterr().out
+
+
+def test_a_typed_annotation_becomes_the_citation_the_sources_read():
+    # the SDK delivers annotations as models, not dicts
+    from openai.types.responses.response_output_text import AnnotationURLCitation
+
+    cite = AnnotationURLCitation(type="url_citation", url="https://a.example", title="A", start_index=0, end_index=1)
+    ctx = _ctx()
+    events.render_stream([SimpleNamespace(type="response.output_text.annotation.added", annotation=cite), _completed()], ctx)
+    assert ctx.citations == [{"type": "url_citation", "url": "https://a.example", "title": "A", "start_index": 0, "end_index": 1}]
+
+
+def test_a_generated_image_is_saved_and_counted(tmp_path, capsys):
+    item = SimpleNamespace(type="image_generation_call", result=base64.b64encode(b"png").decode(), id="ig1")
+    ctx = _ctx(tmp_path)
+    events.render_stream([SimpleNamespace(type="response.output_item.done", item=item), _completed()], ctx)
+    assert ctx.saved_images == [str(tmp_path / "ig1.png")]  # what the turn bills images by
+    assert (tmp_path / "ig1.png").read_bytes() == b"png"
+    assert f"image saved: {tmp_path / 'ig1.png'}" in capsys.readouterr().out
+
+
+def test_a_finished_message_prints_its_held_tail_and_ends_its_line(monkeypatch, capsys):
+    monkeypatch.setattr(ui, "_color", True)
+    ctx = _ctx()
+    stream = [
+        SimpleNamespace(type="response.output_text.delta", delta="waiting *"),
+        SimpleNamespace(type="response.output_text.done"),
+        _completed(),
+    ]
+    events.render_stream(stream, ctx)
+    out = capsys.readouterr().out
+    assert "waiting *" in out and out.endswith("\n")  # the tail came out with its message, before the status lines that follow
+    assert ctx.text_open is False
 
 
 def test_a_container_file_cited_twice_is_fetched_once():

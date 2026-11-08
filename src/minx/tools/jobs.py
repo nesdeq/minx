@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from minx import ui
+from minx.core import content
 
 
 @dataclass
@@ -40,17 +41,6 @@ def shell_status(returncode: int) -> int:
     return 128 - returncode if returncode < 0 else returncode
 
 
-def _new_log(jobs_dir: Path, job_id: int) -> tuple[Path, int]:
-    """Creates this job's log exclusively, under the first name no earlier session's job holds."""
-    n = 1
-    while True:
-        path = jobs_dir / (f"job-{job_id}.log" if n == 1 else f"job-{job_id}-{n}.log")
-        try:
-            return path, os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, _LOG_MODE)
-        except FileExistsError:
-            n += 1
-
-
 def start(commands: list[str], out_dir: Path) -> Job:
     """Launches the commands in order as one detached job, each in its own shell as the foreground runs them."""
     global _next_id
@@ -65,7 +55,8 @@ def start(commands: list[str], out_dir: Path) -> Job:
     with _lock:
         job_id = _next_id
         _next_id += 1
-    log_path, fd = _new_log(jobs_dir, job_id)
+    # job numbers restart in every session and the day's folder is shared, so an earlier session's log keeps its name
+    log_path, fd = content.claim(jobs_dir / f"job-{job_id}.log", _LOG_MODE)
     log = os.fdopen(fd, "wb")
     try:
         proc = subprocess.Popen(
@@ -160,7 +151,7 @@ def read_log(job: Job) -> str:
     try:
         with job.log_path.open("rb") as fh:
             return fh.read().decode("utf-8", errors="replace")
-    except FileNotFoundError:  # the reaper may not have created it yet
+    except FileNotFoundError:  # deleted by hand since the job made it
         return ""
 
 

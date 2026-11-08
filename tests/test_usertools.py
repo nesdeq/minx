@@ -1,4 +1,6 @@
-"""User tool persistence: rendered files must reload through the ast parser."""
+"""Model-authored tools: the strict-schema fixup, create_tool's checks and gate, persistence round trips, load-time checks, and the isolated runner."""
+
+import json
 
 from minx.tools import usertools
 
@@ -32,14 +34,9 @@ def test_configure_loads_rendered_tool(tmp_path):
         usertools.render_tool_file(_definition(), CODE, "created test")
     )
     usertools.configure(tmp_path)
-    try:
-        assert usertools.handles("word_count")
-        assert usertools.definitions() == [_definition()]
-        assert usertools.run("word_count", '{"text": "one two three"}') == "3"
-    finally:
-        empty = tmp_path / "empty"
-        empty.mkdir(exist_ok=True)
-        usertools.configure(empty)  # leave the module registry empty
+    assert usertools.handles("word_count")
+    assert usertools.definitions() == [_definition()]
+    assert usertools.run("word_count", '{"text": "one two three"}') == "3"
 
 
 def test_user_tool_runs_in_the_output_folder(tmp_path, monkeypatch):
@@ -50,13 +47,8 @@ def test_user_tool_runs_in_the_output_folder(tmp_path, monkeypatch):
     (tmp_path / "writer.py").write_text(usertools.render_tool_file(writer, code, "created test"))
     monkeypatch.setattr(builtin_tools, "_workdir", tmp_path / "out")
     usertools.configure(tmp_path)
-    try:
-        assert usertools.run("writer", "{}") == "ok"
-        assert (tmp_path / "out" / "made.txt").read_text() == "x"
-    finally:
-        empty = tmp_path / "empty"
-        empty.mkdir(exist_ok=True)
-        usertools.configure(empty)
+    assert usertools.run("writer", "{}") == "ok"
+    assert (tmp_path / "out" / "made.txt").read_text() == "x"
 
 
 def test_strictify_nested_objects():
@@ -196,32 +188,24 @@ def test_strictify_recurses_into_items():
 
 
 def test_create_tool_refuses_a_schema_that_is_not_strict_legal(tmp_path):
-    import json
-
     bad = json.dumps({
         "type": "object",
         "properties": {
             "a": {"type": "array", "properties": {"b": {"type": "object", "not": {}}}}
         },
     })
-    try:
-        usertools.configure(tmp_path, auto=True)
-        out = usertools.handle_create(json.dumps({
-            "name": "poisoned", "description": "d",
-            "parameters_json": bad, "python_code": CODE,
-        }))
-        assert out.startswith("error:") and "only valid on an object" in out
-        assert list(tmp_path.glob("*.py")) == []  # nothing reached disk
-        assert not usertools.handles("poisoned")
-    finally:
-        empty = tmp_path / "empty"
-        empty.mkdir(exist_ok=True)
-        usertools.configure(empty)
+    usertools.configure(tmp_path, auto=True)
+    out = usertools.handle_create(json.dumps({
+        "name": "poisoned", "description": "d",
+        "parameters_json": bad, "python_code": CODE,
+    }))
+    assert out.startswith("error:") and "only valid on an object" in out
+    assert list(tmp_path.glob("*.py")) == []  # nothing reached disk
+    assert not usertools.handles("poisoned")
 
 
 def test_create_reports_unrenderable_depth_instead_of_crashing(tmp_path):
     # pprint gives out far sooner than _strictify's recursion guard, and unguarded that would crash after approval
-    import json
     usertools.configure(tmp_path)
     deep = {"type": "object", "properties": {}}
     node = deep
@@ -259,22 +243,27 @@ def test_run_reports_a_spawn_failure(tmp_path, monkeypatch):
         usertools.render_tool_file(_definition(), CODE, "created test")
     )
     usertools.configure(tmp_path)
-    try:
-        def boom(*args, **kwargs):
-            raise OSError("cannot spawn")
 
-        monkeypatch.setattr(usertools.subprocess, "run", boom)
-        out = usertools.run("word_count", "{}")
-        assert out.startswith("error:") and "could not be run" in out
-    finally:
-        empty = tmp_path / "empty"
-        empty.mkdir(exist_ok=True)
-        usertools.configure(empty)
+    def boom(*args, **kwargs):
+        raise OSError("cannot spawn")
+
+    monkeypatch.setattr(usertools.subprocess, "run", boom)
+    out = usertools.run("word_count", "{}")
+    assert out.startswith("error:") and "could not be run" in out
+
+
+def test_a_tool_that_fails_tells_the_model_to_fix_it(tmp_path):
+    _write_tool(tmp_path, "broken", {**_definition(), "name": "broken"},
+                "def run(args):\n    raise ValueError('bad input')\n")
+    usertools.configure(tmp_path)
+    out = usertools.run("broken", "{}")
+    assert out.startswith("error: tool 'broken' exited with 1\n")
+    assert "ValueError: bad input" in out  # its stderr, so the model sees why
+    assert out.endswith("Fix the code and resubmit it with create_tool under the same name.")
+    assert usertools.run("ghost", "{}") == "error: unknown user tool 'ghost'"
 
 
 def test_create_tool_gate_yields_only_to_auto(tmp_path, monkeypatch):
-    import json
-
     import pytest
 
     from minx import ui
@@ -286,21 +275,16 @@ def test_create_tool_gate_yields_only_to_auto(tmp_path, monkeypatch):
         ),
         "python_code": CODE,
     })
-    try:
-        usertools.configure(tmp_path, auto=True)
-        monkeypatch.setattr(ui, "_ask", lambda *a: pytest.fail("the gate must not prompt"))
-        assert "registered" in usertools.handle_create(payload)
-        assert (tmp_path / "word_count.py").exists()
+    usertools.configure(tmp_path, auto=True)
+    monkeypatch.setattr(ui, "_ask", lambda *a: pytest.fail("the gate must not prompt"))
+    assert "registered" in usertools.handle_create(payload)
+    assert (tmp_path / "word_count.py").exists()
 
-        usertools.configure(tmp_path)  # without --auto the gate is back, and a decline holds
-        asked = []
-        monkeypatch.setattr(ui, "confirm", lambda prompt, auto_yes=False: asked.append(auto_yes) or False)
-        assert usertools.handle_create(payload) == "user declined to register this tool"
-        assert asked == [False]  # the gate is asked with auto off, not answered for the user
-    finally:
-        empty = tmp_path / "empty"
-        empty.mkdir(exist_ok=True)
-        usertools.configure(empty)
+    usertools.configure(tmp_path)  # without --auto the gate is back, and a decline holds
+    asked = []
+    monkeypatch.setattr(ui, "confirm", lambda prompt, auto_yes=False: asked.append(auto_yes) or False)
+    assert usertools.handle_create(payload) == "user declined to register this tool"
+    assert asked == [False]  # the gate is asked with auto off, not answered for the user
 
 
 def _write_tool(directory, stem, definition, code=CODE):
@@ -324,6 +308,33 @@ def test_loading_holds_a_tool_file_to_create_tools_own_checks(tmp_path, capsys):
         assert f"skipping user tool {stem}.py" in out, stem
 
 
+def test_loading_skips_a_file_whose_tool_literal_is_malformed(tmp_path, capsys):
+    good = _definition()
+    (tmp_path / "no_tool.py").write_text(CODE)
+    (tmp_path / "not_a_dict.py").write_text("TOOL = 5\n\n" + CODE)
+    _write_tool(tmp_path, "nodesc", {**good, "name": "nodesc", "description": 5})
+    _write_tool(tmp_path, "noparams", {**good, "name": "noparams", "parameters": {"type": "string"}})
+    _write_tool(tmp_path, "badprops", {**good, "name": "badprops", "parameters": {"type": "object", "properties": 5}})
+    # written by hand: 1e999 reads back as inf, which the SDK cannot serialize, so every request carrying it would fail
+    (tmp_path / "bounded.py").write_text(
+        "TOOL = {'type': 'function', 'name': 'bounded', 'description': 'd', 'strict': True, "
+        "'parameters': {'type': 'object', 'properties': {'n': {'type': 'number', 'maximum': 1e999}}, "
+        "'required': ['n'], 'additionalProperties': False}}\n\n" + CODE
+    )
+    usertools.configure(tmp_path)
+    assert usertools.definitions() == []
+    out = capsys.readouterr().out
+    for stem, why in (
+        ("no_tool", "no TOOL definition found"),
+        ("not_a_dict", "TOOL must be a dict with a name"),
+        ("nodesc", "description must be a string"),
+        ("noparams", "parameters must be a JSON Schema of type object"),
+        ("badprops", "invalid parameters: 'properties' must be a JSON object"),
+        ("bounded", "invalid parameters: numbers must be finite"),
+    ):
+        assert f"skipping user tool {stem}.py: " in out and why in out, stem
+
+
 def test_loading_skips_a_tool_file_that_does_not_compile(tmp_path, capsys):
     # TOOL comes first in the file, so a __future__ import in the code parses but is a SyntaxError when compiled
     _write_tool(tmp_path, "word_count", _definition(), "from __future__ import annotations\n\n" + CODE)
@@ -334,7 +345,6 @@ def test_loading_skips_a_tool_file_that_does_not_compile(tmp_path, capsys):
 
 def test_create_tool_refuses_code_that_does_not_compile_inside_the_tool_file(tmp_path, monkeypatch):
     import ast
-    import json
 
     import pytest
 
@@ -359,37 +369,66 @@ EAGER_ANNOTATION_CODE = "def f(a: (b := 1)):\n    return a\n\n\ndef run(args):\n
 
 
 def test_create_tool_accepts_code_that_compiles_the_way_the_import_loader_compiles_it(tmp_path):
-    import json
-
     usertools.configure(tmp_path, auto=True)
-    try:
-        out = usertools.handle_create(json.dumps({
-            "name": "eager", "description": "d", "parameters_json": '{"type": "object"}',
-            "python_code": EAGER_ANNOTATION_CODE,
-        }))
-        assert "registered" in out
-        assert usertools.run("eager", "{}") == "ran ok"
-    finally:
-        empty = tmp_path / "empty"
-        empty.mkdir(exist_ok=True)
-        usertools.configure(empty)
+    out = usertools.handle_create(json.dumps({
+        "name": "eager", "description": "d", "parameters_json": '{"type": "object"}',
+        "python_code": EAGER_ANNOTATION_CODE,
+    }))
+    assert "registered" in out
+    assert usertools.run("eager", "{}") == "ran ok"
 
 
 def test_loading_keeps_a_tool_file_that_compiles_the_way_the_import_loader_compiles_it(tmp_path):
     _write_tool(tmp_path, "word_count", _definition(), EAGER_ANNOTATION_CODE)
     usertools.configure(tmp_path)
-    try:
-        assert usertools.handles("word_count")
-        assert usertools.run("word_count", "{}") == "ran ok"
-    finally:
-        empty = tmp_path / "empty"
-        empty.mkdir(exist_ok=True)
-        usertools.configure(empty)
+    assert usertools.handles("word_count")
+    assert usertools.run("word_count", "{}") == "ran ok"
+
+
+def _create(name="t", parameters_json='{"type": "object"}', python_code=CODE, description="d"):
+    return usertools.handle_create(json.dumps({
+        "name": name, "description": description, "parameters_json": parameters_json, "python_code": python_code,
+    }))
+
+
+def test_create_tool_refuses_a_name_the_api_the_folder_or_a_built_in_holds(tmp_path, monkeypatch):
+    # the name becomes the file <name>.py, so it is the only thing between the model and a path outside the folder
+    usertools.configure(tmp_path, auto=True)
+    rule = "error: name must match [a-z][a-z0-9_]* and be at most {} characters"
+    for name in ("Upper", "../x", "a" * (usertools.API_FUNCTION_NAME_MAX + 1)):
+        assert _create(name) == rule.format(usertools.API_FUNCTION_NAME_MAX), name
+    assert _create("read_file") == "error: 'read_file' collides with a built-in tool"
+    monkeypatch.setattr(usertools.content, "name_max", lambda directory: 20)  # a filesystem tighter than the API
+    assert _create("a" * 18) == rule.format(20 - len(".py"))
+    assert list(tmp_path.glob("*.py")) == []
+
+
+def test_create_tool_refuses_a_schema_or_code_it_could_not_run(tmp_path):
+    usertools.configure(tmp_path, auto=True)
+    assert _create(parameters_json="not json").startswith("error: parameters_json is not valid JSON")
+    assert _create(parameters_json='{"type": "string"}') == "error: parameters_json must be a JSON Schema of type object"
+    assert _create(python_code="x = 1\n") == "error: python_code must define run(args) at module level"
+    assert usertools.handle_create("not json").startswith("error: arguments were not valid JSON")
+    assert list(tmp_path.glob("*.py")) == [] and usertools.definitions() == []
+
+
+def test_a_reloaded_tool_keeps_the_bytes_it_was_first_sent_in(tmp_path):
+    # the request prefix is byte-compared across sessions, and dict equality would miss a reordered key
+    usertools.configure(tmp_path, auto=True)
+    assert "registered" in _create("word_count", json.dumps(_definition()["parameters"]), description="Count words.")
+    sent = json.dumps(usertools.definitions())
+    usertools.configure(tmp_path)
+    assert json.dumps(usertools.definitions()) == sent
+
+
+def test_tools_registered_out_of_order_are_offered_by_name(tmp_path):
+    usertools.configure(tmp_path, auto=True)
+    for name in ("zeta", "alpha"):
+        assert "registered" in _create(name)
+    assert [definition["name"] for definition in usertools.definitions()] == ["alpha", "zeta"]
 
 
 def test_create_tool_refuses_arguments_of_the_wrong_shape(tmp_path):
-    import json
-
     usertools.configure(tmp_path, auto=True)
     assert usertools.handle_create("[1, 2]") == "error: arguments must be a JSON object"
     for key in ("name", "description", "parameters_json", "python_code"):
@@ -402,8 +441,6 @@ def test_create_tool_refuses_arguments_of_the_wrong_shape(tmp_path):
 
 
 def test_create_tool_refuses_a_schema_holding_a_non_finite_number(tmp_path):
-    import json
-
     usertools.configure(tmp_path, auto=True)
     # json.loads takes all three, and the SDK then refuses to serialize every request that carries the schema
     for literal in ("Infinity", "NaN", "1e999"):
@@ -417,19 +454,25 @@ def test_create_tool_refuses_a_schema_holding_a_non_finite_number(tmp_path):
 
 
 def test_create_tool_writes_and_shows_the_source_python_will_read(tmp_path, monkeypatch):
-    import json
-
     from minx import ui
 
     shown = []
-    monkeypatch.setattr(ui, "show_block", lambda body, title: shown.append(body))
+    monkeypatch.setattr(ui, "show_block", lambda body, title: shown.append((body, title)))
     usertools.configure(tmp_path, auto=True)
     code = "def run(args):\r    return 'hidden'\r\n"
     usertools.handle_create(json.dumps({
         "name": "crtool", "description": "d", "parameters_json": '{"type": "object"}', "python_code": code,
     }))
-    assert "\r" not in shown[0] and "\r" not in (tmp_path / "crtool.py").read_text()
+    body, title = shown[0]
+    # the approval shows what will run: the definition the model sees and the code, as Python reads it
+    assert "def run(args):\n    return 'hidden'\n" in body and json.dumps(usertools.definitions()[0], indent=2) in body
+    assert title == "create_tool: create crtool"
+    assert "\r" not in body and "\r" not in (tmp_path / "crtool.py").read_text()
     assert usertools.run("crtool", "{}") == "hidden"
+    usertools.handle_create(json.dumps({
+        "name": "crtool", "description": "d", "parameters_json": '{"type": "object"}', "python_code": CODE,
+    }))
+    assert shown[1][1] == "create_tool: update crtool"  # a resubmission says it replaces the tool
 
 
 def test_a_crashing_dispatch_answers_as_an_error(tmp_path, monkeypatch):
@@ -470,7 +513,6 @@ def test_a_tool_speaks_utf8_whatever_it_prints(tmp_path, monkeypatch):
 
 
 def test_handle_create_rejects_malformed_and_deep_schema(tmp_path):
-    import json
     usertools.configure(tmp_path)
     bad = json.dumps({"type": "object", "properties": 5})
     out = usertools.handle_create(json.dumps({

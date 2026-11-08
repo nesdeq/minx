@@ -126,7 +126,8 @@ def build_request(settings: Settings, state, input_items: list[dict], tool_round
     return req
 
 
-def _log(repl: Repl, kind: str, payload: dict) -> None:
+def _log(repl: Repl, kind: str, payload: object) -> None:
+    """One record in the session's JSONL wire log when logging is on; a response object is dumped only then."""
     if not repl.settings.log_json:
         return
     if repl.log_path is None:
@@ -136,6 +137,8 @@ def _log(repl: Repl, kind: str, payload: dict) -> None:
         # the log is a full unredacted transcript; keep it off other accounts
         repl.log_path.touch(mode=stat.S_IRUSR | stat.S_IWUSR, exist_ok=True)
         ui.status(f"logging JSON to {repl.log_path}")
+    if hasattr(payload, "model_dump"):
+        payload = payload.model_dump(mode="json", exclude_none=True, warnings=False)
     if isinstance(payload, dict) and payload.get("tools"):
         payload = dict(payload)
         payload["tools"] = [
@@ -204,7 +207,7 @@ def maybe_auto_compact(repl: Repl) -> None:
         ui.status("compacting history to make room...")
     else:
         threshold = repl.settings.auto_compact_threshold
-        # not (x > 0), never x <= 0: nan fails both, so x <= 0 would fall through and compact every turn instead of never
+        # not (x > 0): a nan disarms here, as 0 does
         if not threshold > 0:
             return
         window = window_for(repl.settings.model)
@@ -330,7 +333,7 @@ def run_turn(repl: Repl, pending: list[dict]) -> bool:
                 return False
             if final is None:
                 return False
-            _log(repl, "response", final.model_dump(mode="json", exclude_none=True, warnings=False))
+            _log(repl, "response", final)
 
             if final.status == "completed":
                 state.commit(pending, final)

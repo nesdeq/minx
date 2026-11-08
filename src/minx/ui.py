@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import os
-import re
 import sys
 import threading
 import unicodedata
 
-from minx.settings import WEB_SEARCH_PRICE_PER_CALL, price_for
+from minx.controls import CONTROL_RE
+from minx.settings import turn_cost
 
 _color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 _line_start = True
@@ -21,21 +21,9 @@ _write_lock = threading.RLock()
 RESET, BOLD, DIM, ITALIC = "\033[0m", "\033[1m", "\033[2m", "\033[3m"
 CYAN, YELLOW, RED, GREEN, MAGENTA = "\033[36m", "\033[33m", "\033[31m", "\033[32m", "\033[35m"
 
-# C0 but \t and \n, DEL, C1 (read as CSI from UTF-8), and bidi controls (Trojan Source, CVE-2021-42574), as escapes so this source cannot be reordered
-_CONTROL_RE = re.compile(
-    "[\x00-\x08\x0b-\x1f\x7f-\x9f"
-    "\u061c"                    # ARABIC LETTER MARK
-    "\u200e\u200f"              # LEFT-TO-RIGHT / RIGHT-TO-LEFT MARK
-    "\u202a-\u202e"             # embeddings and overrides
-    "\u2066-\u2069"             # isolates
-    "\u2028\u2029"              # LINE / PARAGRAPH SEPARATOR
-    "]"
-)
-
-
 def strip_controls(text: str) -> str:
     """Drops control characters from untrusted text so it cannot inject escapes or reorder what is read; \\t and \\n pass."""
-    return _CONTROL_RE.sub("", text)
+    return CONTROL_RE.sub("", text)
 
 
 def _hidden(ch: str) -> bool:
@@ -253,23 +241,30 @@ def _ask(prompt: str, suffix: str) -> str | None:
     return reply
 
 
-def confirm(prompt: str, auto_yes: bool = False) -> bool:
-    """Gate for local side effects; EOF counts as decline."""
-    if auto_yes:
-        info(f"{prompt} [auto-approved]")
-        return True
-    reply = _ask(prompt, "[y/N]")
-    return reply is not None and reply.strip().lower() in ("y", "yes")
-
-
-def confirm_shell(prompt: str, auto_yes: bool = False, auto_background: bool = False) -> str:
-    """Three-way shell gate, "yes", "background", or "no"; a standing "background" outranks "yes" as the narrower answer."""
+def standing_answer(prompt: str, auto_yes: bool, auto_background: bool = False) -> str | None:
+    """The answer a standing setting gives a gate unasked, said in a line, or None to ask; "background" outranks "yes" as the narrower answer."""
     if auto_background:
         info(f"{prompt} [auto-backgrounded]")
         return "background"
     if auto_yes:
         info(f"{prompt} [auto-approved]")
         return "yes"
+    return None
+
+
+def confirm(prompt: str, auto_yes: bool = False) -> bool:
+    """Gate for local side effects; EOF counts as decline."""
+    if standing_answer(prompt, auto_yes) is not None:
+        return True
+    reply = _ask(prompt, "[y/N]")
+    return reply is not None and reply.strip().lower() in ("y", "yes")
+
+
+def confirm_shell(prompt: str, auto_yes: bool = False, auto_background: bool = False) -> str:
+    """Three-way shell gate, "yes", "background", or "no"."""
+    standing = standing_answer(prompt, auto_yes, auto_background)
+    if standing is not None:
+        return standing
     reply = _ask(prompt, "[y/b/N]")
     if reply is None:
         return "no"
@@ -340,29 +335,3 @@ def print_usage(usage, model: str, web_calls: int, session_cost: float | None, s
         if session_cost is not None:
             parts.append(f"session ${session_cost:.4f}")
     _line(paint("  ⏺ " + " | ".join(parts), DIM))
-
-
-# the price tables hold the standard tier's rates; None is a response that names no tier
-_STANDARD_TIERS = (None, "auto", "default")
-
-
-def turn_cost(usage, model: str, web_calls: int = 0, service_tier: str | None = None) -> float | None:
-    """USD estimate for one turn; None when the model has no price entry or the response was served on another tier."""
-    if usage is None or service_tier not in _STANDARD_TIERS:
-        return None
-    prices = price_for(model, usage.input_tokens)  # picks the long-context tier when it applies
-    if prices is None:
-        return None
-    per_in, per_cached, per_write, per_out = prices
-    details = usage.input_tokens_details
-    cached = getattr(details, "cached_tokens", 0) or 0
-    written = getattr(details, "cache_write_tokens", 0) or 0
-    # disjoint subsets of input_tokens; counts above it would price a turn negative
-    cached = min(max(cached, 0), usage.input_tokens)
-    written = min(max(written, 0), usage.input_tokens - cached)
-    uncached = usage.input_tokens - cached - written
-    cost = uncached / 1e6 * per_in + usage.output_tokens / 1e6 * per_out
-    cost += cached / 1e6 * (per_cached if per_cached is not None else per_in)
-    # with no published write rate the write is free: ordinary uncached input
-    cost += written / 1e6 * (per_write if per_write is not None else per_in)
-    return cost + web_calls * WEB_SEARCH_PRICE_PER_CALL

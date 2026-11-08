@@ -4,6 +4,7 @@ let tester = Tester()
 termTextChecks(tester)
 carryChecks(tester)
 markdownChecks(tester)
+memoryChecks(tester)
 protocolChecks(tester)
 fontChecks(tester)
 

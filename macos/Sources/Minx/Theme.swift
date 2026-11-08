@@ -1,10 +1,12 @@
 import AppKit
 import SwiftUI
 
-/// The sizes chosen for the window; every other view sizes itself.
+/// The sizes chosen for the window and its dialogs and sheets.
 enum Layout {
     static let windowWidth = 760.0
     static let windowHeight = 820.0
+    static let minimumWidth = 520.0
+    static let minimumHeight = 400.0
     static let columnWidth = 720.0
     static let sidebarWidth = 380.0
     static let composerLines = 6  // past this the input scrolls instead of growing
@@ -12,6 +14,9 @@ enum Layout {
     static let rowSpacing = 12.0
     static let dialogWidth = 680.0
     static let dialogHeight = 620.0
+    static let keySheetWidth = 460.0
+    static let saveSheetWidth = 420.0
+    static let smallDialogWidth = 360.0  // the shortcuts and about dialogs
 
     /// The share of the screen's height a fresh window takes.
     static let windowShare = 0.7

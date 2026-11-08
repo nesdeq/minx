@@ -23,15 +23,11 @@ func termTextChecks(_ t: Tester) {
     }
 
     t.test("any chunking renders alike") {
-        var seed: UInt64 = 20_260_920
-        func next(_ bound: Int) -> Int {  // a deterministic walk, so a failure reproduces
-            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-            return Int(seed >> 33) % max(1, bound)
-        }
+        var walk = Walk(seed: 20_260_920)
         let scalars = Array(sample.unicodeScalars)  // cut between scalars, since a Character holds CR LF whole
         for _ in 0..<40 {
             var cuts = Set<Int>()
-            for _ in 0..<next(scalars.count / 2) { cuts.insert(next(scalars.count)) }
+            for _ in 0..<walk.next(scalars.count / 2) { cuts.insert(walk.next(scalars.count)) }
             var chunks: [String] = []
             var previous = 0
             for cut in cuts.sorted() {
@@ -84,6 +80,22 @@ func termTextChecks(_ t: Tester) {
         t.equal(render(["line\r", "\nnext"]), "line\nnext")
         t.equal(render(["kept\r\n"]), "kept\n")
         t.equal(render(["kept\r", "\n"]), "kept\n")
+    }
+
+    t.test("a copy finished mid-stream shows what the whole text would, and the stream goes on") {
+        // the stderr dialog shows a finished copy of a filter that keeps being fed
+        let scalars = Array(sample.unicodeScalars)
+        for cut in [1, 3, 20, scalars.count / 2, scalars.count - 1] {
+            let head = String(String.UnicodeScalarView(scalars[..<cut]))
+            var fed = TermText()
+            fed.feed(head)
+            var copy = fed
+            copy.finish()
+            t.equal(copy.text, TermText(head).text, "cut at \(cut)")
+            fed.feed(String(String.UnicodeScalarView(scalars[cut...])))
+            fed.finish()
+            t.equal(fed.text, expected, "cut at \(cut), fed on")
+        }
     }
 
     t.test("joiners survive") {

@@ -9,6 +9,7 @@ from gi.repository import Adw, GObject, Gtk, GtkSource
 
 from minx import __version__
 from minx.gtk import APP_ID, APP_NAME, layout
+from minx.gtk.memorylines import parse_entry, split_meta
 from minx.gtk.widgets import SourceBuffer, TermView, icon_button, plain_row, text_label
 
 if TYPE_CHECKING:
@@ -30,21 +31,21 @@ SHORTCUTS = (
 )
 
 
-def parse_entry(line: str) -> tuple[str, str, str] | None:
-    """(id, stamp and tier, text) from a memory listing line; None for any other line."""
-    head, sep, rest = line.partition("  ")
-    if not sep or not head.startswith("id:"):
-        return None
-    meta, text = split_meta(rest)
-    return head.removeprefix("id:"), meta, text
+class _Latest:
+    """Wraps result handlers so only the latest lookup's answer is shown, since the bridge answers each on its own thread and an older one can arrive after it."""
 
+    def __init__(self) -> None:
+        self._asked = 0
 
-def split_meta(line: str) -> tuple[str, str]:
-    """(stamp and tier, text) from a formatted memory entry."""
-    meta, closed, text = line.partition("] ")
-    if line.startswith("[") and closed:
-        return meta.removeprefix("["), text
-    return "", line
+    def __call__(self, show: Callable[[bool, object], None]) -> Callable[[bool, object], None]:
+        self._asked += 1
+        asked = self._asked
+
+        def answer(ok: bool, data: object) -> None:
+            if asked == self._asked:
+                show(ok, data)
+
+        return answer
 
 
 def _scrolled(child: Gtk.Widget) -> Gtk.ScrolledWindow:
@@ -84,7 +85,7 @@ class MemoryDialog(_Dialog):
         super().__init__("Memory", window)
         self._window = window
         self._query = ""
-        self._asked = 0
+        self._newest = _Latest()
         stack = Adw.ViewStack()
         self.header.set_title_widget(Adw.ViewSwitcher(stack=stack, policy=Adw.ViewSwitcherPolicy.WIDE))
         # a command's own idle refreshes the dialog, so none of them asks again when done
@@ -138,17 +139,6 @@ class MemoryDialog(_Dialog):
         else:
             self._window.query("memory_list", None, self._newest(self._listed))
 
-    def _newest(self, show: Callable[[bool, object], None]) -> Callable[[bool, object], None]:
-        """A result handler that shows only the latest lookup's answer, since an older one can arrive after it."""
-        self._asked += 1
-        asked = self._asked
-
-        def answer(ok: bool, data: object) -> None:
-            if asked == self._asked:
-                show(ok, data)
-
-        return answer
-
     def _searched(self, entry: Gtk.SearchEntry) -> None:
         self._query = entry.get_text().strip()
         self._status.set_text("Searching...")
@@ -162,11 +152,18 @@ class MemoryDialog(_Dialog):
             self._query = ""
             self.refresh()
 
+    def _failed(self, data: object) -> None:
+        self._entries.remove_all()
+        self._entries.append(self._row("", f"error: {data}", None))
+        self._status.set_text("")  # no caption: "no memories" or "results" would disguise the failure
+
     def _listed(self, ok: bool, data: object) -> None:
-        lines = [str(line) for line in data] if ok and isinstance(data, list) else [f"error: {data}"]
+        if not ok or not isinstance(data, list):
+            self._failed(data)
+            return
         self._entries.remove_all()
         entries = 0
-        for line in lines:
+        for line in (str(line) for line in data):
             parsed = parse_entry(line)
             if parsed is None:
                 self._entries.append(self._row("", line, None))
@@ -179,8 +176,11 @@ class MemoryDialog(_Dialog):
         )
 
     def _found(self, ok: bool, data: object) -> None:
+        if not ok:
+            self._failed(data)
+            return
         self._entries.remove_all()
-        for line in str(data).splitlines() if ok else [f"error: {data}"]:
+        for line in str(data).splitlines():
             meta, text = split_meta(line)
             self._entries.append(self._row(meta, text, None))
         self._status.set_text(f"Results for “{self._query}”, best match first")
@@ -214,6 +214,7 @@ class JobsDialog(_Dialog):
         self._log: tuple[int, TermView] | None = None
         self._stop: Gtk.Button | None = None
         self._running: dict[object, bool] = {}
+        self._newest_log = _Latest()
         self._jobs = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self._jobs.add_css_class("boxed-list")
         self._listing = _page(_scrolled(self._jobs))
@@ -237,7 +238,8 @@ class JobsDialog(_Dialog):
     def refresh(self, jobs: list | None = None) -> None:
         """The listing from a snapshot's jobs, or asked of minx without one."""
         if jobs is None:
-            self._window.query("jobs", None, lambda ok, data: self._show(data if ok else []))
+            # a failed lookup keeps the last listing: its jobs are detached and may well still run
+            self._window.query("jobs", None, lambda ok, data: self._show(data) if ok else None)
         else:
             self._show(jobs)
 
@@ -286,8 +288,8 @@ class JobsDialog(_Dialog):
         self._load(job_id, view)
 
     def _load(self, job_id: int, view: TermView) -> None:
-        self._window.query("job_log", job_id, lambda ok, data: view.reset(
-            (str(data) or "(no output yet)") if ok else f"error: {data}"))
+        self._window.query("job_log", job_id, self._newest_log(lambda ok, data: view.reset(
+            (str(data) or "(no output yet)") if ok else f"error: {data}")))
 
     def _popped(self, *_args) -> None:
         self._log = None

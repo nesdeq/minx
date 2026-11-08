@@ -70,14 +70,6 @@ def test_an_interpreter_that_cannot_name_itself_is_reported(monkeypatch, capsys)
     assert "cannot name its own interpreter" in capsys.readouterr().err
 
 
-def test_version_prints_instead_of_opening_the_app(monkeypatch, capsys):
-    monkeypatch.setattr(os, "execve", lambda *args: pytest.fail("the app must not start"))
-    with pytest.raises(SystemExit) as exited:
-        macos.main(["--version"])
-    assert exited.value.code == 0
-    assert capsys.readouterr().out.startswith("minx ")
-
-
 def test_a_missing_app_reports_everywhere_it_looked(monkeypatch, tmp_path, capsys):
     monkeypatch.delenv(macos.APP_ENV, raising=False)
     monkeypatch.setattr(macos, "roots", lambda: (tmp_path / "system", tmp_path / "home"))
@@ -100,16 +92,6 @@ def test_the_app_is_handed_argv_and_this_installs_interpreter(monkeypatch, tmp_p
     assert seen["argv"] == [str(app), "--effort", "low"]
     assert seen["env"][macos.PYTHON_ENV] == sys.executable
     assert seen["env"]["PATH"] == "/usr/bin"
-
-
-def test_help_prints_the_switches_instead_of_opening_the_app(monkeypatch, capsys):
-    # the same promise the GTK window makes: --help is minx's parser, not a window
-    monkeypatch.setattr(os, "execve", lambda *args: pytest.fail("the app must not start"))
-    for flag in ("--help", "-h"):
-        with pytest.raises(SystemExit) as exited:
-            macos.main([flag])
-        assert exited.value.code == 0
-    assert "--cli" in capsys.readouterr().out
 
 
 def test_a_failed_exec_is_reported_not_raised(monkeypatch, tmp_path, capsys):
