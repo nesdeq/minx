@@ -51,6 +51,11 @@ new_enough() {
     "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null
 }
 
+# a venv's python names the interpreter under it, since the venv in $VENV is set aside before the new one is built
+base_python() {
+    "$1" -c 'import os, sys; print(os.path.join(sys.base_prefix, "bin", "python%d.%d" % sys.version_info[:2]) if sys.prefix != sys.base_prefix else sys.executable)'
+}
+
 # the old venv waits here until the new one has passed the install's checks, and comes back if the run fails or is interrupted
 PREVIOUS="$VENV.previous"
 
@@ -128,9 +133,10 @@ if not hasattr(Adw, "ShortcutsDialog"):
     raise SystemExit("libadwaita is older than 1.8")
 EOF
         # the old venv goes on every run, so each dependency resolves anew; --system-site-packages is how the new one reaches PyGObject
+        REQUEST=$(base_python "$SYSTEM_PYTHON")
         set_aside_venv
-        echo "building a fresh venv at $VENV on $SYSTEM_PYTHON"
-        uv venv --clear --system-site-packages --python "$SYSTEM_PYTHON" "$VENV"
+        echo "building a fresh venv at $VENV on $REQUEST"
+        uv venv --clear --system-site-packages --python "$REQUEST" "$VENV"
         ;;
     Darwin)
         command -v swift >/dev/null 2>&1 \
@@ -141,7 +147,7 @@ EOF
             [ -n "$candidate" ] || continue
             command -v "$candidate" >/dev/null 2>&1 || continue
             if new_enough "$candidate"; then
-                REQUEST=$(command -v "$candidate")
+                REQUEST=$(base_python "$candidate")
                 break
             fi
         done
