@@ -138,8 +138,9 @@ def test_search_memory_error_displays_as_failure_not_zero_hits(monkeypatch, caps
 
 
 def test_search_memory_hit_count_and_empty_states(monkeypatch, capsys):
+    from minx import memory
     from minx.tools import builtin_tools
-    outputs = iter(["[a] one\n[b] two", "no matching memories", "no memories stored yet"])
+    outputs = iter(["[a] one\n[b] two", memory.NO_MATCHES, memory.NO_MEMORIES])
     monkeypatch.setitem(
         builtin_tools._HANDLERS, "search_memory", lambda args: next(outputs)
     )

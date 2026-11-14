@@ -100,6 +100,8 @@ CATEGORY_FEEDS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+_CATEGORIES = ", ".join(CATEGORY_FEEDS)
+
 _TAG_RE = re.compile(r"<[^>]+>")
 
 
@@ -220,13 +222,10 @@ def _format_story(story: dict) -> str:
 def fetch_news(categories: list[str]) -> str:
     """Every story of the requested categories in labelled blocks under a sources header; errors return as strings."""
     if not categories:
-        return "error: no categories given; expected at least one of news, games, finance"
+        return f"error: no categories given; expected at least one of {_CATEGORIES}"
     unknown = sorted(set(categories) - set(CATEGORY_FEEDS))
     if unknown:
-        return (
-            f"error: unknown categories: {', '.join(unknown)}; "
-            "expected news, games, finance"
-        )
+        return f"error: unknown categories: {', '.join(unknown)}; expected {_CATEGORIES}"
     # Dict-order iteration dedupes repeated categories deterministically.
     feeds: list[str] = []
     for category, urls in CATEGORY_FEEDS.items():
@@ -267,7 +266,7 @@ TOOL: dict = {
         "properties": {
             "categories": {
                 "type": "array",
-                "items": {"type": "string", "enum": ["news", "games", "finance"]},
+                "items": {"type": "string", "enum": list(CATEGORY_FEEDS)},
                 "description": "Feed categories to fetch, at least one.",
             },
         },

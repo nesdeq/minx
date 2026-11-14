@@ -9,14 +9,18 @@ from minx.core.content import created, safe_name
 from minx.settings import Settings
 
 
-def _drop_created(client, created: str | None) -> None:
-    """Deletes the vector store this call created, if any: kept, it would sit unrecorded and billed holding nothing."""
-    if created is None:
-        return
-    try:
-        client.vector_stores.delete(created)
-    except Exception as exc:
-        ui.warn(f"vector store {created} not deleted: {exc}")
+def _drop(client, file_id: str | None, made_store: str | None) -> None:
+    """Deletes what a failed add left at OpenAI, the uploaded file and the store made for it: kept, each would sit unrecorded and billed."""
+    for what, ident, delete in (
+        ("uploaded file", file_id, client.files.delete),  # which also takes it out of its store
+        ("vector store", made_store, client.vector_stores.delete),
+    ):
+        if ident is None:
+            continue
+        try:
+            delete(ident)
+        except Exception as exc:
+            ui.warn(f"{what} {ident} not deleted: {exc}")
 
 
 def add_file(client, settings: Settings, path: str) -> None:
@@ -25,26 +29,29 @@ def add_file(client, settings: Settings, path: str) -> None:
     if not p.is_file():
         ui.warn(f"not a file: {p}")
         return
-    created = None
+    made_store = None
     if settings.vector_store_ids:
         store_id = settings.vector_store_ids[0]
     else:
-        store_id = created = client.vector_stores.create(name="minx").id
-        ui.status(f"vector store created: {created}")
+        store_id = made_store = client.vector_stores.create(name="minx").id
+        ui.status(f"vector store created: {made_store}")
+    file_id = None
     try:
+        # the two steps of the SDK's upload_and_poll, apart so a failure after the first knows the file to delete
         with p.open("rb") as fh:
-            vs_file = client.vector_stores.files.upload_and_poll(vector_store_id=store_id, file=fh)
+            file_id = client.files.create(file=fh, purpose="assistants").id
+        vs_file = client.vector_stores.files.create_and_poll(file_id, vector_store_id=store_id)
     except BaseException:
-        _drop_created(client, created)
+        _drop(client, file_id, made_store)
         raise
     if vs_file.status != "completed":
-        # the upload returns normally when ingestion failed or was cancelled
-        _drop_created(client, created)
+        # the poll returns normally when ingestion failed or was cancelled
+        _drop(client, file_id, made_store)
         reason = getattr(vs_file.last_error, "message", None) or vs_file.status
         ui.warn(f"{p.name} was not indexed ({reason}); nothing was recorded")
         return
-    if created is not None:
-        settings.vector_store_ids.append(created)
+    if made_store is not None:
+        settings.vector_store_ids.append(made_store)
     settings.enable_tool("file_search")
     ui.status(f"uploaded {p.name}: {vs_file.status}")
 

@@ -107,7 +107,7 @@ class Session:
     def __init__(self, channel: Channel) -> None:
         self.channel = channel
         self.inbox: Inbox | None = None
-        self.repl = None
+        self.repl: engine.Repl | None = None
         self.busy = False
         self.closing = False
         self.request_id = None
@@ -496,6 +496,7 @@ def hello() -> dict:
         "default_instructions": settings.DEFAULT_INSTRUCTIONS,
         "models": list(settings.PRICES),
         "model_data_verified": settings.MODEL_DATA_VERIFIED,
+        "tool_notes": settings.TOOL_NOTES,
         "vocab": {
             "effort": settings.EFFORTS,
             "verbosity": settings.VERBOSITIES,

@@ -244,7 +244,7 @@ def test_set_warns_on_a_value_the_model_narrows(capsys):
     assert "rejected by gpt-5.5 and later" in capsys.readouterr().out
     commands.handle(repl, "/set service_tier ultrafast")
     assert repl.settings.service_tier == "ultrafast"
-    assert "access-controlled" in capsys.readouterr().out
+    assert "serves gpt-6-astra and gpt-6.1-sol only" in capsys.readouterr().out
 
 
 def test_set_rejects_bad_values(capsys):
@@ -637,6 +637,9 @@ def test_a_model_stem_is_only_as_long_as_the_filesystem_takes(tmp_path):
     commands.handle(repl, "/save")
     [saved] = (tmp_path / "out").iterdir()
     assert len(saved.name.encode()) <= content.name_max(tmp_path)
+    commands.handle(repl, "/save")  # the same long name again takes a numbered sibling that still fits
+    again = sorted(p.name for p in (tmp_path / "out").iterdir())
+    assert len(again) == 2 and all(len(name.encode()) <= content.name_max(tmp_path) for name in again)
 
 
 def test_save_with_no_reply_yet_warns(tmp_path, capsys):

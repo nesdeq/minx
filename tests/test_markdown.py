@@ -310,6 +310,15 @@ def test_underscores_are_verbatim_in_code_spans_and_fences():
     assert visible(render("```\n_not_ emphasis\n```\n")) == "│ _not_ emphasis\n"
 
 
+def test_an_underscore_inside_a_code_span_is_not_a_closer():
+    # read as one, it opens an italic nothing closes and swallows the opener, which renames the identifier before it
+    out = render("_see `_private_` now\n")
+    assert visible(out) == "_see _private_ now\n"
+    assert ui.ITALIC not in out
+    closed = render("_a `x_` b_ c\n")  # a closer past the span still closes
+    assert visible(closed) == "a x_ b c\n" and ui.ITALIC in closed
+
+
 def test_underscore_emphasis_split_across_deltas_is_invariant():
     for s in ("an _italic_ word", "_leading_underscore x", "__init__ y", "a _b_c_ d"):
         ref = visible(render(s))
@@ -385,6 +394,8 @@ _HELD_DECISIONS = {
     "**a ** b** c": "a ** b c",
     "5 **** rating\n": "5 **** rating\n",
     "_italic with **bold** inside it_": "italic with bold inside it",
+    "_see `_private_` now\n": "_see _private_ now\n",
+    "_a `x_` b_ c\n": "a x_ b c\n",
     "```print(1)``` prints one\nand this line is prose\nso is this\n": "print(1) prints one\nand this line is prose\nso is this\n",
     "  ```a``` b\n": "  a b\n",
     "```a`b\nnext\n": "ab\nnext\n",

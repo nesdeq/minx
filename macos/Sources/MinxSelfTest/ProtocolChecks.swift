@@ -64,8 +64,10 @@ func protocolChecks(_ t: Tester) {
         guard case let .hello(hello) = event(
             #"{"ev":"hello","minx_version":"0.5.0","default_model":"gpt-6-luna","models":["a","b"],"#
                 + #""model_data_verified":"2026-09-30","default_instructions":"be terse","#
+                + #""tool_notes":{"shell":"every call gated","odd":5},"#
                 + #""vocab":{"effort":["low","high"],"tool_keys":["shell"]}}"#
         ) else { return t.fail("not hello") }
+        t.equal(hello.toolNotes, ["shell": "every call gated"])
         t.equal(hello.defaultModel, "gpt-6-luna")
         t.equal(hello.minxVersion, "0.5.0")
         t.equal(hello.models, ["a", "b"])

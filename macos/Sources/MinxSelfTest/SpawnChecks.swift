@@ -58,6 +58,18 @@ func spawnChecks(_ t: Tester, python: String) {
         t.isTrue(deltas.first == big + big, "the echo came back whole: \(deltas.first?.count ?? 0) characters")
     }
 
+    t.test("many event lines in one burst arrive each, in order") {
+        let fake = """
+            import json, os
+            burst = "".join(json.dumps({"ev": "delta", "text": str(n)}) + "\\n" for n in range(5000)).encode()
+            while burst:
+                burst = burst[os.write(4, burst):]
+            """
+        guard let (code, deltas) = run(fake) else { return t.fail("the stand-in did not exit") }
+        t.equal(code, 0)
+        t.isTrue(deltas == (0..<5000).map(String.init), "every line once, in order: \(deltas.count) lines")
+    }
+
     t.test("Stop's SIGINT reaches the bridge, and Force Quit's SIGKILL ends one that ignores it") {
         let stoppable = """
             import json, os, signal, sys
@@ -203,6 +215,44 @@ func spawnChecks(_ t: Tester, python: String) {
             close(ends[0])
             t.equal(String(decoding: echoed, as: UTF8.self), "ok red\n", "escapes dropped, text kept")
         }
+    }
+
+    t.test("the memory dialog reads the lines the backend itself writes") {
+        // tests/test_memorylines.py holds the GTK parser to these lines; a change to the backend's format must fail here too
+        let fake = """
+            import json, os
+            from types import SimpleNamespace
+            from minx.memory.backends import Mem0Memory
+            items = [
+                {"id": "abc-1", "memory": "likes tea", "created_at": "2026-09-16T10:00:00+00:00", "metadata": {"tier": "core"}},
+                {"id": "def-2", "memory": "a ] b", "created_at": "2026-09-16T11:00:00+00:00", "metadata": {"tier": "auto"}},
+                {"id": "ghi-3", "memory": "no tier, no date"},
+            ]
+            backend = object.__new__(Mem0Memory)
+            backend.user_id = "u1"
+            backend.mem = SimpleNamespace(
+                vector_store=SimpleNamespace(col_info=lambda: SimpleNamespace(points_count=len(items))),
+                get_all=lambda **_: {"results": list(items)},
+                search=lambda _query, **_: {"results": list(items)},
+            )
+            for lines in (backend.entries(), backend.search("q", None)):
+                os.write(4, (json.dumps({"ev": "delta", "text": "\\n".join(lines)}) + "\\n").encode())
+            """
+        guard let (code, deltas) = run(fake), deltas.count == 2 else {
+            return t.fail("the backend's lines did not arrive")
+        }
+        t.equal(code, 0)
+        let listed = MemoryEntry.listing(
+            ok: true, data: .array(deltas[0].components(separatedBy: "\n").map(JSONValue.string)))
+        t.equal(listed.entries.map(\.id), ["def-2", "abc-1", "ghi-3"])  // newest first, the undated one last
+        t.equal(listed.entries.map(\.text), ["a ] b", "likes tea", "no tier, no date"])
+        let metas = listed.entries.map(\.meta)  // the stamp is local time, so only its tier and its being there are fixed
+        t.isTrue(metas[0].hasSuffix(" · auto") && metas[1].hasSuffix(" · core"), "stamp and tier: \(metas)")
+        t.equal(metas[2], "undated")
+        t.equal(listed.status, "3 entries")
+        let found = MemoryEntry.found(ok: true, data: .string(deltas[1]), query: "q")
+        t.equal(found.entries.map(\.text), ["likes tea", "a ] b", "no tier, no date"])
+        t.equal(found.entries.map(\.meta), [metas[1], metas[0], metas[2]])
     }
 
     t.test("a missing interpreter is an error, not a crash") {

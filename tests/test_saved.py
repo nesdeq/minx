@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from minx import cli, commands, saved
+from minx import cli, commands, saved, ui
 from minx.core import engine
 from minx.core.conversation import SessionUsage, StatelessState
 from minx.settings import (
@@ -19,7 +19,21 @@ from minx.settings import (
     McpServer,
     Settings,
 )
-from minx.tools import usertools
+from minx.tools import executors, usertools
+
+
+def _answers_tool_creation(monkeypatch, tmp_path, settings) -> bool:
+    """Whether create_tool's gate is answered unasked under settings, asked of executors as a turn asks it."""
+    usertools.configure(tmp_path / "tools")
+    answered: list[bool] = []
+    monkeypatch.setattr(ui, "show_block", lambda body, title: None)
+    monkeypatch.setattr(ui, "confirm", lambda prompt, auto_yes=False: answered.append(auto_yes) or False)
+    arguments = json.dumps({
+        "name": "t", "description": "d", "parameters_json": '{"type": "object"}',
+        "python_code": "def run(args):\n    return ''\n",
+    })
+    executors._execute(SimpleNamespace(type="function_call", call_id="c", name="create_tool", arguments=arguments), settings)
+    return answered == [True]
 
 
 def _started(tmp_path, argv=()):
@@ -282,14 +296,14 @@ def test_a_failed_write_warns_and_the_next_command_saves_it(tmp_path, monkeypatc
 
 
 def test_auto_toggles_answers_tool_creation_and_is_saved(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(usertools, "_auto", False)
     repl = _repl(tmp_path)
+    assert not _answers_tool_creation(monkeypatch, tmp_path, repl.settings)
     commands.handle(repl, "/auto")
-    assert repl.settings.auto is True and usertools._auto is True
+    assert repl.settings.auto is True and _answers_tool_creation(monkeypatch, tmp_path, repl.settings)
     assert _file(repl.saved) == {"auto": True}
     assert "auto on" in capsys.readouterr().out
     commands.handle(repl, "/auto off")
-    assert repl.settings.auto is False and usertools._auto is False
+    assert repl.settings.auto is False and not _answers_tool_creation(monkeypatch, tmp_path, repl.settings)
     assert not repl.saved.path.exists()
     commands.handle(repl, "/auto on")
     commands.handle(repl, "/auto maybe")
@@ -300,28 +314,27 @@ def test_auto_toggles_answers_tool_creation_and_is_saved(tmp_path, monkeypatch, 
 
 
 def test_auto_off_leaves_yes_as_launched(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(usertools, "_auto", False)
     repl = _repl(tmp_path, ["--yes", "--auto"])
     commands.handle(repl, "/auto off")
     assert repl.settings.auto is False and repl.settings.yes is True
+    assert not _answers_tool_creation(monkeypatch, tmp_path, repl.settings)  # --yes stops short of tool creation
     assert "--yes still approves" in capsys.readouterr().out
     assert not repl.saved.path.exists()  # off is the default, so there is nothing to save
 
 
 def test_set_reset_restores_the_defaults_and_clears_the_file(tmp_path, monkeypatch):
-    monkeypatch.setattr(usertools, "_auto", False)
     repl = _repl(tmp_path, ["--effort", "low", "--yes"])
     for line in (
         "/model gpt-5.4", "/tool code_interpreter on", "/mcp add lab https://x auth tok",
         "/files store vs_1", "/auto on",
     ):
         commands.handle(repl, line)
-    assert repl.saved.path.exists() and usertools._auto is True
+    assert repl.saved.path.exists() and _answers_tool_creation(monkeypatch, tmp_path, repl.settings)
     commands.handle(repl, "/set reset")
     assert not repl.saved.path.exists()
     assert saved.snapshot(repl.settings) == saved.snapshot(Settings())  # the launch's --effort included
     assert repl.settings.yes is True  # launch-only settings stay as launched
-    assert usertools._auto is False
+    assert not _answers_tool_creation(monkeypatch, tmp_path, repl.settings)
     commands.handle(repl, "/stats on")
     assert _file(repl.saved) == {"stats": True}  # saving goes on from the defaults
 

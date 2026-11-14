@@ -88,7 +88,9 @@ def test_the_macos_window_reads_only_fields_the_bridge_sends(monkeypatch):
     hello = source[source.index("public struct Hello"):source.index("public struct ImageSettings")]
     state = source[source.index("public struct ImageSettings"):source.index("public struct Citation")]
     read = re.compile(r'value\??\["([a-z_]+)"\]')
-    assert set(read.findall(hello)) <= set(bridge.hello())
+    hello_keys = set(read.findall(hello))
+    assert {"vocab", "tool_notes"} <= hello_keys  # the pattern sees the decoder
+    assert hello_keys <= set(bridge.hello())
     state_keys = set(read.findall(state))
     assert {"model", "usage", "jobs", "running"} <= state_keys  # the pattern sees the decoders
     assert state_keys <= keys(live_snapshot(monkeypatch))
@@ -167,7 +169,7 @@ def test_the_gtk_window_reads_only_vocabularies_the_bridge_sends():
 
 def test_the_gtk_window_reads_only_hello_fields_the_bridge_sends():
     read = gtk_reads(HELLO_NAMES)
-    assert {((), "vocab"), ((), "default_instructions"), ((), "minx_version")} <= read
+    assert {((), "vocab"), ((), "tool_notes"), ((), "default_instructions"), ((), "minx_version")} <= read
     assert unsent(read, bridge.hello()) == set()
 
 
@@ -265,15 +267,7 @@ def test_every_command_a_window_sends_is_one_minx_takes(monkeypatch, source):
             assert not [w for w in _refusals(monkeypatch, commands._image, f"{key} default") if w.startswith("unknown image key")], line
 
 
-def test_both_sidebars_describe_every_tool_group_alike():
-    # a group added to TOOL_KEYS without its note would show a blank subtitle in both windows
-    tree = ast.parse((GTK / "settings.py").read_text(encoding="utf-8"))
-    gtk_notes = next(
-        ast.literal_eval(node.value) for node in tree.body
-        if isinstance(node, ast.Assign) and [ast.unparse(target) for target in node.targets] == ["_TOOL_NOTES"]
-    )
-    source = SWIFT_SETTINGS.read_text(encoding="utf-8")
-    block = source[source.index("static let toolNotes = ["):]
-    swift_notes = dict(re.findall(r'"([a-z_]+)": "([^"]*)"', block[:block.index("\n    ]\n")]))
-    assert gtk_notes == swift_notes
-    assert set(gtk_notes) == set(settings.TOOL_KEYS)
+def test_the_hello_describes_every_tool_group():
+    # a group added to TOOL_KEYS without its note would show a blank subtitle in both windows, which read the hello's
+    assert list(bridge.hello()["tool_notes"]) == list(settings.TOOL_KEYS)
+    assert all(note.strip() for note in settings.TOOL_NOTES.values())

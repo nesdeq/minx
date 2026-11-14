@@ -34,6 +34,12 @@ def _break_text(ctx: StreamContext) -> None:
         ctx.dim_open = False
 
 
+def _end_text(ctx: StreamContext, md) -> None:
+    """Ends the reply's line for the notice that ends its response, the renderer's held tail printed on that line first."""
+    ui.write_delta(md.flush())
+    _break_text(ctx)
+
+
 def _annotation_dict(annotation) -> dict:
     if isinstance(annotation, dict):
         return annotation
@@ -159,7 +165,7 @@ def _consume(stream, ctx: StreamContext, md):
         if outcome is not None:
             final = outcome
 
-    _break_text(ctx)
+    _end_text(ctx, md)
     if final is None:
         ui.warn("the stream ended before the response finished")
 
@@ -268,7 +274,7 @@ def _render(event, ctx: StreamContext, md):
 
     elif etype == "response.incomplete":
         response = event.response
-        _break_text(ctx)
+        _end_text(ctx, md)
         details = getattr(response, "incomplete_details", None)
         reason = getattr(details, "reason", None) or "unknown reason"
         ui.warn(f"response incomplete: {reason}")
@@ -276,7 +282,7 @@ def _render(event, ctx: StreamContext, md):
 
     elif etype == "response.failed":
         response = event.response
-        _break_text(ctx)
+        _end_text(ctx, md)
         err = getattr(response, "error", None)
         ui.error(
             f"response failed: {getattr(err, 'code', '?')}: "
@@ -285,7 +291,7 @@ def _render(event, ctx: StreamContext, md):
         return response
 
     elif etype == "error":
-        _break_text(ctx)
+        _end_text(ctx, md)
         ui.error(f"stream error {getattr(event, 'code', '')}: {event.message}")
         return _STREAM_ERROR
 

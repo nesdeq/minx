@@ -130,10 +130,11 @@ public struct TermText: Sendable {
     }
 
     private mutating func clearLine() {
+        // in place: a progress bar rewrites its line many times a second, and a copy would move the whole output each time
         if let newline = text.lastIndex(of: "\n") {
-            text = String(text[...newline])
+            text.removeSubrange(text.index(after: newline)...)
         } else {
-            text = ""
+            text.removeAll(keepingCapacity: true)
         }
     }
 }

@@ -6,13 +6,34 @@ from minx.core import stores
 from minx.settings import Settings
 
 
+class _FakeFiles:
+    """The files API: each upload takes the next id, and each delete is kept."""
+
+    def __init__(self):
+        self.purposes = []
+        self.deleted = []
+        self.error = None
+        self.delete_error = None
+
+    def create(self, file, purpose):
+        if self.error is not None:
+            raise self.error
+        self.purposes.append(purpose)
+        return SimpleNamespace(id=f"file_{len(self.purposes)}")
+
+    def delete(self, file_id):
+        if self.delete_error is not None:
+            raise self.delete_error
+        self.deleted.append(file_id)
+
+
 class _FakeVSFiles:
     def __init__(self):
         self.uploads = []
         self.error = None
         self.outcome = SimpleNamespace(status="completed", last_error=None)
 
-    def upload_and_poll(self, vector_store_id, file):
+    def create_and_poll(self, file_id, vector_store_id):
         if self.error is not None:
             raise self.error
         self.uploads.append(vector_store_id)
@@ -72,6 +93,7 @@ class _FakeContainerContent:
 
 def _client(bad_file_ids=(), broken_file_ids=(), failure=None):
     return SimpleNamespace(
+        files=_FakeFiles(),
         vector_stores=_FakeVectorStores(),
         containers=SimpleNamespace(
             files=SimpleNamespace(content=_FakeContainerContent(bad_file_ids, broken_file_ids, failure))
@@ -97,9 +119,10 @@ def test_add_file_creates_store_once_and_enables_tool(tmp_path):
     stores.add_file(client, settings, str(doc))  # second upload reuses the store
     assert client.vector_stores.created == 1
     assert client.vector_stores.files.uploads == ["vs_new", "vs_new"]
+    assert client.files.purposes == ["assistants", "assistants"] and client.files.deleted == []
 
 
-def test_a_failed_upload_records_nothing_and_drops_the_store_it_made(tmp_path):
+def test_a_failed_upload_records_nothing_and_drops_the_file_and_the_store_it_made(tmp_path):
     # recorded before the upload, a store id outlived a failure with file_search still off, and was saved so
     import pytest
 
@@ -110,11 +133,23 @@ def test_a_failed_upload_records_nothing_and_drops_the_store_it_made(tmp_path):
     with pytest.raises(RuntimeError):
         stores.add_file(client, settings, str(doc))
     assert settings.vector_store_ids == [] and "file_search" not in settings.enabled_tools
-    assert client.vector_stores.deleted == ["vs_new"]
+    assert client.files.deleted == ["file_1"] and client.vector_stores.deleted == ["vs_new"]
 
 
-def test_ctrl_c_during_an_upload_drops_the_store_it_made(tmp_path):
-    # commands.handle catches the interrupt, so nothing after this would delete a billed store nothing records
+def test_an_upload_that_never_landed_leaves_no_file_to_drop(tmp_path):
+    import pytest
+
+    client, settings = _client(), Settings()
+    client.files.error = RuntimeError("upload refused")
+    doc = tmp_path / "doc.txt"
+    doc.write_text("body")
+    with pytest.raises(RuntimeError):
+        stores.add_file(client, settings, str(doc))
+    assert client.files.deleted == [] and client.vector_stores.deleted == ["vs_new"]
+
+
+def test_ctrl_c_during_an_upload_drops_the_file_and_the_store_it_made(tmp_path):
+    # commands.handle catches the interrupt, so nothing after this would delete what nothing records
     import pytest
 
     client, settings = _client(), Settings()
@@ -123,7 +158,8 @@ def test_ctrl_c_during_an_upload_drops_the_store_it_made(tmp_path):
     doc.write_text("body")
     with pytest.raises(KeyboardInterrupt):
         stores.add_file(client, settings, str(doc))
-    assert client.vector_stores.deleted == ["vs_new"] and settings.vector_store_ids == []
+    assert client.files.deleted == ["file_1"] and client.vector_stores.deleted == ["vs_new"]
+    assert settings.vector_store_ids == []
 
 
 def test_an_upload_to_an_attached_store_turns_file_search_on(tmp_path):
@@ -147,22 +183,23 @@ def test_a_failed_upload_keeps_a_store_it_did_not_make(tmp_path):
     with pytest.raises(RuntimeError):
         stores.add_file(client, settings, str(doc))
     assert settings.vector_store_ids == ["vs_mine"] and client.vector_stores.deleted == []
+    assert client.files.deleted == ["file_1"]  # the file goes, and with it its entry in the user's store
 
 
 def _ingest_failed(message="unsupported file type"):
-    """What upload_and_poll returns when the upload landed but indexing did not."""
+    """What create_and_poll returns when the upload landed but indexing did not."""
     return SimpleNamespace(status="failed", last_error=SimpleNamespace(code="unsupported_file", message=message))
 
 
-def test_a_file_that_fails_to_index_records_nothing_and_drops_the_store_it_made(tmp_path, capsys):
-    # upload_and_poll returns normally on a failed ingest, so an empty billed store must not be recorded
+def test_a_file_that_fails_to_index_records_nothing_and_drops_the_file_and_the_store_it_made(tmp_path, capsys):
+    # the poll returns normally on a failed ingest, so neither the file nor an empty billed store may stay
     client, settings = _client(), Settings()
     client.vector_stores.files.outcome = _ingest_failed()
     doc = tmp_path / "doc.txt"
     doc.write_text("body")
     stores.add_file(client, settings, str(doc))
     assert settings.vector_store_ids == [] and "file_search" not in settings.enabled_tools
-    assert client.vector_stores.deleted == ["vs_new"]
+    assert client.files.deleted == ["file_1"] and client.vector_stores.deleted == ["vs_new"]
     out = capsys.readouterr().out
     assert "! doc.txt was not indexed (unsupported file type); nothing was recorded" in out
     assert "uploaded" not in out
@@ -176,7 +213,7 @@ def test_a_file_that_fails_to_index_leaves_a_store_the_user_already_had(tmp_path
     doc.write_text("body")
     stores.add_file(client, settings, str(doc))
     assert settings.vector_store_ids == ["vs_mine"] and "file_search" not in settings.enabled_tools
-    assert client.vector_stores.deleted == []
+    assert client.vector_stores.deleted == [] and client.files.deleted == ["file_1"]
     assert "doc.txt was not indexed (unsupported file type)" in capsys.readouterr().out
 
 
@@ -190,14 +227,16 @@ def test_an_unindexed_file_without_an_error_message_names_its_status(tmp_path, c
     assert settings.vector_store_ids == [] and client.vector_stores.deleted == ["vs_new"]
 
 
-def test_a_store_that_cannot_be_dropped_after_a_failed_index_is_named_in_a_warning(tmp_path, capsys):
+def test_what_cannot_be_dropped_after_a_failed_index_is_named_in_a_warning(tmp_path, capsys):
     client, settings = _client(), Settings()
     client.vector_stores.files.outcome = _ingest_failed()
+    client.files.delete_error = RuntimeError("file busy")
     client.vector_stores.delete_error = RuntimeError("store busy")
     doc = tmp_path / "doc.txt"
     doc.write_text("body")
     stores.add_file(client, settings, str(doc))
     out = capsys.readouterr().out
+    assert "uploaded file file_1 not deleted: file busy" in out  # and the store is still tried
     assert "vector store vs_new not deleted: store busy" in out and "doc.txt was not indexed" in out
     assert settings.vector_store_ids == []
 

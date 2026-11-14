@@ -10,20 +10,6 @@ from gi.repository import Adw, Gtk
 
 from minx.gtk.widgets import icon_button, plain_row
 
-_TOOL_NOTES = {
-    "functions": "get_local_time, calc, read_file and list_dir, gated outside the output folder",
-    "python": "run_python, every run gated",
-    "news": "fetch_news behind the !news, !games and !finance bangs",
-    "web_search": "hosted search; sources listed under the reply",
-    "image_generation": "images land in the output folder",
-    "shell": "local shell with check_job, every call gated; excludes code_interpreter",
-    "apply_patch": "file edits, every patch gated",
-    "code_interpreter": "hosted container billed per minute; excludes shell",
-    "file_search": "searches the vector stores below",
-    "mcp": "the remote MCP servers below",
-    "programmatic_tool_calling": "a hosted runtime drives the tools; gpt-5.6 and later",
-}
-
 
 def _on_off(value: bool) -> str:
     return "on" if value else "off"
@@ -160,6 +146,7 @@ class SettingsPanel(Adw.PreferencesPage):
         self._groups: list[Adw.PreferencesGroup] = []
         self._updates: list[Callable[[dict], None]] = []
         self._tool_rows: dict[str, ToggleRow] = {}
+        self._tool_notes: dict[str, str] = {}
         self._state: dict = {}
 
     def run(self, line: str) -> None:
@@ -246,8 +233,9 @@ class SettingsPanel(Adw.PreferencesPage):
         request.add(self._track(domains, _domains))
 
         tools = self._group("Tools", "Toggling a group changes the prompt prefix; the cache restarts next call")
+        self._tool_notes = hello.get("tool_notes", {})
         for key in vocab.get("tool_keys", []):
-            row = ToggleRow(self, key, lambda v, key=key: f"/tool {key} {_on_off(v)}", _TOOL_NOTES.get(key, ""))
+            row = ToggleRow(self, key, lambda v, key=key: f"/tool {key} {_on_off(v)}", self._tool_notes.get(key, ""))
             self._tool_rows[key] = row
             tools.add(row.widget)
 
@@ -390,7 +378,7 @@ class SettingsPanel(Adw.PreferencesPage):
             enabled = set(state.get("enabled_tools", []))
             for key, row in self._tool_rows.items():
                 row.sync(key in enabled)
-                note = _TOOL_NOTES.get(key, "")
+                note = self._tool_notes.get(key, "")
                 if key == "file_search" and not state.get("vector_store_ids"):
                     note += " (needs a vector store)"
                 if key == "mcp" and not state.get("mcp_servers"):

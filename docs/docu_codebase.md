@@ -158,8 +158,8 @@ every one of them, and `tests/test_protocol.py` pins the protocol itself: the
 events the bridge emits are exactly the ones both windows handle, neither
 window reads a hello, vocabulary or snapshot field the bridge does not send
 (the GTK reads resolved through loop variables and nested fields, and a read
-the test cannot resolve fails it), and both sidebars carry the same note for
-every tool group.
+the test cannot resolve fails it), and the hello carries a note for every tool
+group, which both sidebars show.
 
 `~/.minx/` holds everything minx keeps between sessions: `qdrant/` and
 `mem0-history.db` (memory), `mem0/` (mem0's own config folder, kept here
@@ -352,9 +352,10 @@ failure-vs-empty display distinction.
   there), yes everywhere else, tool creation included. The y/N gates read
   `settings.yes or settings.auto`, the shell gate takes both, and `yes` holds
   `--yes` alone, so `/auto off` leaves the gates as `--yes` set them;
-  `usertools.set_auto` carries the flag to `create_tool`, which never sees
-  `Settings`. Every gate with a body (shell commands, `run_python`, a patch, an
-  MCP call's arguments, `create_tool`'s code) shows it through `ui.show_block`,
+  executors hands `settings.auto` to `usertools.dispatch` with each call, so
+  `create_tool`'s gate reads the live flag too. Every gate with a body (shell
+  commands, `run_python`, a patch, an MCP call's arguments, `create_tool`'s
+  code) shows it through `ui.show_block`,
   which writes each hidden character as a visible escape; a question alone,
   such as the read and list gate's path, is control-stripped. A patch's question
   names the file the write lands in, symlinks resolved (a delete names the link
@@ -386,8 +387,8 @@ failure-vs-empty display distinction.
 3. Append its definition in `toolkit.build_tools`, in `TOOL_KEYS` order and
    wrapped in `_program_callable` like the other function tools; toggleable
    groups add a key to `TOOL_KEYS`/`DEFAULT_ENABLED` in settings.py and a note
-   to both sidebars (`_TOOL_NOTES` in gtk/settings.py, `toolNotes` in
-   SettingsPanel.swift; `test_protocol.py` fails until they agree), and
+   to `TOOL_NOTES` beside them, which the hello carries to both sidebars
+   (`test_protocol.py` fails until every group has one), and
    `commands._tools` takes any suffix the group's `/tools` line needs.
 4. Set `EPHEMERAL = True` only for bulk-read-once output.
 5. Test: schema strictness, handler round-trip, toolkit gating.
@@ -761,7 +762,9 @@ reading of listing and search lines, review cards, the command quoting and the
 bundled font; then, with an interpreter named, it boots the real bridge
 through the real spawn and reads its hello, checks the child holds the
 protocol descriptors alone, that a request and an event line many pipe reads
-long cross whole, that Stop's SIGINT and Force Quit's SIGKILL reach the child,
+long cross whole and a burst of short ones arrives in order, that the memory
+dialog reads the lines the backend itself writes, that Stop's SIGINT and Force
+Quit's SIGKILL reach the child,
 that minx's stderr reaches the terminal filtered and a terminal gone away is
 no crash, and that a missing interpreter is an error. install.sh runs it before
 assembling the app. It is an executable rather than an XCTest bundle because
@@ -893,7 +896,7 @@ Which OpenAI capabilities minx wires; the API itself is documented in
 | File search + vector stores | wired, off by default | stores.py, `/files` |
 | Remote MCP + approvals | wired, off by default | toolkit.py, executors.py, `/mcp` |
 | Programmatic tool calling (hosted JS runtime driving our tools) | wired, off by default | toolkit.py, executors.py, `/tool programmatic_tool_calling` |
-| Fast mode / ultrafast service tiers | wired; `ultrafast` (access-controlled, sol only) warns as a narrow value. `scale` is not offered: every Responses model rejects it (verified 2026-09-30) | `--service-tier`, `/set service_tier` |
+| Fast mode / ultrafast service tiers | wired; `ultrafast` (gpt-6-astra and gpt-6.1-sol only) warns as a narrow value. `scale` is not offered: every Responses model rejects it (verified 2026-09-30) | `--service-tier`, `/set service_tier` |
 | Multi-agent orchestration (beta) | not wired | docu_openai.md section 3 |
 | models.retrieve | wired: the model is checked at startup, and `/model` and `/image model` check an id before switching | cli.py, commands.py |
 | input_tokens.count | wired | `/tokens` |
@@ -905,4 +908,4 @@ Which OpenAI capabilities minx wires; the API itself is documented in
 | Structured outputs | used by `/save` to name a reply (a strict `json_schema` text format); `responses.parse` is not used | commands.py |
 | Background mode, WebSocket, prompt templates | not wired | docu_openai.md section 3 |
 | Computer use, tool_search, skills | not wired | docu_openai.md sections 7.10, 7.11, 7.13 |
-| Images/Audio/Realtime/Sora/Evals/Admin APIs | not wired | docu_openai.md section 10 |
+| Images/Audio/Realtime/Evals/Admin APIs | not wired | docu_openai.md section 10 |

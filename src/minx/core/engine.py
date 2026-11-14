@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
-import stat
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from pathlib import Path
@@ -15,7 +15,7 @@ import httpx2
 from openai import APIError, APIStatusError
 
 from minx import memory, ui
-from minx.core import events, stores, toolkit
+from minx.core import content, events, stores, toolkit
 from minx.core.conversation import SessionUsage, StatelessState, history_items
 from minx.saved import Saved
 from minx.settings import Settings, window_for
@@ -133,9 +133,9 @@ def _log(repl: Repl, kind: str, payload: object) -> None:
     if repl.log_path is None:
         stamp = dt.datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
         repl.settings.out_dir.mkdir(parents=True, exist_ok=True)
-        repl.log_path = repl.settings.out_dir / f"minx-{stamp}.jsonl"
-        # the log is a full unredacted transcript; keep it off other accounts
-        repl.log_path.touch(mode=stat.S_IRUSR | stat.S_IWUSR, exist_ok=True)
+        # the log is a full transcript, MCP tokens alone redacted: a new file of this session's own, kept off other accounts
+        repl.log_path, fd = content.claim(repl.settings.out_dir / f"minx-{stamp}.jsonl", content.PRIVATE_FILE)
+        os.close(fd)
         ui.status(f"logging JSON to {repl.log_path}")
     if hasattr(payload, "model_dump"):
         payload = payload.model_dump(mode="json", exclude_none=True, warnings=False)

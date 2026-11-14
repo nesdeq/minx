@@ -64,7 +64,7 @@ def test_narrow_values_warn_whichever_way_they_arrived(capsys):
     base = Settings()
     base.service_tier = "ultrafast"
     cli._warn_settings(cli.build_settings(cli.parse_args([]), base))
-    assert "access-controlled" in capsys.readouterr().out
+    assert "serves gpt-6-astra and gpt-6.1-sol only" in capsys.readouterr().out
     cli._warn_settings(Settings())
     assert capsys.readouterr().out == ""  # the built-in defaults never warn
 
@@ -152,11 +152,11 @@ def test_service_tier_accepts_fast_and_refuses_scale():
 
 
 def test_service_tier_ultrafast_is_accepted_and_warned(capsys):
-    # access-controlled and sol-only, so it warns like every other narrow value
+    # two models serve it, so it warns like every other narrow value
     settings = _settings(["--service-tier", "ultrafast"])
     assert settings.service_tier == "ultrafast"
     cli._warn_settings(settings)
-    assert "access-controlled" in capsys.readouterr().out
+    assert "serves gpt-6-astra and gpt-6.1-sol only" in capsys.readouterr().out
 
 
 def test_tool_spec_rejects_malformed():

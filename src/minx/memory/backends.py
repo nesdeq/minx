@@ -175,8 +175,9 @@ class Mem0Memory:
         text = " ".join(text.split())
         if not text:  # an empty entry would be undeletable noise; refuse it
             return "nothing to save (content was empty)"
-        needle = (replaces or "").strip()
-        superseded = {m["id"] for m in self._all()} if needle else set()
+        needle = _fold(replaces or "")
+        # read before the add, so the new entry cannot be among what it replaces
+        outdated = [m["id"] for m in self._all() if needle in _fold(m.get("memory") or "")] if needle else []
         # infer=False: the fact is already distilled; store it verbatim.
         self.mem.add(
             text,
@@ -184,17 +185,7 @@ class Mem0Memory:
             infer=False,
             metadata={"tier": "core" if core else "saved"},
         )
-        replaced = 0
-        problems: list[str] = []
-        if superseded:
-            # scoped to ids that predate the add, so the new entry cannot delete itself
-            folded = _fold(needle)
-            victims = [
-                m["id"]
-                for m in self._all()
-                if m.get("id") in superseded and folded in _fold(m.get("memory") or "")
-            ]
-            replaced, problems = self._delete(victims)
+        replaced, problems = self._delete(outdated)
         where = "core digest" if core else "archive"
         if replaces is None:
             return f"saved to {where}"

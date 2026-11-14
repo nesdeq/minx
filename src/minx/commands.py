@@ -6,7 +6,6 @@ import datetime as dt
 import json
 import re
 import shlex
-import stat
 from http import HTTPStatus
 from pathlib import Path
 
@@ -212,6 +211,10 @@ def _model(repl, arg: str):
     ui.status(f"model = {arg}{note}")
 
 
+# the words that put a clearable setting back to unset
+_CLEAR = ("off", "default")
+
+
 def _choose(settings, attr: str, value: str, choices: tuple, clear: tuple[str, ...]) -> bool:
     """Sets attr to a word from its vocabulary, or None for a clearing word; any other word warns and changes nothing, returning False."""
     if value in clear:
@@ -230,7 +233,7 @@ def _warn_narrow(field: str, value: str | None) -> None:
         ui.warn(note)
 
 
-def _choice_setter(attr: str, choices: tuple, clear: tuple[str, ...] = ("off", "default")):
+def _choice_setter(attr: str, choices: tuple, clear: tuple[str, ...] = _CLEAR):
     def setter(repl, arg: str):
         if not arg:
             ui.info(f"{attr}: {getattr(repl.settings, attr)}")
@@ -304,6 +307,16 @@ def _tool(repl, arg: str):
     ui.status(f"{key} {'enabled' if turn_on else 'disabled'} (prompt prefix changed; cache resets next call)")
 
 
+# the /image keys that take a word: the attribute each sets, its vocabulary, and the words that clear it
+_IMAGE_CHOICES: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {
+    "size": ("size", IMAGE_SIZES, ()),
+    "quality": ("quality", IMAGE_QUALITIES, ()),
+    "format": ("output_format", IMAGE_FORMATS, ()),
+    "background": ("background", IMAGE_BACKGROUNDS, ()),
+    "fidelity": ("input_fidelity", IMAGE_FIDELITIES, _CLEAR),
+}
+
+
 def _image(repl, arg: str):
     img = repl.settings.image
     if not arg:
@@ -318,28 +331,17 @@ def _image(repl, arg: str):
         ui.warn("usage: /image <key> <value>")
         return
     key, value = words
-    valid = {
-        "size": IMAGE_SIZES,
-        "quality": IMAGE_QUALITIES,
-        "format": IMAGE_FORMATS,
-        "background": IMAGE_BACKGROUNDS,
-        "fidelity": IMAGE_FIDELITIES,
-    }
     if key == "model":
-        if value in ("off", "default"):
+        if value in _CLEAR:
             img.model = None
         elif _available(repl, value):
             img.model = value
         else:
             return
-    elif key in valid:
-        if value not in valid[key] and not (key == "fidelity" and value in ("off", "default")):
-            ui.warn(f"expected one of {', '.join(valid[key])}")
+    elif key in _IMAGE_CHOICES:
+        attr, choices, clear = _IMAGE_CHOICES[key]
+        if not _choose(img, attr, value, choices, clear):
             return
-        if key == "fidelity":
-            img.input_fidelity = None if value in ("off", "default") else value
-        else:
-            setattr(img, {"format": "output_format"}.get(key, key), value)
     else:
         ui.warn(f"unknown image key {key!r}")
         return
@@ -414,7 +416,6 @@ def _auto(repl, arg: str):
         return
     s = repl.settings
     s.auto = arg == "on" if arg else not s.auto
-    usertools.set_auto(s.auto)
     if s.auto:
         ui.status("auto on: shell calls go to the background, every other gate is approved")
     elif s.yes:
@@ -427,7 +428,6 @@ def _reset(repl) -> None:
     # the file goes first: a delete that fails leaves the session's settings as they were, never half reset
     deleted = repl.saved.clear() if repl.saved is not None else False
     saved.restore_defaults(repl.settings)
-    usertools.set_auto(repl.settings.auto)
     if repl.saved is not None:
         repl.saved.track(repl.settings)
     file_note = "settings.json deleted" if deleted else "no settings.json to delete"
@@ -661,9 +661,9 @@ def _save_transcript(repl) -> None:
         ui.warn("no transcript to save yet")
         return
     repl.settings.out_dir.mkdir(parents=True, exist_ok=True)
-    # a full unredacted record, like the wire log: owner-only from the first byte
+    # a full record of what was said, as the wire log is: owner-only from the first byte
     target = repl.settings.out_dir / f"transcript-{_stamp()}.md"
-    with content.created(target, stat.S_IRUSR | stat.S_IWUSR) as (path, fh):
+    with content.created(target, content.PRIVATE_FILE) as (path, fh):
         fh.write("".join(f"## {who}\n\n{text.rstrip()}\n\n" for who, text in repl.transcript).encode("utf-8"))
     ui.status(f"transcript saved to {path}")
 

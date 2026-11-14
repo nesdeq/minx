@@ -130,6 +130,7 @@ SERVICE_TIERS = ("auto", "default", "flex", "priority", "fast", "ultrafast")
 CACHE_RETENTIONS = ("in_memory", "24h")
 TOOL_CHOICES = ("auto", "required", "none")
 SEARCH_CONTEXT_SIZES = ("low", "medium", "high")
+CI_MEMORY_LIMITS = ("1g", "4g", "16g", "64g")
 MCP_APPROVALS = ("always", "never")
 
 # the API's own floor for max_output_tokens: 15 is rejected as below its minimum (verified 2026-09-30)
@@ -172,9 +173,23 @@ DEFAULT_ENABLED = (
     "shell",
     "apply_patch",
 )
+# what each group offers, shown beside its switch in both windows' sidebars
+TOOL_NOTES: dict[str, str] = {
+    "functions": "get_local_time, calc, read_file and list_dir, gated outside the output folder",
+    "python": "run_python, every run gated",
+    "news": "fetch_news behind the !news, !games and !finance bangs",
+    "web_search": "hosted search; sources listed under the reply",
+    "image_generation": "images land in the output folder",
+    "shell": "local shell with check_job, every call gated; excludes code_interpreter",
+    "apply_patch": "file edits, every patch gated",
+    "code_interpreter": "hosted container billed per minute; excludes shell",
+    "file_search": "searches the vector stores below",
+    "mcp": "the remote MCP servers below",
+    "programmatic_tool_calling": "a hosted runtime drives the tools; gpt-5.6 and later",
+}
 
 # the date PRICES/CONTEXT_WINDOWS mirror developers.openai.com; bump on refresh
-MODEL_DATA_VERIFIED = "2026-09-30"
+MODEL_DATA_VERIFIED = "2026-11-08"
 
 # USD per 1M tokens (input, cached input, cache write, output); None bills at the input rate: a free write or an unpublished rate.
 PRICES: dict[str, tuple[float, float | None, float | None, float]] = {
@@ -188,12 +203,14 @@ PRICES: dict[str, tuple[float, float | None, float | None, float]] = {
     "gpt-5.5": (5.00, 0.50, None, 30.00),
     "gpt-5.5-pro": (30.00, None, None, 180.00),
     "gpt-5.6-luna": (0.20, 0.02, 0.25, 1.20),
-    # sol runs a promotional rate at least through 2026-11-21
+    # sol's rate is promotional until 2026-11-30
     "gpt-5.6-sol": (4.00, 0.40, 5.00, 20.00),
     "gpt-5.6-terra": (2.00, 0.20, 2.50, 12.00),
     "gpt-6-astra": (10.00, 1.00, 12.50, 50.00),
     "gpt-6-luna": (0.10, 0.01, 0.125, 0.50),
     "gpt-6-sol": (2.00, 0.20, 2.50, 10.00),
+    "gpt-6.1-sol": (2.00, 0.10, 2.50, 10.00),
+    "gpt-6.1-terra": (1.00, 0.05, 1.25, 5.00),
 }
 
 # Past this, wide-window models bill the whole request at the long-context tier.
@@ -211,6 +228,8 @@ LONG_CONTEXT_PRICES: dict[str, tuple[float, float | None, float | None, float]] 
     "gpt-6-astra": (20.00, 2.00, 25.00, 75.00),
     "gpt-6-luna": (0.20, 0.02, 0.25, 0.75),
     "gpt-6-sol": (4.00, 0.40, 5.00, 15.00),
+    "gpt-6.1-sol": (4.00, 0.20, 5.00, 15.00),
+    "gpt-6.1-terra": (2.00, 0.10, 2.50, 7.50),
 }
 
 # $10.00 per 1k web search tool calls, all models.
@@ -219,7 +238,7 @@ WEB_SEARCH_PRICE_PER_CALL = 10.00 / 1000
 # Values only some models accept; membership cannot validate them, so setters warn.
 NARROW_VALUES: dict[str, dict[str, str]] = {
     "effort": {
-        "none": "is rejected by gpt-6-astra",
+        "none": "is rejected by gpt-6-astra and gpt-6.1-sol",
         "minimal": "exists only on the gpt-5 generation",
         "xhigh": "exists only on gpt-5.2 and later",
         "max": "exists only on gpt-5.6 and later",
@@ -227,7 +246,7 @@ NARROW_VALUES: dict[str, dict[str, str]] = {
     "reasoning_context": {"all_turns": "is rejected by gpt-5.1"},
     "cache_retention": {"in_memory": "is rejected by gpt-5.5 and later"},
     "service_tier": {
-        "ultrafast": "is access-controlled and serves gpt-5.6-sol only",
+        "ultrafast": "serves gpt-6-astra and gpt-6.1-sol only",
     },
 }
 
@@ -254,6 +273,8 @@ CONTEXT_WINDOWS: dict[str, int] = {
     "gpt-6-astra": 1_050_000,
     "gpt-6-luna": 1_050_000,
     "gpt-6-sol": 1_050_000,
+    "gpt-6.1-sol": 1_050_000,
+    "gpt-6.1-terra": 1_050_000,
 }
 
 # Groups the API rejects together (mutually_exclusive_parameters).

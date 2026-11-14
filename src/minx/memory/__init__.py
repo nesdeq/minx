@@ -10,6 +10,8 @@ from minx.memory.backends import Mem0Memory, MemoryBackendError
 
 __all__ = [
     "HANDLERS",
+    "NO_MATCHES",
+    "NO_MEMORIES",
     "TOOL_DEFINITIONS",
     "Mem0Memory",
     "MemoryBackendError",
@@ -33,6 +35,10 @@ _auto_threads: list[threading.Thread] = []
 _digest_listener: Callable[[str | None], None] | None = None
 _last_digest: str | None = None
 
+# tool_search's two empty answers, which executors shows as zero hits
+NO_MEMORIES = "no memories stored yet"
+NO_MATCHES = "no matching memories"
+
 
 def configure(settings) -> None:
     """Builds the mem0 backend and reads its first digest; any failure raises MemoryBackendError, fatal to startup."""
@@ -49,13 +55,15 @@ def configure(settings) -> None:
         ) from exc
     try:
         _last_digest = _backend.digest()
-    except Exception as exc:
-        # the store opened for a start that fails is closed, and a close error must not mask the digest failure
+    except BaseException as exc:
+        # the store opened for a start that fails or is interrupted is closed, and a close error must not mask why
         backend, _backend = _backend, None
         try:
             backend.close()
         except Exception:
             pass
+        if not isinstance(exc, Exception):
+            raise  # Ctrl+C stays an interrupt
         # with no digest to fall back on, starting would read as an empty memory
         raise MemoryBackendError(f"memory digest failed to load: {type(exc).__name__}: {exc}") from exc
 
@@ -111,14 +119,14 @@ def tool_search(query: str, max_results: int | None) -> str:
             if not query.strip():
                 results = _backend.recent(max_results)
                 if not results:
-                    return "no memories stored yet"
+                    return NO_MEMORIES
             else:
                 # no retry of our own: mem0's OpenAI client already retries a transient failure, and any other fails the same again
                 results = _backend.search(query, max_results)
     except Exception as exc:
         return f"error: memory search failed: {type(exc).__name__}: {exc}"
     if not results:
-        return "no matching memories"
+        return NO_MATCHES
     return "\n".join(results)
 
 

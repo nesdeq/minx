@@ -68,7 +68,7 @@ class SessionUsage:
         self.web_calls = 0
         self.images = 0
         self.cost = 0.0
-        self.cost_complete = True  # False once an unpriced model contributed
+        self.cost_complete = True  # False once a call's cost is unknown: no usage block, or a model or tier the tables do not price
 
     def add(self, usage, model: str, web_calls: int, images: int, service_tier: str | None = None) -> None:
         self.calls += 1

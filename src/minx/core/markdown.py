@@ -503,19 +503,24 @@ class MarkdownStream:
         return rendered
 
     def _underscore_closes(self, buf: str, start: int, final: bool):
-        """Whether a lone '_' later on the line closes emphasis opened before start, so identifiers keep theirs; None while unsure."""
+        """Whether a lone '_' later on the line, outside code spans, closes emphasis opened before start, so identifiers keep theirs; None while unsure."""
         n = len(buf)
         j = start
         in_first_word = True  # an underscore still inside it makes this a name
+        in_code = False
         while j < n:
             ch = buf[j]
             if ch == "\n":
                 return False
+            if ch == "`":
+                in_code = not in_code
+                j += 1
+                continue
             if ch.isspace():
                 in_first_word = False
                 j += 1
                 continue
-            if ch != "_":
+            if ch != "_" or in_code:
                 j += 1
                 continue
             run = 1

@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-from minx import ui
+from minx import memory, ui
 from minx.core import content
 from minx.core.conversation import dump_item
 from minx.settings import Settings
@@ -32,9 +32,15 @@ _INTERRUPT_NOTE = "interrupted by the user before this call finished"
 
 # 128 + SIGINT, the shell's convention for a process killed by an interrupt; the bridge exits with it too
 SIGINT_EXIT = 128 + int(signal.SIGINT)
+# the conventional generic failure, for a command that never ran: declined, skipped, or its executor raised
+_FAILURE_EXIT = 1
 
 # every permission bit and no elevation bit
 _PERMISSION_BITS = stat.S_IRWXU | stat.S_IRWXG | stat.S_IRWXO
+
+# read once at import, before any thread exists: the umask is read only by setting it, which a file another thread creates meanwhile would miss
+_UMASK = os.umask(0)
+os.umask(_UMASK)
 
 
 def collect_work(response) -> list:
@@ -92,11 +98,7 @@ def interrupted_outputs(items: list[dict]) -> list[dict]:
 def _answer(itype: str, ident: str, note: str, exit_code: int) -> dict:
     """The output answering a call of itype that produced none of its own; ident is the call id, or an MCP request's own id."""
     if itype == "shell_call":
-        return {
-            "type": "shell_call_output",
-            "call_id": ident,
-            "output": [{"stdout": "", "stderr": note, "outcome": {"type": "exit", "exit_code": exit_code}}],
-        }
+        return {"type": "shell_call_output", "call_id": ident, "output": [_exited(note, exit_code)]}
     if itype == "apply_patch_call":
         return _patch_output(ident, "failed", note)
     if itype == "mcp_approval_request":
@@ -104,11 +106,16 @@ def _answer(itype: str, ident: str, note: str, exit_code: int) -> dict:
     return {"type": f"{itype}_output", "call_id": ident, "output": note}
 
 
+def _exited(stderr: str, exit_code: int, stdout: str = "") -> dict:
+    """One command's entry in a shell call's output, for a command that exited or never ran."""
+    return {"stdout": stdout, "stderr": stderr, "outcome": {"type": "exit", "exit_code": exit_code}}
+
+
 def _failed(item, note: str) -> dict:
-    """The answer for a call whose executor raised, exit 1 being the conventional generic failure."""
+    """The answer for a call whose executor raised."""
     if item.type == "mcp_approval_request":
-        return _answer(item.type, item.id, note, 1)
-    return _with_caller(_answer(item.type, item.call_id, note, 1), item)
+        return _answer(item.type, item.id, note, _FAILURE_EXIT)
+    return _with_caller(_answer(item.type, item.call_id, note, _FAILURE_EXIT), item)
 
 
 def ephemeral_call_ids(work: list) -> set[str]:
@@ -152,14 +159,14 @@ def _function_call(item, settings: Settings) -> dict:
     if question is not None and not ui.confirm(question, settings.yes or settings.auto):
         output = f"user declined this {item.name} call"
     elif usertools.handles(item.name):
-        output = usertools.dispatch(item.name, item.arguments)
+        output = usertools.dispatch(item.name, item.arguments, settings.auto)
     else:
         output = builtin_tools.call_function(item.name, item.arguments)
         if item.name == "search_memory":
             # a failure must never display as an empty archive
             if output.startswith("error:"):
                 ui.warn(f"memory search failed: {output.removeprefix('error:').strip()}")
-            elif output.startswith(("no matching", "no memories")):
+            elif output in (memory.NO_MATCHES, memory.NO_MEMORIES):
                 ui.status("memory: 0 hit(s)")
             else:
                 ui.status(f"memory: {len(output.splitlines())} hit(s)")
@@ -195,7 +202,7 @@ def _call_label(item) -> str:
 
 
 def _custom_tool_call(item, settings: Settings) -> dict:
-    if item.name == "run_python":
+    if item.name == builtin_tools.PYTHON_TOOL_DEFINITION["name"]:
         code = builtin_tools.python_source(item.input)
         ui.show_block(code, "python")
         if ui.confirm("run this Python script?", settings.yes or settings.auto):
@@ -226,14 +233,7 @@ def _shell_call(item, settings: Settings) -> dict:
 
     entries: list[dict] = result["output"]
     if decision == "no":
-        # exit 1, the conventional generic failure; the message says why
-        entries.append(
-            {
-                "stdout": "",
-                "stderr": "user declined execution",
-                "outcome": {"type": "exit", "exit_code": 1},
-            }
-        )
+        entries.append(_exited("user declined execution", _FAILURE_EXIT))
     elif decision == "background":
         job = jobs.start(commands, settings.out_dir)
         ui.status(f"job {job.id} started in background (log: {job.log_path})")
@@ -243,14 +243,7 @@ def _shell_call(item, settings: Settings) -> dict:
             f"check_job with job_id={job.id} for status and output; do not assume "
             "they finished."
         )
-        entries.extend(
-            {
-                "stdout": note if i == 0 else "",
-                "stderr": "",
-                "outcome": {"type": "exit", "exit_code": 0},
-            }
-            for i in range(len(commands))
-        )
+        entries.extend(_exited("", 0, note if i == 0 else "") for i in range(len(commands)))
     else:
         # timeout_ms is a real bound at 0, not "unset": only None means no deadline; one past float range is none either
         try:
@@ -262,13 +255,7 @@ def _shell_call(item, settings: Settings) -> dict:
         settings.out_dir.mkdir(parents=True, exist_ok=True)  # the commands run in it
         for cmd in commands:
             if interrupted:
-                entries.append(
-                    {
-                        "stdout": "",
-                        "stderr": "skipped: an earlier command was interrupted by the user",
-                        "outcome": {"type": "exit", "exit_code": 1},
-                    }
-                )
+                entries.append(_exited("skipped: an earlier command was interrupted by the user", _FAILURE_EXIT))
                 continue
             remaining = deadline - time.monotonic() if deadline is not None else None
             if remaining is not None and remaining <= 0:
@@ -467,9 +454,7 @@ def _write_atomic(path: Path, text: str) -> None:
         # rwx bits only: S_IMODE would carry setuid, setgid and sticky across a rewrite by model-authored text
         mode = path.stat().st_mode & _PERMISSION_BITS
     except FileNotFoundError:
-        umask = os.umask(0)
-        os.umask(umask)
-        mode = content.OPEN_CREATION_MODE & ~umask
+        mode = content.OPEN_CREATION_MODE & ~_UMASK
     content.write_atomic(path, text, mode)
 
 

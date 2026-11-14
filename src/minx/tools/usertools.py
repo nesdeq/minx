@@ -79,7 +79,6 @@ _RUNNER = (
 )
 
 _dir: Path | None = None
-_auto: bool = False
 _registry: dict[str, tuple[dict, Path]] = {}
 
 
@@ -144,11 +143,10 @@ def _json_problem(schema: dict) -> str | None:
     return None
 
 
-def configure(directory: Path, auto: bool = False) -> None:
+def configure(directory: Path) -> None:
     """Loads every persisted tool that passes create_tool's own checks; any other file is skipped with a warning."""
-    global _dir, _auto
+    global _dir
     _dir = directory
-    _auto = auto
     _dir.mkdir(parents=True, exist_ok=True)
     _registry.clear()
     for path in sorted(_dir.glob("*.py")):
@@ -162,12 +160,6 @@ def configure(directory: Path, auto: bool = False) -> None:
             ui.warn(f"skipping user tool {path.name}: {problem}")
             continue
         _registry[definition["name"]] = (definition, path)
-
-
-def set_auto(auto: bool) -> None:
-    """Whether create_tool registers unasked, the one gate only auto answers."""
-    global _auto
-    _auto = auto
 
 
 def _read_definition(path: Path) -> dict:
@@ -195,11 +187,11 @@ def handles(name: str) -> bool:
     return name == CREATE_TOOL_DEFINITION["name"] or name in _registry
 
 
-def dispatch(name: str, arguments: str) -> str:
-    """Runs create_tool or a user tool; any failure returns as an error string, as a built-in call's does."""
+def dispatch(name: str, arguments: str, auto: bool) -> str:
+    """Runs create_tool, its gate answered unasked under auto, or a user tool; any failure returns as an error string, as a built-in call's does."""
     try:
         if name == CREATE_TOOL_DEFINITION["name"]:
-            return handle_create(arguments)
+            return handle_create(arguments, auto)
         return run(name, arguments)
     except Exception as exc:
         return f"error: {type(exc).__name__}: {exc}"
@@ -274,8 +266,8 @@ def _strictify(node) -> None:
             _strictify(node[key])
 
 
-def handle_create(arguments: str) -> str:
-    """Validate, gate on approval, persist, register. Returns model feedback."""
+def handle_create(arguments: str, auto: bool = False) -> str:
+    """Validate, gate on approval unless auto answers it, persist, register. Returns model feedback."""
     if _dir is None:
         return "error: user tools are disabled"
     args = builtin_tools.parse_arguments(arguments)
@@ -341,11 +333,11 @@ def handle_create(arguments: str) -> str:
         return f"error: python_code does not compile inside the tool file: {type(exc).__name__}: {exc}"
     ui.show_block(preview + "\n\n" + code, f"create_tool: {action} {name}")
     # --yes stops short of here: reviewing model-authored code is the security boundary, and only auto answers it
-    if not ui.confirm(f"register tool {name!r}? it will run locally when called", _auto):
+    if not ui.confirm(f"register tool {name!r}? it will run locally when called", auto):
         return "user declined to register this tool"
 
     path = _dir / f"{name}.py"
-    path.write_text(body, encoding="utf-8")
+    content.write_atomic(path, body)  # whole or not at all: a write cut short must not leave a working tool truncated
     _registry[name] = (definition, path)
     ui.status(f"tool {name} registered ({path})")
     return f"tool {name!r} is registered and callable from now on"

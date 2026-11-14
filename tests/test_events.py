@@ -175,6 +175,26 @@ def test_a_stream_that_ends_without_a_terminal_event_says_so(capsys):
     assert "the stream ended before the response finished" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    ("ending", "notice"),
+    [
+        ([], "the stream ended before the response finished"),
+        ([SimpleNamespace(type="error", code="x", message="boom")], "stream error x: boom"),
+        ([SimpleNamespace(type="response.incomplete", response=SimpleNamespace(incomplete_details=None))],
+         "response incomplete"),
+        ([SimpleNamespace(type="response.failed", response=SimpleNamespace(error=None))], "response failed"),
+    ],
+)
+def test_a_reply_cut_short_prints_its_held_tail_before_the_notice(monkeypatch, capsys, ending, notice):
+    # flushed only on the way out, the tail landed under the notice, off the reply it belongs to
+    monkeypatch.setattr(ui, "_color", True)
+    cut = SimpleNamespace(type="response.output_text.delta", delta="waiting *")
+    events.render_stream([cut, *ending], _ctx())
+    lines = capsys.readouterr().out.splitlines()
+    assert "waiting *" in lines[0]
+    assert notice in lines[1] and len(lines) == 2
+
+
 def test_a_stream_dying_mid_message_still_prints_its_held_tail(monkeypatch, capsys):
     monkeypatch.setattr(ui, "_color", True)
 

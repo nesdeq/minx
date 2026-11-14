@@ -252,6 +252,15 @@ func markdownChecks(_ t: Tester) {
         t.equal(Markdown.blocks("Title\n-\n"), [.heading(level: 2, text: "Title")])
     }
 
+    t.test("only ASCII digits number a list and only spaces and tabs blank a line, as markdown-it reads them") {
+        t.equal(Markdown.blocks("\u{0661}. a\n"), [.paragraph("\u{0661}. a")])
+        t.equal(Markdown.blocks("\u{00B2}. a\n"), [.paragraph("\u{00B2}. a")])
+        t.equal(Markdown.blocks("a\n\u{00A0}\nb\n"), [.paragraph("a\n\nb")])
+        t.equal(Markdown.blocks("a\n \t\nb\n"), [.paragraph("a"), .paragraph("b")])
+        // the stream cuts at blank lines alone, so it must read one as the parse does
+        streamsLikeWhole(t, "a\n\u{3000}\nb\n\n\u{00A0}\nc\n\nd\n", "spaces that are text") { _ in 1 }
+    }
+
     t.test("nesting stops at markdown-it's depth and the rest reads as text") {
         let limit = Markdown.maxNesting
         var quote = Markdown.blocks(String(repeating: ">", count: limit + 5) + " deep\n")

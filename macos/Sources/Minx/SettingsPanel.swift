@@ -435,25 +435,11 @@ struct SettingsPanel: View {
     }
 
     private func note(_ key: String) -> String {
-        var text = Self.toolNotes[key] ?? ""
+        var text = hello.toolNotes[key] ?? ""
         if key == "file_search", state.vectorStoreIds.isEmpty { text += " (needs a vector store)" }
         if key == "mcp", state.mcpServers.isEmpty { text += " (needs a server)" }
         return text
     }
-
-    static let toolNotes = [
-        "functions": "get_local_time, calc, read_file and list_dir, gated outside the output folder",
-        "python": "run_python, every run gated",
-        "news": "fetch_news behind the !news, !games and !finance bangs",
-        "web_search": "hosted search; sources listed under the reply",
-        "image_generation": "images land in the output folder",
-        "shell": "local shell with check_job, every call gated; excludes code_interpreter",
-        "apply_patch": "file edits, every patch gated",
-        "code_interpreter": "hosted container billed per minute; excludes shell",
-        "file_search": "searches the vector stores below",
-        "mcp": "the remote MCP servers below",
-        "programmatic_tool_calling": "a hosted runtime drives the tools; gpt-5.6 and later",
-    ]
 }
 
 struct Option: Identifiable {

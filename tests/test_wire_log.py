@@ -49,6 +49,27 @@ def test_log_file_is_created_private_to_its_owner(tmp_path, capsys):
     assert "logging JSON to" in capsys.readouterr().out
 
 
+def test_the_log_never_lands_in_a_file_it_did_not_create(tmp_path, monkeypatch):
+    # an earlier session's log under the same stamp, or a link planted at the name, keeps its bytes and its mode
+    class _Clock(engine.dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 14, 12, 0, 0, tzinfo=tz)
+
+    monkeypatch.setattr(engine.dt, "datetime", _Clock)
+    out = tmp_path / "out"
+    out.mkdir()
+    elsewhere = tmp_path / "elsewhere.txt"
+    elsewhere.write_text("not a log\n")
+    (out / "minx-20261114-120000.jsonl").symlink_to(elsewhere)
+    repl = _repl(tmp_path, log_json=True)
+    engine._log(repl, "request", {"model": "m"})
+    assert repl.log_path == out / "minx-20261114-120000-2.jsonl"
+    assert elsewhere.read_text() == "not a log\n"
+    assert repl.log_path.stat().st_mode & 0o777 == stat.S_IRUSR | stat.S_IWUSR
+    assert [r["kind"] for r in _records(repl)] == ["request"]
+
+
 def test_mcp_authorization_is_redacted_in_the_log(tmp_path):
     repl = _repl(tmp_path, log_json=True)
     engine._log(repl, "request", _with_mcp(repl))

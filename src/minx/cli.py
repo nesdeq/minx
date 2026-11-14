@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import fcntl
 import os
-import stat
 import sys
 from http import HTTPStatus
 from pathlib import Path
@@ -22,6 +21,7 @@ from minx.core import content, conversation, engine
 from minx.settings import (
     AUTO_COMPACT_RANGE,
     CACHE_RETENTIONS,
+    CI_MEMORY_LIMITS,
     DEFAULT_MODEL,
     EFFORTS,
     IMAGE_BACKGROUNDS,
@@ -56,10 +56,6 @@ from minx.settings import (
     window_for,
 )
 from minx.tools import builtin_tools, executors, jobs, usertools
-
-# the memory dir and the history in it hold what was said: the owner's alone
-_PRIVATE_DIR = stat.S_IRWXU
-_PRIVATE_FILE = stat.S_IRUSR | stat.S_IWUSR
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -114,7 +110,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--web-context", choices=SEARCH_CONTEXT_SIZES)
     p.add_argument("--allow-domain", action="append", help="web search domain allowlist")
     p.add_argument("--block-domain", action="append", help="web search domain blocklist")
-    p.add_argument("--ci-memory", choices=("1g", "4g", "16g", "64g"))
+    p.add_argument("--ci-memory", choices=CI_MEMORY_LIMITS)
     p.add_argument("--out-dir",
                    help="write images, downloads and logs here instead of the day's "
                         "folder under the output root")
@@ -315,8 +311,8 @@ def banner(repl: engine.Repl) -> None:
 
 def _claim(memory_dir: Path) -> int:
     """Holds <memory-dir>/lock for as long as the returned fd is open, so a second minx on the same memory stops with a plain reason."""
-    memory_dir.mkdir(mode=_PRIVATE_DIR, parents=True, exist_ok=True)
-    fd = os.open(memory_dir / "lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, _PRIVATE_FILE)
+    memory_dir.mkdir(mode=content.PRIVATE_DIR, parents=True, exist_ok=True)
+    fd = os.open(memory_dir / "lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, content.PRIVATE_FILE)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -413,7 +409,7 @@ def _session(args: argparse.Namespace, memory_dir: Path) -> None:
         settings.memory_digest = memory.digest()
         builtin_tools.configure(settings.out_dir)  # scripts run there; relative paths resolve there
         if settings.usertools:
-            usertools.configure(settings.memory_dir / "tools", settings.auto)
+            usertools.configure(settings.memory_dir / "tools")
 
         repl = engine.Repl(
             client, settings, conversation.StatelessState(), conversation.SessionUsage(), saved=store
@@ -499,7 +495,7 @@ def _save_history(path: Path | None) -> None:
         return
     try:
         readline.write_history_file(path)
-        path.chmod(_PRIVATE_FILE)
+        path.chmod(content.PRIVATE_FILE)
     except OSError as exc:
         ui.warn(f"input history not saved: {exc}")
 

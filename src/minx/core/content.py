@@ -30,6 +30,9 @@ IMAGE_LIMIT_BYTES = 512_000_000
 OPEN_CREATION_MODE = (
     stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IWGRP | stat.S_IROTH | stat.S_IWOTH
 )
+# the modes of a file and a folder that hold what was said: the owner's alone
+PRIVATE_FILE = stat.S_IRUSR | stat.S_IWUSR
+PRIVATE_DIR = stat.S_IRWXU
 
 
 def safe_name(name: str, fallback: str) -> str:
@@ -57,7 +60,17 @@ def claim(path: Path, mode: int = OPEN_CREATION_MODE) -> tuple[Path, int]:
             return candidate, os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
         except FileExistsError:  # a file, a directory or a dangling link holds the name; it stays as it is
             n += 1
-            candidate = path.with_name(f"{path.stem}-{n}{path.suffix}")
+            candidate = _numbered(path, n)
+
+
+def _numbered(path: Path, n: int) -> Path:
+    """path's nth sibling, its stem cut where the number would push a name that fit past what the folder takes."""
+    tail = f"-{n}{path.suffix}"
+    stem = path.stem
+    limit = name_max(path.parent)
+    if limit is not None:
+        stem = stem.encode("utf-8")[: max(limit - len(tail.encode("utf-8")), 0)].decode("utf-8", "ignore")
+    return path.with_name(stem + tail)
 
 
 @contextlib.contextmanager

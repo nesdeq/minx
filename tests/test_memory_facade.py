@@ -139,6 +139,27 @@ def test_a_first_digest_that_fails_closes_the_store_it_opened(monkeypatch, tmp_p
     assert memory.get() is None
 
 
+def test_ctrl_c_during_the_first_digest_closes_the_store_and_stays_an_interrupt(monkeypatch, tmp_path):
+    # the read scans the whole collection, so the interrupt can land in it; cli exits 130 without a flush
+    closed = []
+
+    class _Fake:
+        def __init__(self, directory, user_id):
+            pass
+
+        def digest(self):
+            raise KeyboardInterrupt
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(memory, "Mem0Memory", _Fake)
+    with pytest.raises(KeyboardInterrupt):
+        memory.configure(_settings(tmp_path))
+    assert closed == [True]
+    assert memory.get() is None
+
+
 def test_a_close_that_fails_does_not_mask_the_digest_failure(monkeypatch, tmp_path):
     class _Fake:
         def __init__(self, directory, user_id):

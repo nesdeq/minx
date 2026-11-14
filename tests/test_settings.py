@@ -68,6 +68,19 @@ def test_turn_cost_is_unavailable_on_a_tier_the_price_tables_do_not_hold():
         assert settings.turn_cost(usage, "gpt-5.1", 0, tier) is None, tier
 
 
+def test_the_tables_hold_one_set_of_models():
+    # a model priced without its window would estimate costs and never arm auto-compact, and the other way round
+    assert set(settings.PRICES) == set(settings.CONTEXT_WINDOWS)
+    assert set(settings.LONG_CONTEXT_PRICES) <= set(settings.PRICES)
+
+
+def test_the_gpt_6_1_models_are_priced_with_their_five_percent_cache_reads():
+    for model, rate in (("gpt-6.1-sol", 2.00), ("gpt-6.1-terra", 1.00)):
+        cost = settings.turn_cost(_usage(1_000_000, 0, cached=1_000_000), model)
+        assert cost == pytest.approx(2 * rate * 0.05), model  # past the threshold, so the long-context tier
+        assert settings.window_for(model) == 1_050_000
+
+
 def test_every_narrow_field_is_a_setting():
     # the startup warning reads each field NARROW_VALUES names off the settings
     assert set(settings.NARROW_VALUES) <= {field.name for field in dataclasses.fields(settings.Settings)}

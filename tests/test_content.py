@@ -160,6 +160,20 @@ def test_claim_takes_the_first_name_nothing_holds_and_opens_none_that_is_taken(t
     assert path == tmp_path / "fresh.md"
 
 
+def test_a_numbered_sibling_of_a_name_at_the_limit_still_fits(tmp_path):
+    # the number is claim's own addition, so it may not turn a name that fit into ENAMETOOLONG
+    limit = content.name_max(tmp_path)
+    full = tmp_path / ("é" * ((limit - len(".md")) // 2) + ".md")  # two bytes each: the cut must not split one
+    taken = []
+    for _ in range(3):
+        path, fd = content.claim(full)
+        os.close(fd)
+        taken.append(path.name)
+    assert taken[0] == full.name and len(set(taken)) == 3
+    assert taken[1].endswith("é-2.md") and taken[2].endswith("é-3.md")
+    assert all(len(name.encode()) <= limit for name in taken)
+
+
 def test_a_created_file_whose_block_fails_is_removed_and_the_failure_goes_on(tmp_path):
     import pytest
 

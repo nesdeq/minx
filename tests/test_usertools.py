@@ -194,11 +194,11 @@ def test_create_tool_refuses_a_schema_that_is_not_strict_legal(tmp_path):
             "a": {"type": "array", "properties": {"b": {"type": "object", "not": {}}}}
         },
     })
-    usertools.configure(tmp_path, auto=True)
+    usertools.configure(tmp_path)
     out = usertools.handle_create(json.dumps({
         "name": "poisoned", "description": "d",
         "parameters_json": bad, "python_code": CODE,
-    }))
+    }), auto=True)
     assert out.startswith("error:") and "only valid on an object" in out
     assert list(tmp_path.glob("*.py")) == []  # nothing reached disk
     assert not usertools.handles("poisoned")
@@ -275,13 +275,12 @@ def test_create_tool_gate_yields_only_to_auto(tmp_path, monkeypatch):
         ),
         "python_code": CODE,
     })
-    usertools.configure(tmp_path, auto=True)
+    usertools.configure(tmp_path)
     monkeypatch.setattr(ui, "_ask", lambda *a: pytest.fail("the gate must not prompt"))
-    assert "registered" in usertools.handle_create(payload)
+    assert "registered" in usertools.handle_create(payload, auto=True)
     assert (tmp_path / "word_count.py").exists()
 
-    usertools.configure(tmp_path)  # without --auto the gate is back, and a decline holds
-    asked = []
+    asked = []  # without auto the gate is back, and a decline holds
     monkeypatch.setattr(ui, "confirm", lambda prompt, auto_yes=False: asked.append(auto_yes) or False)
     assert usertools.handle_create(payload) == "user declined to register this tool"
     assert asked == [False]  # the gate is asked with auto off, not answered for the user
@@ -369,11 +368,11 @@ EAGER_ANNOTATION_CODE = "def f(a: (b := 1)):\n    return a\n\n\ndef run(args):\n
 
 
 def test_create_tool_accepts_code_that_compiles_the_way_the_import_loader_compiles_it(tmp_path):
-    usertools.configure(tmp_path, auto=True)
+    usertools.configure(tmp_path)
     out = usertools.handle_create(json.dumps({
         "name": "eager", "description": "d", "parameters_json": '{"type": "object"}',
         "python_code": EAGER_ANNOTATION_CODE,
-    }))
+    }), auto=True)
     assert "registered" in out
     assert usertools.run("eager", "{}") == "ran ok"
 
@@ -386,14 +385,15 @@ def test_loading_keeps_a_tool_file_that_compiles_the_way_the_import_loader_compi
 
 
 def _create(name="t", parameters_json='{"type": "object"}', python_code=CODE, description="d"):
+    """create_tool with its gate answered, as under auto."""
     return usertools.handle_create(json.dumps({
         "name": name, "description": description, "parameters_json": parameters_json, "python_code": python_code,
-    }))
+    }), auto=True)
 
 
 def test_create_tool_refuses_a_name_the_api_the_folder_or_a_built_in_holds(tmp_path, monkeypatch):
     # the name becomes the file <name>.py, so it is the only thing between the model and a path outside the folder
-    usertools.configure(tmp_path, auto=True)
+    usertools.configure(tmp_path)
     rule = "error: name must match [a-z][a-z0-9_]* and be at most {} characters"
     for name in ("Upper", "../x", "a" * (usertools.API_FUNCTION_NAME_MAX + 1)):
         assert _create(name) == rule.format(usertools.API_FUNCTION_NAME_MAX), name
@@ -404,7 +404,7 @@ def test_create_tool_refuses_a_name_the_api_the_folder_or_a_built_in_holds(tmp_p
 
 
 def test_create_tool_refuses_a_schema_or_code_it_could_not_run(tmp_path):
-    usertools.configure(tmp_path, auto=True)
+    usertools.configure(tmp_path)
     assert _create(parameters_json="not json").startswith("error: parameters_json is not valid JSON")
     assert _create(parameters_json='{"type": "string"}') == "error: parameters_json must be a JSON Schema of type object"
     assert _create(python_code="x = 1\n") == "error: python_code must define run(args) at module level"
@@ -414,7 +414,7 @@ def test_create_tool_refuses_a_schema_or_code_it_could_not_run(tmp_path):
 
 def test_a_reloaded_tool_keeps_the_bytes_it_was_first_sent_in(tmp_path):
     # the request prefix is byte-compared across sessions, and dict equality would miss a reordered key
-    usertools.configure(tmp_path, auto=True)
+    usertools.configure(tmp_path)
     assert "registered" in _create("word_count", json.dumps(_definition()["parameters"]), description="Count words.")
     sent = json.dumps(usertools.definitions())
     usertools.configure(tmp_path)
@@ -422,14 +422,14 @@ def test_a_reloaded_tool_keeps_the_bytes_it_was_first_sent_in(tmp_path):
 
 
 def test_tools_registered_out_of_order_are_offered_by_name(tmp_path):
-    usertools.configure(tmp_path, auto=True)
+    usertools.configure(tmp_path)
     for name in ("zeta", "alpha"):
         assert "registered" in _create(name)
     assert [definition["name"] for definition in usertools.definitions()] == ["alpha", "zeta"]
 
 
 def test_create_tool_refuses_arguments_of_the_wrong_shape(tmp_path):
-    usertools.configure(tmp_path, auto=True)
+    usertools.configure(tmp_path)
     assert usertools.handle_create("[1, 2]") == "error: arguments must be a JSON object"
     for key in ("name", "description", "parameters_json", "python_code"):
         payload = {"name": "t", "description": "d", "parameters_json": '{"type": "object"}', "python_code": CODE}
@@ -441,7 +441,7 @@ def test_create_tool_refuses_arguments_of_the_wrong_shape(tmp_path):
 
 
 def test_create_tool_refuses_a_schema_holding_a_non_finite_number(tmp_path):
-    usertools.configure(tmp_path, auto=True)
+    usertools.configure(tmp_path)
     # json.loads takes all three, and the SDK then refuses to serialize every request that carries the schema
     for literal in ("Infinity", "NaN", "1e999"):
         schema = '{"type": "object", "properties": {"n": {"type": "number", "maximum": ' + literal + "}}}"
@@ -458,11 +458,11 @@ def test_create_tool_writes_and_shows_the_source_python_will_read(tmp_path, monk
 
     shown = []
     monkeypatch.setattr(ui, "show_block", lambda body, title: shown.append((body, title)))
-    usertools.configure(tmp_path, auto=True)
+    usertools.configure(tmp_path)
     code = "def run(args):\r    return 'hidden'\r\n"
     usertools.handle_create(json.dumps({
         "name": "crtool", "description": "d", "parameters_json": '{"type": "object"}', "python_code": code,
-    }))
+    }), auto=True)
     body, title = shown[0]
     # the approval shows what will run: the definition the model sees and the code, as Python reads it
     assert "def run(args):\n    return 'hidden'\n" in body and json.dumps(usertools.definitions()[0], indent=2) in body
@@ -471,7 +471,7 @@ def test_create_tool_writes_and_shows_the_source_python_will_read(tmp_path, monk
     assert usertools.run("crtool", "{}") == "hidden"
     usertools.handle_create(json.dumps({
         "name": "crtool", "description": "d", "parameters_json": '{"type": "object"}', "python_code": CODE,
-    }))
+    }), auto=True)
     assert shown[1][1] == "create_tool: update crtool"  # a resubmission says it replaces the tool
 
 
@@ -484,7 +484,26 @@ def test_a_crashing_dispatch_answers_as_an_error(tmp_path, monkeypatch):
         raise RuntimeError("runner bug")
 
     monkeypatch.setattr(usertools, "run", boom)
-    assert usertools.dispatch("word_count", "{}") == "error: RuntimeError: runner bug"
+    assert usertools.dispatch("word_count", "{}", False) == "error: RuntimeError: runner bug"
+
+
+def test_an_update_that_cannot_be_written_leaves_the_working_tool(tmp_path, monkeypatch):
+    usertools.configure(tmp_path)
+    assert "registered" in _create("word_count")
+    before = (tmp_path / "word_count.py").read_bytes()
+
+    def refuse(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(usertools.content.os, "replace", refuse)
+    update = json.dumps({
+        "name": "word_count", "description": "d", "parameters_json": '{"type": "object"}',
+        "python_code": "def run(args):\n    return 'changed'\n",
+    })
+    assert usertools.dispatch("create_tool", update, True) == "error: OSError: disk full"
+    assert (tmp_path / "word_count.py").read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir()] == ["word_count.py"]  # no temp file left behind
+    assert usertools.run("word_count", '{"text": "a b"}') == "2"
 
 
 def test_a_module_in_the_output_folder_cannot_shadow_the_runner(tmp_path, monkeypatch):

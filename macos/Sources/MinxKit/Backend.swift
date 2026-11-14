@@ -198,12 +198,13 @@ public final class Backend {
                 held.append(contentsOf: buffer[0..<count])
                 if part == "events" {
                     // whole lines only: a delta may arrive split across reads, and a line many reads long is searched once
-                    while let newline = held[(held.startIndex + scanned)...].firstIndex(of: 0x0A) {
-                        let line = held[held.startIndex..<newline]
-                        held.removeSubrange(held.startIndex...newline)
+                    var start = held.startIndex
+                    while let newline = held[(start + scanned)...].firstIndex(of: 0x0A) {
+                        onData(Data(held[start..<newline]))
+                        start = newline + 1
                         scanned = 0
-                        onData(Data(line))
                     }
+                    held.removeSubrange(held.startIndex..<start)  // once a read: per line, it would move the rest each time
                     scanned = held.count
                 } else {
                     // whole characters only: one split across reads would decode as replacement marks
@@ -228,8 +229,7 @@ public final class Backend {
             while waitpid(child, &status, 0) < 0 && errno == EINTR {}
             // WIFEXITED and friends are macros the importer drops, so read the bits
             let exit = (status & 0x7F) == 0 ? (status >> 8) & 0xFF : -(status & 0x7F)
-            self?.code = exit
-            self?.finish("process")
+            self?.finish("process", exit: exit)
         }.start()
     }
 
@@ -253,13 +253,15 @@ public final class Backend {
         try? FileHandle.standardError.write(contentsOf: Data(text.utf8))  // a terminal gone away must not stop the window reading minx
     }
 
-    private func finish(_ part: String) {
+    /// One of the three parts ended, the process with its exit status, which the readers ending after it read under the same lock.
+    private func finish(_ part: String, exit status: Int32? = nil) {
         if part == "diagnostics" {
             echoLock.lock()
             echo(terminal.finish())  // an escape stderr ended inside is let go as text
             echoLock.unlock()
         }
         lock.lock()
+        if let status { code = status }
         pending.remove(part)
         let done = pending.isEmpty
         let exit = code

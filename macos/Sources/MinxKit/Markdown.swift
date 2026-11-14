@@ -126,8 +126,9 @@ public enum Markdown {
         return readParagraph(lines, from: index)
     }
 
+    /// Spaces and tabs alone, as CommonMark has it: a no-break or ideographic space is text.
     static func blank(_ line: String) -> Bool {
-        line.trimmingCharacters(in: .whitespaces).isEmpty
+        line.allSatisfy { $0 == " " || $0 == "\t" }
     }
 
     /// Columns of leading whitespace, a tab reaching the next multiple of four as CommonMark counts it.
@@ -288,7 +289,7 @@ public enum Markdown {
         if let first = text.first, "-*+".contains(first), separates(text.dropFirst()) {
             return (indent(line) + 2, false, 1, first)
         }
-        let digits = text.prefix(while: \.isNumber)
+        let digits = text.prefix(while: { $0.isASCII && $0.isNumber })  // 0 to 9 alone number a list
         guard !digits.isEmpty, digits.count <= 9 else { return nil }
         let after = text.dropFirst(digits.count)
         guard let delimiter = after.first, delimiter == "." || delimiter == ")", separates(after.dropFirst()) else {

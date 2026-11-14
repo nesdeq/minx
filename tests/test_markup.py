@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import random
 import re
+from types import SimpleNamespace
 
 import pytest
 
@@ -118,6 +120,32 @@ def test_fence_languages(info, language):
 )
 def test_block_languages(title, language):
     assert markup.block_language(title) == language
+
+
+def test_block_languages_follow_the_titles_the_harness_shows(monkeypatch, tmp_path):
+    # executors and usertools build these titles; one reworded there would drop the window's highlighting with every gate green
+    from minx import ui
+    from minx.settings import Settings
+    from minx.tools import executors, usertools
+
+    shown: list[str] = []
+    monkeypatch.setattr(ui, "show_block", lambda body, title: shown.append(title))
+    monkeypatch.setattr(ui, "confirm", lambda *a, **k: False)
+    monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "no")
+    usertools.configure(tmp_path)
+    tool = {"name": "t", "description": "d", "parameters_json": '{"type": "object"}', "python_code": "def run(args):\n    return ''\n"}
+    calls = [
+        SimpleNamespace(type="custom_tool_call", call_id="c", name="run_python", input="print(1)"),
+        SimpleNamespace(type="shell_call", call_id="c",
+                        action=SimpleNamespace(commands=["ls"], timeout_ms=None, max_output_length=None)),
+        SimpleNamespace(type="apply_patch_call", call_id="c",
+                        operation=SimpleNamespace(type="update_file", path=str(tmp_path / "a.py"), diff="")),
+        SimpleNamespace(type="mcp_approval_request", id="m", server_label="docs", name="search", arguments="{}"),
+        SimpleNamespace(type="function_call", call_id="c", name="create_tool", arguments=json.dumps(tool)),
+    ]
+    for call in calls:
+        executors._execute(call, Settings())
+    assert [markup.block_language(title) for title in shown] == ["python3", "sh", "diff", "json", "python3"]
 
 
 GROWING = [

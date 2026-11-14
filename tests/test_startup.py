@@ -19,7 +19,7 @@ def harness(tmp_path, monkeypatch):
     """Neutralises everything main() reaches outside the process."""
     monkeypatch.setenv("HOME", str(tmp_path))
     seen = SimpleNamespace(
-        turns=[], flushes=0, listeners=[], loops=0, tools_dir=None, tools_auto=None, workdir=None, configured=[]
+        turns=[], flushes=0, listeners=[], loops=0, tools_dir=None, workdir=None, configured=[]
     )
 
     client = SimpleNamespace(models=SimpleNamespace(retrieve=lambda model: None))
@@ -34,11 +34,7 @@ def harness(tmp_path, monkeypatch):
         cli.engine, "run_turn", lambda repl, items: seen.turns.append((repl, items)) or True
     )
 
-    def configure_tools(directory, auto=False):
-        seen.tools_dir = directory
-        seen.tools_auto = auto
-
-    monkeypatch.setattr(cli.usertools, "configure", configure_tools)
+    monkeypatch.setattr(cli.usertools, "configure", lambda directory: setattr(seen, "tools_dir", directory))
     monkeypatch.setattr(
         cli.builtin_tools, "configure", lambda workdir: setattr(seen, "workdir", workdir)
     )
@@ -122,7 +118,7 @@ def test_an_empty_prompt_is_a_usage_error(harness):
 
 
 def test_startup_crashing_after_memory_still_flushes_it(harness, monkeypatch):
-    def boom(directory, auto=False):
+    def boom(directory):
         raise OSError("tools dir unreadable")
 
     monkeypatch.setattr(cli.usertools, "configure", boom)
@@ -204,12 +200,15 @@ def test_no_usertools_skips_the_registry_entirely(harness):
     assert harness.tools_dir is None
 
 
-def test_yes_alone_leaves_tool_creation_gated_and_auto_opens_it(harness):
+def test_yes_alone_leaves_tool_creation_gated_and_auto_opens_it(harness, monkeypatch):
     # create_tool's gate yields to --auto only: reviewing model-authored code is the boundary --yes does not answer
-    cli.main(["--yes", "--prompt", "hi"])
-    assert harness.tools_auto is False
-    cli.main(["--auto", "--prompt", "hi"])
-    assert harness.tools_auto is True
+    answered: list[bool] = []
+    monkeypatch.setattr(executors.usertools, "dispatch", lambda name, arguments, auto: answered.append(auto) or "ok")
+    call = SimpleNamespace(type="function_call", call_id="c", name="create_tool", arguments="{}")
+    for argv in (["--yes", "--prompt", "hi"], ["--auto", "--prompt", "hi"]):
+        cli.main(argv)
+        executors._execute(call, harness.turns[-1][0].settings)
+    assert answered == [False, True]
 
 
 # -- saved settings -------------------------------------------------------------

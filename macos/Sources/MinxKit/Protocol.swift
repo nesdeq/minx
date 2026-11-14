@@ -7,6 +7,7 @@ public struct Hello: Equatable, Sendable {
     public var defaultInstructions = ""
     public var models: [String] = []
     public var modelDataVerified = ""
+    public var toolNotes: [String: String] = [:]
     public var vocab: [String: [String]] = [:]
 
     public init(_ value: JSONValue) {
@@ -15,6 +16,7 @@ public struct Hello: Equatable, Sendable {
         defaultInstructions = value["default_instructions"]?.string ?? ""
         models = value["models"]?.strings ?? []
         modelDataVerified = value["model_data_verified"]?.string ?? ""
+        toolNotes = (value["tool_notes"]?.object ?? [:]).compactMapValues(\.string)
         for (key, entry) in value["vocab"]?.object ?? [:] {
             vocab[key] = entry.strings
         }
