@@ -1,198 +1,144 @@
+<div align="center">
+
+<img src="src/minx/gtk/icons/hicolor/scalable/apps/local.minx.svg" width="88" alt="minx icon">
+
 # minx
 
-one conversation, endlessly. open it, type, read. talk at length about one
-thing, ask for the weather, get a rundown on the news, go back to the complex
-thing twenty messages up. no "new chat", no picking a mode for the problem, no
-friction. adhd compatible.
+**One endless AI conversation, in a native window or your terminal.**
 
-it runs on the openai responses api, default `gpt-6-luna`, because a cheap
-frontier model with a 1m token window is all a day of ordinary conversation
-needs: $0.10 per million input tokens, $0.01 cached, $0.50 out. it has a real
-shell on your machine, python, file editing, web search, image generation,
-persistent memory, and it writes its own tools when something is missing.
+An OpenAI Responses API chat client for Linux (GTK4), macOS (SwiftUI) and the
+command line, with persistent memory, a real local shell, and tools the model
+writes itself.
 
-bare `minx` opens a window: gtk4 on linux, swiftui on macos. `minx --cli` is the
-same minx in the terminal: same switches, same slash commands, same approval
-gates. both windows run minx's own code in a child process and talk to it over
-pipes, so neither is a second implementation of the harness.
+![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB)
+![Platforms: Linux and macOS](https://img.shields.io/badge/platform-Linux_%7C_macOS-8250df)
+![OpenAI Responses API](https://img.shields.io/badge/OpenAI-Responses_API-412991)
 
-## install
+<img src="docs/demo.gif" width="820" alt="minx AI chat in the terminal: it saves a fact to memory, runs a shell command behind an approval gate, then recalls the fact in a new session and searches the web">
 
-`./install.sh` on either platform. it builds `.venv`, installs minx editable,
-pulls the spacy model memory needs, writes `~/.local/bin/minx`, and builds this
-platform's window. memory's keyword-search data comes from the hugging face hub
-on the first start and stays in `~/.cache/fastembed`, or
-`$XDG_CACHE_HOME/fastembed` where that is set. minx runs from the checkout
-itself, so after a pull run it
-again, with minx closed: it builds a fresh venv, so every dependency lands at
-its newest release within the ranges `pyproject.toml` pins, and puts the
-launcher and the window back in place. the old venv waits beside the new one
-until the install has passed its checks, and comes back if the install fails
-or is interrupted.
+<sub>A real <code>minx --cli</code> session. Waits on the model are trimmed.</sub>
 
-`./install.sh --uninstall` takes the launcher and the app back out and names
-what it leaves for you to delete: the venv, `~/.minx`, `~/Offline/MINX`, the
-fastembed cache, the window's zoom file on linux, the keychain entry and the
-instance-lock folder on macos, and `~/.mem0` if an older minx made one.
+</div>
 
-**linux** wants gnome or another libadwaita desktop,
-[uv](https://docs.astral.sh/uv/), and the system python (3.10 or later) with
-pygobject, gtk 4, libadwaita 1.8 or later, gtksourceview 5 and glib's
-`GioUnix` typelib; `SYSTEM_PYTHON=/path/to/python3 ./install.sh` builds on
-another interpreter that has them. on arch and cachyos:
+## Why minx
+
+- **One thread, no friction.** No "new chat", no modes. Talk, ask for the
+  weather, come back to the hard thing twenty messages up. History compacts
+  itself at 80% of the context window.
+- **Cheap by design.** Defaults to `gpt-6-luna`: 1M-token window, $0.10 per 1M
+  input tokens, $0.01 cached, $0.50 output. The prompt prefix is byte-identical
+  across turns, so the prompt cache hits.
+- **It remembers you.** [mem0](https://github.com/mem0ai/mem0) on an embedded
+  Qdrant store under `~/.minx`, always on. Core facts ride every request, the
+  rest is searched on demand, and corrections replace what they correct.
+- **It acts, and asks first.** Shell, Python and `apply_patch` file edits run
+  on your machine, each call shown in full and approved by you. `b` at the
+  shell gate sends a command to the background as a job.
+- **It extends itself.** When a capability is missing the model writes the
+  tool, you review the code once, and it stays callable.
+- **Batteries included.** Web search with sources, image generation and RSS
+  news are on by default. Code interpreter, file search, remote MCP servers and
+  programmatic tool calling are one switch away.
+- **Stateless.** Every request carries `store: false` and the full history. No
+  response is kept at OpenAI.
+- **One harness, three faces.** Both windows run the same minx in a child
+  process, so every switch, slash command and approval gate works everywhere.
+
+## Install
+
+From a checkout, on either platform:
+
+```sh
+./install.sh
+```
+
+It builds `.venv`, installs minx into it, writes `~/.local/bin/minx`, and
+builds this platform's window. Run it again after every pull, with minx closed.
+`./install.sh --uninstall` removes the launcher and the app and lists what it
+leaves for you to delete.
+
+| | Linux | macOS |
+|---|---|---|
+| Window | GTK4 and libadwaita (GNOME) | SwiftUI, macOS 14 or later |
+| Needs | [uv](https://docs.astral.sh/uv/), system Python 3.10+ with PyGObject, GTK 4, libadwaita 1.8+, GtkSourceView 5 and GLib's `GioUnix` typelib | [uv](https://docs.astral.sh/uv/) and the Swift 6 toolchain (`xcode-select --install`, no Xcode) |
+| Installs | an app entry and icons beside the launcher | `Minx.app` in `/Applications`, or `MINX_APP_DIR="$HOME/Applications" ./install.sh` for your account alone |
+
+Arch and CachyOS:
 
 ```sh
 sudo pacman -S git uv python python-gobject gtk4 libadwaita gtksourceview5 glib2
-./install.sh
 ```
 
-the venv is built on the system python with `--system-site-packages`, since
-that is where pygobject lives. the installer writes an app entry and the icons
-alongside the launcher.
+`SYSTEM_PYTHON=/path/to/python3 ./install.sh` picks the interpreter the venv is
+built on.
 
-**macos** wants 14 or later, [uv](https://docs.astral.sh/uv/), and the swift 6
-toolchain from the command line tools (`xcode-select --install`). xcode itself
-is not needed.
+## API key
 
-```sh
-./install.sh
-```
+minx reads `OPENAI_API_KEY` from its environment, so a terminal launch uses
+your shell's. A window started from the desktop inherits no shell:
 
-nothing in the window comes from the system here, so the venv is a plain one on
-any python 3.10 or later, or one uv fetches; `SYSTEM_PYTHON` names the one to
-try first. the installer builds the swiftui
-app, runs its own checks against your venv, and puts `Minx.app` in
-`/Applications`: the new app is assembled beside the old one and swapped in
-only once it is whole. that takes an admin account;
-`MINX_APP_DIR="$HOME/Applications" ./install.sh` installs it for your account
-alone instead. the `minx` command looks in both folders, `/Applications` first,
-and an app put anywhere else is written into the launcher.
+- **macOS:** the window asks once and keeps the key in the Keychain.
+- **Linux:** put `OPENAI_API_KEY=sk-...` in
+  `~/.config/environment.d/openai.conf`, `chmod 600` it, then log out and in.
 
-## the api key
-
-minx reads `OPENAI_API_KEY` from its environment, so a terminal launch inherits
-your shell's. a window started from the desktop inherits nothing.
-
-on macos the window asks once and keeps the key in the keychain, and its failure
-page can replace it. on linux put it where the desktop session sees it: one line
-`OPENAI_API_KEY=sk-...` in `~/.config/environment.d/openai.conf`, `chmod 600`,
-log out and back in.
-
-## use
+## Usage
 
 ```sh
 minx                              # the window
 minx --cli                        # the terminal
 minx --cli --prompt "question"    # one turn, then exit
 minx --help                       # all 41 switches
-minx --version
 ```
 
-every switch works in every variant, and 29 of them have a slash command that
-changes the same setting mid-session: `/model`, `/effort`, `/tool`, `/set`,
-`/memory`, `/compact`, `/usage`, `/save`, and the rest under `/help`. the full
-table is in [docs/switches.md](docs/switches.md).
+- 29 of the 41 switches have a slash command that changes the same setting
+  mid-session: `/model`, `/effort`, `/tool`, `/set`, `/memory`, `/compact`,
+  `/usage`, `/save`, and the rest under `/help`. Full table:
+  [docs/switches.md](docs/switches.md).
+- A setting changed mid-session is saved to `~/.minx/settings.json`. A switch
+  holds for its own launch only. `/set reset` restores the defaults.
+- In the window: Return sends, Shift+Return breaks a line, Escape stops the
+  turn, and a dropped file is attached. The settings sidebar is F9 on Linux
+  and ⌘, on macOS.
+- Everything minx produces lands in `~/.minx/output/<yyyymmdd>/`, which is also
+  the working directory of every command it runs.
+- One minx per memory folder. `--memory-dir` gives a second one its own.
 
-a setting you change mid-session, by command or in a sidebar, is saved in
-`~/.minx/settings.json` and holds at every later start, in the terminal and
-both windows alike. a switch holds for its own launch and is never saved, so
-`--model` tries a model without replacing yours. `/model` asks the api for a
-model before switching, so a typo is never saved. `/set reset`, or reset all
-settings at the bottom of the settings sidebar, goes back to the defaults and
-leaves memory alone.
-`/auto` answers every approval gate for you, shell calls to the
-background, until `/auto off`; it is saved like the rest, and a start that
-finds it on says so.
+## Approval gates
 
-in the window: return sends, shift+return breaks a line (option+return does too
-on macos), escape stops the turn, up and down walk what you typed before, and
-dropping a file on the chat attaches it. approval gates sit under the thing
-they are asking about. replies arrive as markdown and become real widgets. the
-settings sidebar is f9 on linux and ⌘, on macos; every control in it that
-changes minx runs one of minx's own slash commands.
+| Asks every time | Runs without asking |
+|---|---|
+| Shell commands, Python runs, patches | Time, arithmetic, reads inside the output folder |
+| Reading or listing outside the output folder | Hosted tools (web search, image generation, code interpreter, file search), news feeds, job status |
+| MCP calls on a server that wants approval | A tool you already approved, an MCP server added with `approve=never` |
+| Registering a new tool | Memory: the model saves and deletes on its own |
 
-one window at a time: the memory store takes a single writer, so a second
-instance is refused and the running one comes forward. a terminal minx on the
-same memory folder stops at startup and names it.
+A gate shows the exact text that will run, hidden and control characters
+written out as escapes. `--yes` answers every gate but tool creation. `--auto`
+and `/auto` answer all of them and send shell calls to the background.
 
-## what it does
-
-the model gets a real shell on your machine, approved call by call, and `b` at
-the gate sends the command to the background as a detached job it can ask
-about later; `/jobs stop <id>` ends one. it gets python, apply_patch for file
-edits, web search with the sources printed under the reply, image generation,
-a few small function tools (time, arithmetic, reading a file and listing a
-directory, which ask first outside the output folder), and curated rss behind
-`!news`, `!games` and `!finance`. when a capability is missing it writes the
-tool itself: you read the code, approve it once, and it lives in
-`~/.minx/tools` and is callable from then on. code interpreter, file search
-over vector stores, remote mcp servers and programmatic tool calling are wired
-too, off until you turn them on.
-
-memory is mem0 on an embedded qdrant store under `~/.minx`, always on, no off
-switch and no fallback. durable facts about you are the core tier and ride the
-instructions of every request, so the model knows them without looking; the
-rest sits in an archive it searches when your message touches something it
-might already have context on. after every turn a background thread hands mem0
-your message and the final reply, extracts what you actually stated, and files
-it as `auto`, marked unverified wherever it shows up. when the model saves a
-correction it names the outdated text, and every entry holding that text is
-deleted once the new fact is in, so the two never sit side by side. you drive
-the same store with `/memory list|search|add|core|forget` or the memory
-dialog. it takes one writer at a time, so a window and a terminal minx cannot
-share it; give one of them `--memory-dir`. mem0's own calls (extraction,
-embeddings) are not in `/usage`.
-
-every call to the model is stateless: `store: false`, the whole conversation
-resent, reasoning items travelling back encrypted, no response kept at openai
-for minx to fetch later. files you upload for file search do live in their
-vector store until you delete them. the durable prefix is byte-identical
-across turns so the prompt cache hits at a tenth of the price, and history
-compacts itself at 80% of the window, or on the 400 when a single turn
-overruns it. `/stats` prints tokens and dollars per turn, `/usage` the session.
-
-everything minx produces lands in `~/.minx/output/<yyyymmdd>/`: images,
-downloads, job logs, wire logs, replies saved with `/save`. that folder is also
-the working directory of every shell command, python run, user tool and patch,
-so whatever they write lands there too, and `~/Offline/MINX` points at the
-root.
-
-## what asks and what does not
-
-every shell command, python run and patch asks, and so does reading or listing
-anything outside the output folder, an mcp call on a server that wants
-approval, and registering a new tool. `--yes` answers every gate but tool
-creation, shell calls running in the foreground; `--auto` and `/auto` answer
-every gate, shell calls going to the background. approval shows the exact text
-that will run, every hidden control and invisible character written out as an
-escape.
-
-what runs without asking: the time, arithmetic, reads inside the output folder,
-background job status, the news feeds, the hosted tools (web search, image
-generation, code interpreter, file search), an mcp server you added with
-approval never, a tool you already approved, and memory. the model saves and
-deletes memories on its own, a correction included, and core facts it saves
-ride every later request, so the memory dialog and `/memory list` are where
-you check what it keeps.
-
-the edges that stay open, by design: a command runs with your whole environment,
-your api key included, since the shell is your shell. arithmetic has no bound of
-its own, so a huge power runs until you press ctrl+c. the news fetcher checks
-every redirect hop against private address space, but a host that changes its
-dns answer between the check and the connection is not caught. the input
+Open by design: a command runs with your whole environment, your API key
+included. Arithmetic has no bound, so a huge power runs until Ctrl+C. The news
+fetcher checks every redirect hop against private address space, but not a host
+that changes its DNS answer between the check and the connection. The input
 history in `~/.minx/history` keeps every line you typed, readable by you alone.
+Check what memory holds with `/memory list` or the memory dialog.
 
-## the rest
+## Docs and development
 
-the design, module by module, is in
-[docs/docu_codebase.md](docs/docu_codebase.md); the api surface it drives in
-[docs/docu_openai.md](docs/docu_openai.md); the memory library in
-[docs/docu_mem0.md](docs/docu_mem0.md). the checks need the dev tools, which
-install.sh leaves out, so after each install.sh run:
-`uv pip install --python .venv/bin/python -e '.[dev]'`. `pytest tests/` is
-offline and needs no key, `ruff check src tests` and `mypy src/minx` are clean
-and stay that way. the
-macos window is its own swift package under `macos/`, and
-`swift run --package-path macos minx-selftest .venv/bin/python`, from the
-checkout, checks it the same way, offline, booting the real bridge from that
-venv.
+- [docs/switches.md](docs/switches.md): every switch and its slash command
+- [docs/docu_codebase.md](docs/docu_codebase.md): the design, module by module
+- [docs/docu_openai.md](docs/docu_openai.md): the OpenAI API surface it drives
+- [docs/docu_mem0.md](docs/docu_mem0.md): the memory library
+
+```sh
+uv pip install --python .venv/bin/python -e '.[dev]'   # after each install.sh run
+.venv/bin/python -m pytest tests/                       # offline, no key
+.venv/bin/python -m ruff check src tests
+.venv/bin/python -m mypy src/minx
+swift run --package-path macos minx-selftest .venv/bin/python   # the macOS window
+```
+
+## License
+
+[MIT](LICENSE)
