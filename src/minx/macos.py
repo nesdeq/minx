@@ -44,7 +44,6 @@ def main(argv: list[str]) -> int:
         return 1
     try:
         os.execve(app, [str(app), *argv], {**os.environ, PYTHON_ENV: sys.executable})  # noqa: S606
-    except OSError as exc:  # execve replaces this process, so a return means it failed
+    except OSError as exc:  # execve replaces this process on success and only ever comes back by raising
         print(f"minx: cannot start {app}: {exc}", file=sys.stderr)
         return 1
-    return 1

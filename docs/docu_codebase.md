@@ -20,15 +20,21 @@ run-until-no-work, `reset_tool_choice`) are mirrored, not imported.
 Five decisions define the architecture; every module serves at least one:
 
 1. **Prompt-cache stability is a correctness property.** Cached input costs
-   10% of face value; a byte-unstable prefix is a silent ~10x cost
-   regression that throws no error, and on gpt-5.6 and later the rewrite
-   itself bills at 1.25x uncached input. Everything durable (instructions,
-   tool definitions, include array) is assembled deterministically, in a fixed
-   order, byte-identical across turns. The prefix changes mid-session only on
-   a deliberate event: a command that changes the instructions or the tools
-   (a tool toggle, `/system`, `/image`, `/mcp`, `/files`), a newly
-   registered user tool, a core-memory change, a compaction, or the eviction
-   of an ephemeral output when a turn finishes cleanly.
+   10% of face value (5% on gpt-6.1 and gpt-6.2); a byte-unstable prefix is
+   a silent ~10x cost regression that throws no error, and on gpt-5.6 and
+   later the rewrite itself bills at 1.25x uncached input. Everything
+   durable (instructions, tool definitions, include array) is assembled
+   deterministically, in a fixed order, byte-identical across turns. The
+   prefix changes mid-session only on a deliberate event: a command that
+   changes the instructions or the tools (a tool toggle, `/system`,
+   `/image`, `/mcp`, `/files`), a newly registered user tool, a core-memory
+   change, a compaction, or the eviction of an ephemeral output when a turn
+   finishes cleanly. From gpt-6.2 on, the
+   API renders top-level `instructions` after the input and bills them
+   uncached on every request; minx keeps them there, so a core-memory change
+   or `/system` never edits the history, which on gpt-6.2 would also drop
+   every reasoning item after the edit. An edit inside the history still
+   does: evicting an ephemeral output drops the reasoning that followed it.
 2. **Stateless only.** Every request carries `store: false` and the full
    item history, reasoning items included (encrypted passback). No response
    is kept at OpenAI for minx to fetch later. One threading model, no
@@ -63,7 +69,7 @@ src/minx/
 ├── commands.py      /slash commands: session control without leaving the REPL
 ├── saved.py         settings.json: live changes saved, applied at start beneath the switches
 ├── settings.py      Settings dataclass, parameter vocabularies, price/window tables, the turn cost
-├── controls.py      the control characters stripped from untrusted text, shared by ui and the GTK filter
+├── controls.py      the control characters and the escape filter for untrusted text and command output, shared by ui, executors and the GTK window
 ├── ui.py            terminal rendering: colors, line-start tracking, approval prompts, control reveal
 ├── core/
 │   ├── engine.py        instructions, build_request, and the send -> render -> execute turn loop
@@ -96,7 +102,7 @@ src/minx/
     ├── markdown.py      markdown blocks as widgets, rebuilt block by block while streaming
     ├── markup.py        markdown parsing (incremental), Pango markup, block signatures (pure)
     ├── memorylines.py   memory listing and search lines split into id, stamp and text (pure)
-    ├── termtext.py      command output filter: escapes, carriage returns (pure)
+    ├── termtext.py      command output in a text view: a carriage return rewriting the line (pure)
     ├── zoom.py          text zoom over GNOME's own text scaling
     └── layout.py        the sizes chosen for the window
 
@@ -118,8 +124,8 @@ imports settings and `core/content.py` alone. Every file minx creates new goes
 through `content.claim` (the first free numbered name, taken in one exclusive
 open) or `content.created` (the same, removed again if the write fails), and
 every file it replaces whole through `content.write_atomic`. `core/engine.py` is the hub: it reaches events,
-conversation, toolkit, stores, executors and memory, and none of them reach
-back. `commands.py` sits above the engine, `cli.py` above both, and
+conversation, toolkit, stores, executors, memory and usertools, and none of
+them reach back. `commands.py` sits above the engine, `cli.py` above both, and
 `bridge.py` above `cli`.
 
 `launch.py` is the whole of the variant choice: `--cli` sends argv to
@@ -193,8 +199,9 @@ everything else becomes a user message item and enters
    `engine.instructions(settings)`: the base (built-in or `--system`), the
    memory rules, the `create_tool` line when user tools are on, the working
    directory, and the `# Memory digest` block when one is loaded. It pulls
-   `tools[]`/`include[]` from `toolkit`, in stable order with stable bytes;
-   `store: false` comes from the state and `stream: True` is always set.
+   `tools[]` from `toolkit`, in stable order with stable bytes, and the
+   `include[]` those tools need; `store: false` and `stream: True` are always
+   set.
    `tool_choice: required` binds the turn's first request only; after a tool
    round the next request goes without it, as the Agents SDK's
    `reset_tool_choice` does, so a forced turn can end.
@@ -271,7 +278,9 @@ Read these before changing tool wiring; do not work from memory.
 1. **Self-contained module tool** (`tools/news.py`, `check_job` in
    `tools/jobs.py`, every generated user tool file): `TOOL` (definition),
    `run(args)`, optional flags (`EPHEMERAL`). The reference shape; registries
-   import `TOOL` and `run`, nothing about the tool appears elsewhere.
+   import `TOOL` and `run`, and nothing else about the tool appears elsewhere
+   but its group's one-line note in `settings.TOOL_NOTES`, which both
+   sidebars show.
 2. **Simple builtin** (`builtin_tools.py`: `get_local_time`, `read_file`,
    `list_dir`, `calc`): trivial implementations whose home is the shared
    module; definition in `FUNCTION_DEFINITIONS`, handler beside it. `calc`
@@ -285,7 +294,9 @@ Read these before changing tool wiring; do not work from memory.
 4. **Custom (freeform) tool** (`run_python`): type `custom`, input is raw
    text, dispatched by item type and approval-gated in executors. Its source
    passes through `builtin_tools.python_source` (CR and CRLF to LF, as the
-   interpreter reads them) before it is shown and before it runs.
+   interpreter reads them) before it is shown and before it runs, and it runs
+   isolated (`python -I`) as calc and user tools do, so a module in the output
+   folder cannot stand in for what the reviewed script imports.
 5. **API-native / hosted tool** (`web_search`, `image_generation`, `shell`,
    `apply_patch`, `code_interpreter`, `file_search`, `mcp`,
    `programmatic_tool_calling`): no local handler; either the API runs it or
@@ -321,17 +332,20 @@ Read these before changing tool wiring; do not work from memory.
 - `builtin_tools.EPHEMERAL_TOOLS` is derived from module-tool flags, never
   hand-listed.
 - `usertools` owns everything model-authored and exposes
-  `handles(name)`/`dispatch(name, arguments)` so executors routes without
-  naming tools; `dispatch` returns every failure as an error string.
+  `handles(name)`/`dispatch(name, arguments, auto)` so executors routes
+  without naming tools; `auto` stands in for `create_tool`'s gate, and
+  `dispatch` returns every failure as an error string.
 - `executors._execute` is the top of dispatch, keyed on response item
   type. `engine.run_turn` collects ephemeral call ids and evicts their
   bulky outputs from history when a turn finishes cleanly, an aborted turn's
   included.
 
 No module outside a tool's home may hardcode that tool's name to change its
-behavior. Presentation-only touches stay in `executors` and are the one
-tolerated exception: friendlier status labels, memory hit counts, and the
-failure-vs-empty display distinction.
+behavior. Presentation-only touches are the tolerated exception: friendlier
+status labels, memory hit counts and the failure-vs-empty display in
+`executors`; the needs-a-store and needs-a-server hints in `/tools` and both
+sidebars; and the GTK window's highlighting picked from a gate's title, which
+`test_markup.py` pins against the titles executors writes.
 
 ### Invariants a new tool must respect
 
@@ -467,9 +481,10 @@ bullets, appended to the instructions under `# Memory digest`. Loaded once
 at startup into `settings.memory_digest`; a listener (registered in cli.py,
 fired by the facade after every save and forget) pushes the recomputed
 digest so a core change lands in the very next request. Cost: one
-prompt-cache miss per core change; identical recomputes keep identical
-bytes and the cache. `/memory reload` reads it again and, when the read
-fails, says so and keeps the last one.
+prompt-cache miss per core change (none from gpt-6.2 on, whose instructions
+follow the input and bill uncached on every request); identical recomputes
+keep identical bytes and the cache. `/memory reload` reads it again and,
+when the read fails, says so and keeps the last one.
 
 **Supersession.** `save_memory(content, core, replaces)`: a non-null
 `replaces` adds the fact, then deletes every entry that predates the add and
@@ -526,8 +541,8 @@ reports still-running background jobs before it flushes, so a second Ctrl+C
 there cannot cost the report. `get_all` pages at the collection's own live
 point count, so a listing is complete rather than capped, and newest first.
 
-**Steering.** `engine.instructions()` appends the memory block to whatever
-base is set, so `--system` and `/system` replace the persona and never the
+**Steering.** `engine.instructions()` appends `memory.INSTRUCTIONS` to
+whatever base is set, so `--system` and `/system` replace the persona and never the
 memory rules. The block directs the model: search before asking for a
 personal fact AND whenever a message references a person, title, work,
 topic, or preference it might have context on; save durable facts the same
@@ -574,9 +589,12 @@ and newline, DEL, the whole C1 block (a terminal that decodes C1 from UTF-8
 reads U+009B as CSI, which would erase the line under review), the bidi
 reordering controls, and the line and paragraph separators. Invisible joiners
 stay, since stripping them would break emoji sequences and they cannot move
-the cursor. The live shell tee stays raw deliberately, since the user approved
-that program's output. `markdown.MarkdownStream` renders streamed
-markdown incrementally (bold/italic/code/links-as-labels/headers by level/
+the cursor. The live shell tee goes through the windows' escape filter
+(`controls.TermFilter`): carriage returns stay, every escape and control
+goes, so an approved command printing what it fetched cannot move the cursor,
+set a scroll region or write the clipboard around the next gate; the copy the
+model gets keeps the bytes. `markdown.MarkdownStream` renders streamed
+markdown incrementally (bold/italic/code/links and images as their labels, which render as markdown themselves/headers by level/
 bullets/ordered items/quotes/fences/tables, hanging-indent word wrap measured
 in terminal cells, OpenAI citation-token stripping) with one hard invariant:
 **output is chunk-invariant**, the same text renders identically however the
@@ -621,7 +639,8 @@ last block that later text can still change (`markup.IncrementalParse`, equal
 to a full parse at every length), and rebuilds only the blocks whose signature
 changed; the macOS window does the same with its own CommonMark block reader
 (`MarkdownStream` in MinxKit). That reader counts a tab to the next multiple of
-four columns, starts a new list when the bullet or delimiter changes, shows an
+four columns, the whitespace after a quote or list marker in columns too,
+starts a new list when the bullet or delimiter changes, shows an
 image as a link to its source, and nests quotes and lists `Markdown.maxNesting`
 deep (20, markdown-it's commonmark preset), past which deeper markers read as
 text where GTK drops them. Reference-style links (`[a][1]` under a `[1]: url`
@@ -629,9 +648,10 @@ line) are the one construct it leaves unresolved, which GTK resolves. Both send 
 filter: escapes dropped, a carriage return rewriting the line, and a string
 command left unterminated at a line break released as text rather than
 swallowing everything after it. The same filter cleans what either window
-echoes of minx's stderr to a launching terminal. Its control set is
-`controls.py`'s on the GTK side, and `test_termtext.py` compares the Swift
-filter's own spelling of it at every code point.
+echoes of minx's stderr to a launching terminal. On the GTK side it is
+`controls.py`'s, the one the terminal tee uses, and `test_termtext.py`
+compares the Swift filter's own spelling of its control set at every code
+point.
 
 ## 7. Settings, pricing, limits
 
@@ -758,8 +778,8 @@ The macOS window carries its own checks, since none of it is Python:
 checkout, covers the protocol (every field of the idle snapshot), the markdown
 blocks (a streamed reply parses as the whole text does, at every length), the
 terminal filter, the UTF-8 carry of the stderr reader, the memory dialog's
-reading of listing and search lines, review cards, the command quoting and the
-bundled font; then, with an interpreter named, it boots the real bridge
+reading of listing and search lines, review cards, the command quoting, the
+reason a refused request gives, and the bundled font; then, with an interpreter named, it boots the real bridge
 through the real spawn and reads its hello, checks the child holds the
 protocol descriptors alone, that a request and an event line many pipe reads
 long cross whole and a burst of short ones arrives in order, that the memory
@@ -796,8 +816,8 @@ XCTest ships with Xcode, and the Command Line Tools are all minx asks for.
   itself). Any new store operation
   goes through the facade (lock, error stringification), and one that changes
   the store goes through its `_mutate` (digest refresh, then the listener);
-  any change to what the model should do with memory updates BOTH the
-  `engine.instructions` block and the tool descriptions.
+  any change to what the model should do with memory updates BOTH
+  `memory.INSTRUCTIONS` and the tool descriptions beside it.
 - **Touching the request shape**: build_request assembles in a stable
   order; anything conditional must be conditional on session-stable
   settings, or it breaks the cache silently.
@@ -896,7 +916,7 @@ Which OpenAI capabilities minx wires; the API itself is documented in
 | File search + vector stores | wired, off by default | stores.py, `/files` |
 | Remote MCP + approvals | wired, off by default | toolkit.py, executors.py, `/mcp` |
 | Programmatic tool calling (hosted JS runtime driving our tools) | wired, off by default | toolkit.py, executors.py, `/tool programmatic_tool_calling` |
-| Fast mode / ultrafast service tiers | wired; `ultrafast` (gpt-6-astra and gpt-6.1-sol only) warns as a narrow value. `scale` is not offered: every Responses model rejects it (verified 2026-09-30) | `--service-tier`, `/set service_tier` |
+| Fast mode / ultrafast service tiers | wired; `ultrafast` and `flex` warn as narrow values, `settings.NARROW_VALUES` naming the models each is limited to. `scale` is not offered: every Responses model rejects it (verified 2026-09-30) | `--service-tier`, `/set service_tier` |
 | Multi-agent orchestration (beta) | not wired | docu_openai.md section 3 |
 | models.retrieve | wired: the model is checked at startup, and `/model` and `/image model` check an id before switching | cli.py, commands.py |
 | input_tokens.count | wired | `/tokens` |

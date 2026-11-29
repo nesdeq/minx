@@ -63,6 +63,9 @@ CREATE_TOOL_DEFINITION: dict = {
     },
 }
 
+# appended to the instructions while user tools are on
+INSTRUCTIONS = f" When a reusable capability is missing, build it with {CREATE_TOOL_DEFINITION['name']}."
+
 # the API's own rule, verified live: ^[a-zA-Z0-9_-]+$ up to 128; the file <name>.py makes NAME_MAX the other bound
 _NAME_CHARSET = re.compile(r"[a-z][a-z0-9_]*")
 API_FUNCTION_NAME_MAX = 128
@@ -206,11 +209,14 @@ def listing() -> list[str]:
 
 
 def remove(name: str) -> bool:
-    if name not in _registry:
+    """Deletes a user tool's file, registered or skipped at startup; False when there is none by that name."""
+    if _dir is None or not _NAME_CHARSET.fullmatch(name):  # the charset keeps the name a plain file in the folder
         return False
-    _, path = _registry[name]
+    path = _dir / f"{name}.py"
+    if name not in _registry and not path.is_file():
+        return False
     path.unlink(missing_ok=True)  # first, so a failure leaves the registry matching the disk
-    del _registry[name]
+    _registry.pop(name, None)
     return True
 
 
@@ -318,7 +324,9 @@ def handle_create(arguments: str, auto: bool = False) -> str:
         "strict": True,
         "parameters": schema,
     }
-    action = "update" if name in _registry else "create"
+    path = _dir / f"{name}.py"
+    # a file the startup checks skipped is replaced as surely as a registered tool's, and the gate says so
+    action = "update" if name in _registry or path.exists() else "create"
     stamp = dt.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
     # render before prompting: pprint and json recurse, and a stack blowout must not land after approval
     try:
@@ -336,7 +344,6 @@ def handle_create(arguments: str, auto: bool = False) -> str:
     if not ui.confirm(f"register tool {name!r}? it will run locally when called", auto):
         return "user declined to register this tool"
 
-    path = _dir / f"{name}.py"
     content.write_atomic(path, body)  # whole or not at all: a write cut short must not leave a working tool truncated
     _registry[name] = (definition, path)
     ui.status(f"tool {name} registered ({path})")

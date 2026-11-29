@@ -10,6 +10,7 @@ from minx.memory.backends import Mem0Memory, MemoryBackendError
 
 __all__ = [
     "HANDLERS",
+    "INSTRUCTIONS",
     "NO_MATCHES",
     "NO_MEMORIES",
     "TOOL_DEFINITIONS",
@@ -221,6 +222,33 @@ def flush() -> None:
     except Exception as exc:
         ui.warn(f"memory close failed: {type(exc).__name__}: {exc}")
 
+
+# what the model does with memory, appended to every base instructions; the tool descriptions below repeat the core criterion
+INSTRUCTIONS = (
+    " You have persistent memory across sessions: a core digest of "
+    "durable facts rides these instructions when present, and a "
+    "searchable archive holds everything else. Search it to ground your "
+    "reply, not just before asking: call search_memory before asking the "
+    "user for a personal fact (location, name, preferences, setup), and "
+    "whenever their message references a person, title, work, topic, or "
+    "preference you might already have context on, before you answer; ask "
+    "the user only when the archive comes up empty. Archive "
+    "entries marked auto were machine-extracted and may be wrong; "
+    "never present one as confirmed, and never promote one to core "
+    "unless the user states it themselves. The turn the user shares a "
+    "durable fact or a correction, call save_memory that same turn, "
+    "before you finish replying; never defer it. Set core=true for "
+    "facts that stay true across sessions and hold whatever machine "
+    "or context they run you from: name, age, pronouns, home location "
+    "and timezone, languages, profession, hard constraints, and standing "
+    "tastes the user states about themselves (the genres, subjects, "
+    "people, tools, and styles they love or hate). A plainly stated 'I "
+    "love X' or 'I can't stand Y' is a core fact, not chatter. Keep "
+    "core=false for volatile, one-off, or host-specific facts. When a "
+    "fact changes, set replaces to distinctive text "
+    "from the outdated memory so it is deleted, never left to "
+    "contradict the new fact. Core saves update the digest immediately."
+)
 
 TOOL_DEFINITIONS: list[dict] = [
     {

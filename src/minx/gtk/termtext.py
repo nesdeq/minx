@@ -1,64 +1,10 @@
-"""Command output made fit for a text view: escapes dropped, carriage returns rewriting the line."""
+"""Command output applied to a text view: controls.TermFilter's operations, a carriage return rewriting the line."""
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 
-from minx.controls import CONTROL_RE
-
-# CSI, the string commands (OSC DCS SOS PM APC) through their terminator within the line, and the short escapes
-_ESCAPE_RE = re.compile(
-    r"\x1b\[[0-?]*[ -/]*[@-~]"
-    r"|\x1b[\]PX^_][^\n]*?(?:\x07|\x1b\\)"
-    r"|\x1b[ -/]*[0-OQ-WYZ\\`a-~]"
-)
-# what an escape cut off by the end of a chunk can still grow into; a line break ends a string command's claim, so its text shows
-_PARTIAL_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*|[\]PX^_][^\n]*|[ -/]*)")
-_RETURN_RE = re.compile(r"(\r\n|\r)")
-
-
-def _split_unfinished(data: str) -> tuple[str, str]:
-    """(ready text, held tail) where the tail starts at the first escape still growing."""
-    position = 0
-    while (start := data.find("\x1b", position)) >= 0:
-        complete = _ESCAPE_RE.match(data, start)
-        if complete:
-            position = complete.end()
-        elif _PARTIAL_RE.fullmatch(data, start):
-            return data[:start], data[start:]
-        else:
-            position = start + 1
-    return data, ""
-
-
-def _operations(data: str) -> list[tuple[str, str]]:
-    ops: list[tuple[str, str]] = []
-    for part in _RETURN_RE.split(_ESCAPE_RE.sub("", data)):
-        if part == "\r\n":
-            ops.append(("text", "\n"))
-        elif part == "\r":
-            ops.append(("cr", ""))
-        elif part:
-            text = CONTROL_RE.sub("", part)
-            if text:
-                ops.append(("text", text))
-    return ops
-
-
-class TermFilter:
-    """Streaming filter turning output chunks into ("text", s) and ("cr", "") operations."""
-
-    def __init__(self) -> None:
-        self._hold = ""
-
-    def feed(self, chunk: str) -> list[tuple[str, str]]:
-        data, self._hold = _split_unfinished(self._hold + chunk)
-        return _operations(data)
-
-    def finish(self) -> list[tuple[str, str]]:
-        held, self._hold = self._hold, ""
-        return _operations(held)
+from minx.controls import TermFilter
 
 
 class TermText:

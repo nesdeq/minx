@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import datetime as dt
 import json
 import re
 import shlex
@@ -32,14 +31,13 @@ from minx.settings import (
     TEMPERATURE_RANGE,
     TOOL_CHOICES,
     TOOL_KEYS,
+    TOOL_NOTES,
     TOP_P_RANGE,
     VERBOSITIES,
     McpServer,
     bounded_float,
     narrow_value_note,
     output_tokens,
-    price_for,
-    window_for,
 )
 from minx.tools import jobs, usertools
 
@@ -202,11 +200,7 @@ def _model(repl, arg: str):
     if not _available(repl, arg):
         return
     repl.settings.model = arg
-    notes = []
-    if not price_for(arg):
-        notes.append("no local price data; costs will not be estimated")
-    if not window_for(arg):
-        notes.append("no context-window data; auto-compact will not arm")
+    notes = repl.settings.model_data_notes()
     note = f" ({'; '.join(notes)})" if notes else ""
     ui.status(f"model = {arg}{note}")
 
@@ -274,10 +268,10 @@ def _tools(repl, arg: str):
         if key == "mcp" and not repl.settings.mcp_servers:
             extra = " (needs /mcp add)"
         if key == "programmatic_tool_calling":
-            extra = " (hosted runtime; gpt-5.6 and later)"
+            extra = f" ({TOOL_NOTES[key]})"
         ui.info(f"  {mark}  {key}{extra}")
     if repl.settings.usertools:
-        ui.info(f"  on   create_tool (model-created tools; {usertools.count()} registered)")
+        ui.info(f"  on   {usertools.CREATE_TOOL_DEFINITION['name']} (model-created tools; {usertools.count()} registered)")
         for line in usertools.listing():
             ui.info(f"         {line}")
 
@@ -301,7 +295,7 @@ def _tool(repl, arg: str):
     if turn_on:
         displaced = repl.settings.enable_tool(key)
         if displaced:
-            ui.warn(f"{displaced} disabled: the API rejects shell + code_interpreter together")
+            ui.warn(f"{displaced} disabled: the API rejects {key} + {displaced} together")
     else:
         repl.settings.enabled_tools.discard(key)
     ui.status(f"{key} {'enabled' if turn_on else 'disabled'} (prompt prefix changed; cache resets next call)")
@@ -454,48 +448,42 @@ def _set(repl, arg: str):
         return
     key, value = words[0], words[1]
     s = repl.settings
-    try:
-        if key == "temperature":
-            s.temperature = None if value == "off" else bounded_float(float(value), *TEMPERATURE_RANGE, key)
-            if s.temperature is not None and not s.sampling_allowed():
-                ui.warn("temperature is sent only at reasoning effort none; /effort none sends it")
-        elif key == "top_p":
-            s.top_p = None if value == "off" else bounded_float(float(value), *TOP_P_RANGE, key)
-            if s.top_p is not None and not s.sampling_allowed():
-                ui.warn("top_p is sent only at reasoning effort none; /effort none sends it")
-        elif key == "max_output_tokens":
-            s.max_output_tokens = None if value == "off" else output_tokens(int(value), key)
-        elif key in _SET_CHOICES:
-            attr, choices, clear = _SET_CHOICES[key]
-            if not _choose(s, attr, value, choices, clear):
-                return
-            _warn_narrow(attr, getattr(s, attr))
-        elif key == "parallel":
-            if value not in ("true", "false", "off"):
-                ui.warn("expected true, false, or off")
-                return
-            s.parallel_tool_calls = None if value == "off" else value == "true"
-        elif key == "stall_notice":
-            s.stall_notice_seconds = (
-                0.0 if value == "off" else bounded_float(float(value), *STALL_NOTICE_RANGE, key)
-            )
-        elif key == "auto_compact":
-            s.auto_compact_threshold = (
-                0.0 if value == "off" else bounded_float(float(value), *AUTO_COMPACT_RANGE, key)
-            )
-        else:
-            ui.warn(f"unknown key {key!r}")
+    # a value that fails its check raises ValueError, which handle reports, leaving the setting as it was
+    if key == "temperature":
+        s.temperature = None if value == "off" else bounded_float(float(value), *TEMPERATURE_RANGE, key)
+        if s.temperature is not None and not s.sampling_allowed():
+            ui.warn("temperature is sent only at reasoning effort none; /effort none sends it")
+    elif key == "top_p":
+        s.top_p = None if value == "off" else bounded_float(float(value), *TOP_P_RANGE, key)
+        if s.top_p is not None and not s.sampling_allowed():
+            ui.warn("top_p is sent only at reasoning effort none; /effort none sends it")
+    elif key == "max_output_tokens":
+        s.max_output_tokens = None if value == "off" else output_tokens(int(value), key)
+    elif key in _SET_CHOICES:
+        attr, choices, clear = _SET_CHOICES[key]
+        if not _choose(s, attr, value, choices, clear):
             return
-    except ValueError as exc:
-        ui.warn(str(exc))
+        _warn_narrow(attr, getattr(s, attr))
+    elif key == "parallel":
+        if value not in ("true", "false", "off"):
+            ui.warn("expected true, false, or off")
+            return
+        s.parallel_tool_calls = None if value == "off" else value == "true"
+    elif key == "stall_notice":
+        s.stall_notice_seconds = (
+            0.0 if value == "off" else bounded_float(float(value), *STALL_NOTICE_RANGE, key)
+        )
+    elif key == "auto_compact":
+        s.auto_compact_threshold = (
+            0.0 if value == "off" else bounded_float(float(value), *AUTO_COMPACT_RANGE, key)
+        )
+    else:
+        ui.warn(f"unknown key {key!r}")
         return
     ui.status(f"{key} = {value}")
 
 
 def _memory(repl, arg: str):
-    if memory.get() is None:
-        ui.warn("memory backend unavailable")  # unreachable after startup
-        return
     words = arg.split(maxsplit=1)
     sub = words[0].lower() if words else ""
     rest = words[1].strip() if len(words) > 1 else ""
@@ -590,9 +578,7 @@ def _jobs(repl, arg: str):
 
 
 def _tokens(repl, arg: str):
-    request = engine.build_request(
-        repl.settings, repl.state, repl.state.build_input([])
-    )
+    request = engine.build_request(repl.settings, repl.state.build_input([]))
     subset = {k: v for k, v in request.items() if k in _COUNT_KEYS}
     if not subset.get("input"):
         # the endpoint demands input, a chain id or a prompt; stateless has no chain, so one space stands in
@@ -648,11 +634,7 @@ def _name_reply(repl, reply: str) -> str:
     except (APIError, ValueError, KeyError, TypeError, AttributeError) as exc:
         ui.warn(f"could not name the reply ({exc}); using a timestamp")
         stem = ""
-    return stem or f"reply-{_stamp()}"
-
-
-def _stamp() -> str:
-    return dt.datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
+    return stem or f"reply-{content.stamp()}"
 
 
 def _save_transcript(repl) -> None:
@@ -662,7 +644,7 @@ def _save_transcript(repl) -> None:
         return
     repl.settings.out_dir.mkdir(parents=True, exist_ok=True)
     # a full record of what was said, as the wire log is: owner-only from the first byte
-    target = repl.settings.out_dir / f"transcript-{_stamp()}.md"
+    target = repl.settings.out_dir / f"transcript-{content.stamp()}.md"
     with content.created(target, content.PRIVATE_FILE) as (path, fh):
         fh.write("".join(f"## {who}\n\n{text.rstrip()}\n\n" for who, text in repl.transcript).encode("utf-8"))
     ui.status(f"transcript saved to {path}")

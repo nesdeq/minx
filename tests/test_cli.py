@@ -64,7 +64,7 @@ def test_narrow_values_warn_whichever_way_they_arrived(capsys):
     base = Settings()
     base.service_tier = "ultrafast"
     cli._warn_settings(cli.build_settings(cli.parse_args([]), base))
-    assert "serves gpt-6-astra and gpt-6.1-sol only" in capsys.readouterr().out
+    assert "serves gpt-6-astra, gpt-6.1-sol, gpt-6.2-astra and gpt-6.2-sol only" in capsys.readouterr().out
     cli._warn_settings(Settings())
     assert capsys.readouterr().out == ""  # the built-in defaults never warn
 
@@ -152,11 +152,18 @@ def test_service_tier_accepts_fast_and_refuses_scale():
 
 
 def test_service_tier_ultrafast_is_accepted_and_warned(capsys):
-    # two models serve it, so it warns like every other narrow value
+    # four models serve it, so it warns like every other narrow value
     settings = _settings(["--service-tier", "ultrafast"])
     assert settings.service_tier == "ultrafast"
     cli._warn_settings(settings)
-    assert "serves gpt-6-astra and gpt-6.1-sol only" in capsys.readouterr().out
+    assert "serves gpt-6-astra, gpt-6.1-sol, gpt-6.2-astra and gpt-6.2-sol only" in capsys.readouterr().out
+
+
+def test_the_gpt_6_2_models_narrow_flex_and_effort_none(capsys):
+    cli._warn_settings(_settings(["--service-tier", "flex", "--effort", "none"]))
+    out = capsys.readouterr().out
+    assert "service_tier=flex is unavailable on gpt-6.2-astra and gpt-6.2-sol" in out
+    assert "effort=none is rejected by gpt-6-astra, gpt-6.1-sol, gpt-6.2-astra and gpt-6.2-sol" in out
 
 
 def test_tool_spec_rejects_malformed():
@@ -305,6 +312,14 @@ def test_relative_paths_are_made_absolute_where_argv_enters(tmp_path, monkeypatc
     assert _settings(["--out-dir", "day"]).out_dir == here / "day"
     cli._link_output(s)
     assert os.readlink(tmp_path / "home" / "Offline" / "MINX") == str(here / "store" / "output")
+
+
+def test_a_tilde_in_out_dir_is_the_home_folder_as_it_is_in_memory_dir(tmp_path, monkeypatch):
+    # after --out-dir= the shell leaves ~ alone; taken literally it would make a folder named ~ where minx starts
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    assert _settings(["--out-dir=~/day"]).out_dir == tmp_path / "home" / "day"
+    assert _settings(["--memory-dir=~/store"]).memory_dir == tmp_path / "home" / "store"
 
 
 def test_link_output_creates_the_symlink(tmp_path, monkeypatch):

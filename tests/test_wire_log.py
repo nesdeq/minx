@@ -28,7 +28,7 @@ def _with_mcp(repl):
         McpServer(label="lab", url="https://mcp.example", authorization="sk-secret")
     )
     repl.settings.enable_tool("mcp")
-    return engine.build_request(repl.settings, repl.state, [])
+    return engine.build_request(repl.settings, [])
 
 
 def test_logging_off_writes_nothing(tmp_path):
@@ -70,6 +70,20 @@ def test_the_log_never_lands_in_a_file_it_did_not_create(tmp_path, monkeypatch):
     assert [r["kind"] for r in _records(repl)] == ["request"]
 
 
+def test_a_log_removed_mid_session_is_never_recreated_or_followed(tmp_path):
+    # reopened by name, the next record would land in a new file under the umask's mode, or wherever a link put there points
+    repl = _repl(tmp_path, log_json=True)
+    engine._log(repl, "request", {"model": "m"})
+    path = repl.log_path
+    path.unlink()
+    elsewhere = tmp_path / "elsewhere.txt"
+    elsewhere.write_text("not a log\n")
+    path.symlink_to(elsewhere)
+    engine._log(repl, "response", {"status": "completed"})
+    assert elsewhere.read_text() == "not a log\n"
+    assert path.is_symlink()
+
+
 def test_mcp_authorization_is_redacted_in_the_log(tmp_path):
     repl = _repl(tmp_path, log_json=True)
     engine._log(repl, "request", _with_mcp(repl))
@@ -91,7 +105,7 @@ def test_redaction_never_reaches_the_live_request(tmp_path):
 
 def test_tools_without_a_token_are_logged_untouched(tmp_path):
     repl = _repl(tmp_path, log_json=True)
-    engine._log(repl, "request", engine.build_request(repl.settings, repl.state, []))
+    engine._log(repl, "request", engine.build_request(repl.settings, []))
     tools = _records(repl)[0]["payload"]["tools"]
     assert tools and all("authorization" not in t for t in tools)
     assert any(t["type"] == "shell" for t in tools)

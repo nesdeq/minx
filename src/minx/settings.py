@@ -189,7 +189,7 @@ TOOL_NOTES: dict[str, str] = {
 }
 
 # the date PRICES/CONTEXT_WINDOWS mirror developers.openai.com; bump on refresh
-MODEL_DATA_VERIFIED = "2026-11-08"
+MODEL_DATA_VERIFIED = "2026-11-29"
 
 # USD per 1M tokens (input, cached input, cache write, output); None bills at the input rate: a free write or an unpublished rate.
 PRICES: dict[str, tuple[float, float | None, float | None, float]] = {
@@ -211,6 +211,8 @@ PRICES: dict[str, tuple[float, float | None, float | None, float]] = {
     "gpt-6-sol": (2.00, 0.20, 2.50, 10.00),
     "gpt-6.1-sol": (2.00, 0.10, 2.50, 10.00),
     "gpt-6.1-terra": (1.00, 0.05, 1.25, 5.00),
+    "gpt-6.2-astra": (8.00, 0.40, 10.00, 40.00),
+    "gpt-6.2-sol": (2.00, 0.10, 2.50, 10.00),
 }
 
 # Past this, wide-window models bill the whole request at the long-context tier.
@@ -230,6 +232,8 @@ LONG_CONTEXT_PRICES: dict[str, tuple[float, float | None, float | None, float]] 
     "gpt-6-sol": (4.00, 0.40, 5.00, 15.00),
     "gpt-6.1-sol": (4.00, 0.20, 5.00, 15.00),
     "gpt-6.1-terra": (2.00, 0.10, 2.50, 7.50),
+    "gpt-6.2-astra": (16.00, 0.80, 20.00, 60.00),
+    "gpt-6.2-sol": (4.00, 0.20, 5.00, 15.00),
 }
 
 # $10.00 per 1k web search tool calls, all models.
@@ -238,7 +242,7 @@ WEB_SEARCH_PRICE_PER_CALL = 10.00 / 1000
 # Values only some models accept; membership cannot validate them, so setters warn.
 NARROW_VALUES: dict[str, dict[str, str]] = {
     "effort": {
-        "none": "is rejected by gpt-6-astra and gpt-6.1-sol",
+        "none": "is rejected by gpt-6-astra, gpt-6.1-sol, gpt-6.2-astra and gpt-6.2-sol",
         "minimal": "exists only on the gpt-5 generation",
         "xhigh": "exists only on gpt-5.2 and later",
         "max": "exists only on gpt-5.6 and later",
@@ -246,7 +250,8 @@ NARROW_VALUES: dict[str, dict[str, str]] = {
     "reasoning_context": {"all_turns": "is rejected by gpt-5.1"},
     "cache_retention": {"in_memory": "is rejected by gpt-5.5 and later"},
     "service_tier": {
-        "ultrafast": "serves gpt-6-astra and gpt-6.1-sol only",
+        "flex": "is unavailable on gpt-6.2-astra and gpt-6.2-sol",
+        "ultrafast": "serves gpt-6-astra, gpt-6.1-sol, gpt-6.2-astra and gpt-6.2-sol only",
     },
 }
 
@@ -275,6 +280,8 @@ CONTEXT_WINDOWS: dict[str, int] = {
     "gpt-6-sol": 1_050_000,
     "gpt-6.1-sol": 1_050_000,
     "gpt-6.1-terra": 1_050_000,
+    "gpt-6.2-astra": 1_050_000,
+    "gpt-6.2-sol": 1_050_000,
 }
 
 # Groups the API rejects together (mutually_exclusive_parameters).
@@ -283,11 +290,16 @@ _TOOL_RIVALS = {"code_interpreter": "shell", "shell": "code_interpreter"}
 _SNAPSHOT_SUFFIX = re.compile(r"-\d{4}-\d{2}-\d{2}$")
 
 
+def _known(model: str, table: dict) -> str:
+    """The id a table holds a model under: the model itself when listed, else with a dated snapshot's suffix dropped."""
+    return model if model in table else _SNAPSHOT_SUFFIX.sub("", model)
+
+
 def price_for(
     model: str, input_tokens: int = 0
 ) -> tuple[float, float | None, float | None, float] | None:
     """Pricing that tolerates dated snapshot ids, at the long-context tier once input crosses LONG_CONTEXT_THRESHOLD."""
-    base = model if model in PRICES else _SNAPSHOT_SUFFIX.sub("", model)
+    base = _known(model, PRICES)
     if input_tokens > LONG_CONTEXT_THRESHOLD and base in LONG_CONTEXT_PRICES:
         return LONG_CONTEXT_PRICES[base]
     return PRICES.get(base)
@@ -321,7 +333,7 @@ def turn_cost(usage, model: str, web_calls: int = 0, service_tier: str | None = 
 
 def window_for(model: str) -> int | None:
     """Context-window lookup that tolerates dated snapshot ids."""
-    return CONTEXT_WINDOWS.get(model) or CONTEXT_WINDOWS.get(_SNAPSHOT_SUFFIX.sub("", model))
+    return CONTEXT_WINDOWS.get(_known(model, CONTEXT_WINDOWS))
 
 
 def bounded_float(number: float, low: float, high: float | None, label: str) -> float:
@@ -422,6 +434,15 @@ class Settings:
     def sampling_allowed(self) -> bool:
         """temperature/top_p pass through at effort none alone; an omitted effort is the model default, which reasoning models reject them at."""
         return self.effort == "none"
+
+    def model_data_notes(self) -> list[str]:
+        """What a model the tables lack costs the session: its cost estimate, and auto-compact while that is on."""
+        notes = []
+        if price_for(self.model) is None:
+            notes.append("costs will not be estimated (no price data)")
+        if window_for(self.model) is None and self.auto_compact_threshold > 0:
+            notes.append("auto-compact is disarmed (no context-window data)")
+        return notes
 
     def enable_tool(self, key: str) -> str | None:
         """Enables a group and displaces its API rival, returning the displaced key; the one place the exclusion lives."""

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import datetime as dt
 import mimetypes
 import os
 import stat
@@ -39,6 +40,11 @@ def safe_name(name: str, fallback: str) -> str:
     """One safe path component from an API-supplied name, so it cannot escape; '', '.' and '..' take the fallback."""
     leaf = Path(name).name
     return fallback if leaf in ("", "..") else leaf
+
+
+def stamp() -> str:
+    """The local time a new file's name carries, by the clock the day folder is named by."""
+    return dt.datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
 
 
 def name_max(directory: Path) -> int | None:

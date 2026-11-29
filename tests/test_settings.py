@@ -74,8 +74,8 @@ def test_the_tables_hold_one_set_of_models():
     assert set(settings.LONG_CONTEXT_PRICES) <= set(settings.PRICES)
 
 
-def test_the_gpt_6_1_models_are_priced_with_their_five_percent_cache_reads():
-    for model, rate in (("gpt-6.1-sol", 2.00), ("gpt-6.1-terra", 1.00)):
+def test_the_gpt_6_1_and_6_2_models_are_priced_with_their_five_percent_cache_reads():
+    for model, rate in (("gpt-6.1-sol", 2.00), ("gpt-6.1-terra", 1.00), ("gpt-6.2-astra", 8.00), ("gpt-6.2-sol", 2.00)):
         cost = settings.turn_cost(_usage(1_000_000, 0, cached=1_000_000), model)
         assert cost == pytest.approx(2 * rate * 0.05), model  # past the threshold, so the long-context tier
         assert settings.window_for(model) == 1_050_000

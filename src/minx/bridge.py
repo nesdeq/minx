@@ -19,9 +19,6 @@ from minx.tools import executors, jobs, usertools
 
 _EOF = object()
 
-_REASONING_DELTA = "response.reasoning_summary_text.delta"
-_CODE_DELTA = "response.code_interpreter_call_code.delta"
-
 
 def take(inbox: queue.Queue):
     """Next item; the end marker stays queued so every later reader sees it too."""
@@ -45,14 +42,15 @@ class Channel:
         with self._lock:
             if self._closed:
                 return
-            mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
             try:
+                signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
                 while data:
                     data = data[os.write(self._fd, data):]
             except OSError:
                 self._closed = True  # the GUI is gone; its EOF winds the session down
             finally:
-                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+                # unblocked outright, never restored from a saved mask: an interrupt raised as the block returns would leave no mask to restore
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
 
 
 class Inbox:
@@ -139,9 +137,9 @@ class Session:
             return
         if self.shell_open:
             kind = "shell"
-        elif self.event_type == _REASONING_DELTA:
+        elif self.event_type == events.REASONING_DELTA:
             kind = "reasoning"
-        elif self.event_type == _CODE_DELTA:
+        elif self.event_type == events.CODE_DELTA:
             kind = "code"
         else:
             kind = "dim"

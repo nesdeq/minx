@@ -186,7 +186,11 @@ def test_model_switch_notes_missing_data(capsys):
     commands.handle(repl, "/model mystery-9000")
     assert repl.settings.model == "mystery-9000"
     out = capsys.readouterr().out
-    assert "no local price data" in out and "no context-window data" in out
+    assert "no price data" in out and "no context-window data" in out
+    repl.settings.auto_compact_threshold = 0.0  # off, so a missing window disarms nothing
+    commands.handle(repl, "/model mystery-9001")
+    out = capsys.readouterr().out
+    assert "no price data" in out and "auto-compact" not in out
 
 
 def test_a_model_the_api_does_not_have_is_never_switched_to(capsys):
@@ -244,7 +248,7 @@ def test_set_warns_on_a_value_the_model_narrows(capsys):
     assert "rejected by gpt-5.5 and later" in capsys.readouterr().out
     commands.handle(repl, "/set service_tier ultrafast")
     assert repl.settings.service_tier == "ultrafast"
-    assert "serves gpt-6-astra and gpt-6.1-sol only" in capsys.readouterr().out
+    assert "serves gpt-6-astra, gpt-6.1-sol, gpt-6.2-astra and gpt-6.2-sol only" in capsys.readouterr().out
 
 
 def test_set_rejects_bad_values(capsys):
@@ -453,12 +457,6 @@ def test_range_messages_say_the_range():
 # -- memory -------------------------------------------------------------------
 
 
-def test_memory_unavailable_warns(monkeypatch, capsys):
-    monkeypatch.setattr(memory, "_backend", None)
-    commands.handle(_repl(), "/memory")
-    assert "memory backend unavailable" in capsys.readouterr().out
-
-
 def test_memory_subcommands_route(monkeypatch, capsys):
     fake = _FakeBackend()
     monkeypatch.setattr(memory, "_backend", fake)
@@ -651,7 +649,7 @@ def test_save_with_no_reply_yet_warns(tmp_path, capsys):
 
 
 def test_save_falls_back_to_a_timestamp_when_naming_fails(tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr(commands, "_stamp", lambda: "20261107-120000")
+    monkeypatch.setattr(commands.content, "stamp", lambda: "20261107-120000")
     request = httpx2.Request("POST", "https://api.openai.com/v1/responses")
     for client in (
         _NamingClient(error=APIError("boom", request, body=None)),
@@ -666,7 +664,7 @@ def test_save_falls_back_to_a_timestamp_when_naming_fails(tmp_path, capsys, monk
 
 
 def test_save_all_writes_the_whole_transcript_stamped_and_private(tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr(commands, "_stamp", lambda: "20261107-120000")
+    monkeypatch.setattr(commands.content, "stamp", lambda: "20261107-120000")
     repl = _saving_repl(tmp_path)
     commands.handle(repl, "/save all")
     saved = list((tmp_path / "out").glob("transcript-*.md"))

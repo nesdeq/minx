@@ -98,16 +98,19 @@ def build_tools(settings: Settings) -> list[dict]:
     return tools
 
 
-def build_include(settings: Settings) -> list[str]:
+# the include value each hosted tool's own output needs, in send order
+_INCLUDES = (
+    ("web_search", "web_search_call.action.sources"),
+    ("file_search", "file_search_call.results"),
+    ("code_interpreter", "code_interpreter_call.outputs"),
+)
+
+
+def build_include(tools: list[dict]) -> list[str]:
+    """include[] for the tools a request carries, so it never asks for a tool's output the request does not send."""
     # nothing here reads these back; store=false resends them, and they are the model's own evidence from its hosted tools
-    include: list[str] = []
-    on = settings.enabled_tools
-    if "web_search" in on:
-        include.append("web_search_call.action.sources")
-    if "file_search" in on and settings.vector_store_ids:
-        include.append("file_search_call.results")
-    if "code_interpreter" in on:
-        include.append("code_interpreter_call.outputs")
+    sent = {tool["type"] for tool in tools}
+    include = [value for kind, value in _INCLUDES if kind in sent]
     # stateless store=false threading: reasoning items must round-trip encrypted
     include.append("reasoning.encrypted_content")
     return include

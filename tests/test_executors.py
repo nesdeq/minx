@@ -330,6 +330,17 @@ def test_shell_auto_background_skips_the_gate(monkeypatch, tmp_path, capsys):
     assert "[auto-backgrounded]" in capsys.readouterr().out
 
 
+def test_the_tee_drops_escapes_and_keeps_carriage_returns_while_the_capture_stays_raw(monkeypatch, tmp_path):
+    # a scroll region or a cursor move printed by the command would hide the next gate's body; the model still gets the bytes
+    monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
+    shown: list[str] = []
+    monkeypatch.setattr(ui, "write_dim", shown.append)
+    cmd = r"printf '\033[1;1r\033]52;c;aGk=\007load 50%%\rload 100%%\n'"
+    result = executors._shell_call(_shell_item([cmd]), _settings(tmp_path))
+    assert "".join(shown) == "load 50%\rload 100%\n"
+    assert result["output"][0]["stdout"] == "\x1b[1;1r\x1b]52;c;aGk=\x07load 50%\rload 100%\n"
+
+
 def test_capture_is_bounded_by_the_models_own_limit_not_the_tee(monkeypatch, tmp_path):
     # the only ceiling is max_output_length; with none set the model asked for everything
     monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")

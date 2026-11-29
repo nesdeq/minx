@@ -244,6 +244,11 @@ def test_every_settings_command_saves_its_change(tmp_path):
         ("/image format webp", "image.output_format", "webp"),
         ("/image background opaque", "image.background", "opaque"),
         ("/image fidelity high", "image.input_fidelity", "high"),
+        # a clear whose result differs from the default is saved too, so saved.py must take what the command clears to
+        ("/effort off", "effort", None),
+        ("/verbosity off", "verbosity", None),
+        ("/set stall_notice off", "stall_notice_seconds", 0.0),
+        ("/set auto_compact off", "auto_compact_threshold", 0.0),
     ],
 )
 def test_each_settings_command_saves_a_value_the_next_start_takes(tmp_path, line, key, value):

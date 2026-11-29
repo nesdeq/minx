@@ -101,8 +101,9 @@ PYTHON_TOOL_DEFINITION: dict = {
     "description": (
         "Run a Python script on the user's machine and get back stdout, stderr and "
         "the exit code. Send raw Python source as the tool input, no markdown fences. "
-        "It runs in the output folder, so relative paths land there, and it reads no "
-        "standard input. Every run is approval-gated, though the user may have "
+        "It runs isolated in the output folder: relative paths land there, a module "
+        "sitting there is not importable, and it reads no standard input. Every run "
+        "is approval-gated, though the user may have "
         "approved all runs in advance; it runs to completion unless they interrupt "
         "it. Use the shell tool for work you want backgrounded."
     ),
@@ -281,7 +282,8 @@ def run_python(code: str) -> str:
     """Runs the script executors approved to completion in the output folder; Ctrl+C reaches the child and ends it."""
     try:
         proc = subprocess.run(
-            [sys.executable, "-c", code],
+            # isolated (-I): a json.py the model left in the output folder must not shadow what the reviewed script imports
+            [sys.executable, "-I", "-c", code],
             stdin=subprocess.DEVNULL,  # the terminal's input is the user's, and input() must end rather than wait on it
             capture_output=True,
             encoding="utf-8",

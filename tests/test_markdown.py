@@ -358,6 +358,31 @@ def test_links_render_as_label_only():
     assert visible(render("[a](b")) == "a"  # dangling url keeps the label
 
 
+def test_link_labels_render_their_inline_markdown():
+    # a model names files as [`path`](path); both windows show code there, not backticks
+    out = render("see [`src/x.py`](src/x.py) and [**Docs**](https://d) now")
+    assert visible(out) == "see src/x.py and Docs now"
+    assert ui.CYAN in out and ui.BOLD in out
+
+
+def test_a_label_inside_bold_hands_the_bold_back():
+    out = render("**see [`x`](u) now**")
+    assert visible(out) == "see x now"
+    assert ui.BOLD in out.split("x", 1)[1].split("now")[0]  # the label's reset is followed by the bold again
+
+
+def test_an_image_shows_its_alt_text():
+    assert visible(render("see ![a cat](cat.png) here")) == "see a cat here"
+    assert visible(render("wow! nice!")) == "wow! nice!"
+    assert visible(render("![not an image] and ![open")) == "![not an image] and ![open"
+
+
+def test_bracketed_text_that_is_no_link_renders_its_markdown():
+    out = render("[`x`] and [**y**] z")
+    assert visible(out) == "[x] and [y] z"
+    assert ui.CYAN in out and ui.BOLD in out
+
+
 def test_link_split_across_deltas_is_invariant():
     s = "go ([toms.com](https://x.com/y)) now"
     ref = visible(render(s))
@@ -410,6 +435,12 @@ _HELD_DECISIONS = {
     "_a b _\nc_": "_a b _\nc_",
     "[label\nnext": "[label\nnext",
     "[a](b\nnext": "a\nnext",
+    "[`a`](b) c\n": "a c\n",
+    "x ![alt *y*](z) w": "x alt y w",
+    "end!": "end!",
+    "![no link\nnext": "![no link\nnext",
+    "[**b**] c": "[b] c",
+    "a [b*](c) d*": "a b* d*",
     "  | x\nnext\n": "  | x\nnext\n",
     "| a \\| b | c |\n|---|---|\n| 1 | 2 |\n": "a | b │ c\n──────┼──\n1     │ 2\n",
 }
@@ -718,7 +749,7 @@ _EVERY_CONSTRUCT = (
     "# Title\n"
     "## Section\n"
     "### Subsection\n"
-    "Plain **bold**, *italic*, `code`, a [label](https://x.com/a?b=1) link.\n"
+    "Plain **bold**, *italic*, `code`, a [label](https://x.com/a?b=1) link, a [`styled` one](u) and ![alt](i).\n"
     "Also _underscored_, and _leading_underscore plus __init__ intact.\n"
     "\n"
     "- bullet\n"

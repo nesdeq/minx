@@ -28,9 +28,6 @@ class StatelessState:
     def build_input(self, pending: list[dict]) -> list[dict]:
         return self.history + pending
 
-    def request_extras(self) -> dict:
-        return {"store": False}
-
     def commit(self, sent: list[dict], response) -> None:
         self.history.extend(sent)
         self.history.extend(history_items(response.output))

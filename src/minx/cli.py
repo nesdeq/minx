@@ -52,8 +52,6 @@ from minx.settings import (
     output_link,
     output_root,
     output_tokens,
-    price_for,
-    window_for,
 )
 from minx.tools import builtin_tools, executors, jobs, usertools
 
@@ -249,8 +247,8 @@ def build_settings(args: argparse.Namespace, base: Settings | None = None) -> Se
     if args.ci_memory:
         s.ci_memory_limit = args.ci_memory
     s.memory_dir = _memory_dir(args)
-    # an explicit --out-dir is taken as given, made absolute as the memory dir is; otherwise the day's folder under the root
-    s.out_dir = Path(args.out_dir).absolute() if _given(args.out_dir, "--out-dir") else dated_out_dir(s.memory_dir)
+    # an explicit --out-dir is taken as given, ~ expanded and made absolute as the memory dir is; otherwise the day's folder under the root
+    s.out_dir = Path(args.out_dir).expanduser().absolute() if _given(args.out_dir, "--out-dir") else dated_out_dir(s.memory_dir)
     if _given(args.memory_user, "--memory-user"):
         s.memory_user = args.memory_user
     if args.no_usertools:
@@ -283,11 +281,7 @@ def _warn_settings(settings: Settings) -> None:
 
 def _warn_model_data(settings: Settings) -> None:
     """An unknown model loses cost estimates and auto-compaction; say so up front."""
-    missing = []
-    if price_for(settings.model) is None:
-        missing.append("costs will not be estimated (no price data)")
-    if window_for(settings.model) is None and settings.auto_compact_threshold > 0:
-        missing.append("auto-compact is disarmed (no context-window data)")
+    missing = settings.model_data_notes()
     if missing:
         ui.warn(
             f"{settings.model}: " + "; ".join(missing)

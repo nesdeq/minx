@@ -38,26 +38,15 @@ def _group(tool: dict) -> str:
     return tool["type"]
 
 
-def test_request_prefix_bytes_stable_across_turns():
-    s = _full_settings()
-    state = StatelessState()
-    pending = [{"role": "user", "content": "hi"}]
-    r1 = engine.build_request(s, state, state.build_input(pending))
-    state.commit(pending, SimpleNamespace(output=[]))
-    r2 = engine.build_request(s, state, state.build_input([{"role": "user", "content": "more"}]))
-    for key in ("model", "instructions", "include", "tools"):
-        assert json.dumps(r1[key], sort_keys=False) == json.dumps(r2[key], sort_keys=False)
-
-
 def test_every_request_key_but_the_input_is_identical_across_turns():
     s = _full_settings()
     s.max_output_tokens, s.parallel_tool_calls, s.service_tier = MIN_OUTPUT_TOKENS, False, "flex"
     s.show_reasoning, s.reasoning_context = True, "all_turns"
     state = StatelessState()
     pending = [{"role": "user", "content": "hi"}]
-    r1 = engine.build_request(s, state, state.build_input(pending))
+    r1 = engine.build_request(s, state.build_input(pending))
     state.commit(pending, SimpleNamespace(output=[]))
-    r2 = engine.build_request(s, state, state.build_input([{"role": "user", "content": "more"}]))
+    r2 = engine.build_request(s, state.build_input([{"role": "user", "content": "more"}]))
     r1.pop("input")
     r2.pop("input")
     assert json.dumps(r1) == json.dumps(r2)
@@ -66,7 +55,6 @@ def test_every_request_key_but_the_input_is_identical_across_turns():
 def test_build_tools_is_deterministic():
     s = _full_settings()
     assert json.dumps(toolkit.build_tools(s)) == json.dumps(toolkit.build_tools(s))
-    assert json.dumps(toolkit.build_include(s)) == json.dumps(toolkit.build_include(s))
 
 
 def test_tools_follow_tool_keys_order():
@@ -128,7 +116,3 @@ def test_allowed_callers_absent_without_the_runtime_and_constants_untouched():
 
     assert all("allowed_callers" not in d for d in builtin_tools.FUNCTION_DEFINITIONS)
     assert "allowed_callers" not in builtin_tools.PYTHON_TOOL_DEFINITION
-
-
-def test_include_always_carries_encrypted_reasoning():
-    assert "reasoning.encrypted_content" in toolkit.build_include(_full_settings())

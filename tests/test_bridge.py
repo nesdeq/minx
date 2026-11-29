@@ -159,9 +159,9 @@ def test_replies_reach_the_gui_as_raw_markdown(restore_minx, monkeypatch):
 @pytest.mark.parametrize(
     ("shell_open", "event_type", "kind"),
     [
-        (True, bridge._REASONING_DELTA, "shell"),
-        (False, bridge._REASONING_DELTA, "reasoning"),
-        (False, bridge._CODE_DELTA, "code"),
+        (True, events.REASONING_DELTA, "shell"),
+        (False, events.REASONING_DELTA, "reasoning"),
+        (False, events.CODE_DELTA, "code"),
         (False, "response.output_text.delta", "dim"),
         (False, "", "dim"),
     ],
@@ -411,7 +411,7 @@ def test_stream_events_tag_dim_text_and_announce_images(session):
                 context.saved_images.append("/out/img.png")
         return "final"
 
-    stream = [types.SimpleNamespace(type=kind) for kind in (bridge._REASONING_DELTA, "image", bridge._CODE_DELTA)]
+    stream = [types.SimpleNamespace(type=kind) for kind in (events.REASONING_DELTA, "image", events.CODE_DELTA)]
     assert session.render_stream(original)(stream, ctx) == "final"
     assert [(event, fields.get("kind")) for event, fields in session.channel.events] == [
         ("dim", "reasoning"), ("dim", "dim"), ("image", None), ("dim", "code"),
@@ -576,6 +576,30 @@ def test_the_channel_writes_whole_lines_and_outlives_its_reader():
     channel.emit("delta", text="lost")
     channel.emit("delta", text="lost")
     os.close(write_end)
+
+
+def test_an_interrupt_as_the_block_returns_still_leaves_sigint_unblocked(monkeypatch):
+    # blocked for good, SIGINT could never break the main thread's wait again: Stop and a closing window would hang the turn
+    read_end, write_end = os.pipe()
+    channel = bridge.Channel(write_end)
+    real = signal.pthread_sigmask
+
+    def interrupted_as_it_returns(how, mask):
+        result = real(how, mask)
+        if how == signal.SIG_BLOCK:
+            raise KeyboardInterrupt
+        return result
+
+    monkeypatch.setattr(signal, "pthread_sigmask", interrupted_as_it_returns)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            channel.emit("delta", text="x")
+        blocked = signal.SIGINT in real(signal.SIG_BLOCK, [])
+    finally:
+        real(signal.SIG_UNBLOCK, {signal.SIGINT})
+        os.close(read_end)
+        os.close(write_end)
+    assert not blocked
 
 
 def test_the_inbox_routes_requests_and_ends_both_queues(monkeypatch):

@@ -121,9 +121,10 @@ class MarkdownStream:
         self._header = 0  # heading level, 0 outside one
         self._quote = False
         self._prev = "\n"  # last visible character emitted
-        # link capture: [label](url) collapses to label, the url is dropped
+        # link capture: [label](url) collapses to label, the url is dropped; an image's ![alt](src) to its alt text
         self._link = _LINK_NONE
         self._link_label = ""
+        self._link_bang = False
         self._url_depth = 0
         # table capture: raw |-rows buffered until the block ends
         self._table: list[str] | None = None
@@ -179,9 +180,9 @@ class MarkdownStream:
         if self._table is not None:  # the stream ended inside a table
             self._emit_table(out)
         if self._link == _LINK_LABEL:  # dangling "[label" was never a link
-            self._emit_plain(out, "[" + self._link_label)
+            self._emit_bracketed(out, closed=False)
         elif self._link == _LINK_URL:  # dangling "[label](url" without its close
-            self._emit_plain(out, self._link_label)
+            self._emit_label(out, self._link_label)
         self._flush_word(out)
         if self._any_style():
             out.append(ui.RESET)
@@ -251,6 +252,32 @@ class MarkdownStream:
     def _emit_plain(self, out: list[str], text: str) -> None:
         for ch in text:
             self._emit_space(out) if ch == " " else self._emit_char(out, ch)
+
+    def _emit_label(self, out: list[str], label: str) -> None:
+        """A link label as the inline markdown it is, as both windows render it, placed by this line's wrapping."""
+        sub = MarkdownStream(self.color)
+        sub._line_start = False  # a label is mid-line content, as a table cell is
+        rendered = sub.feed(label) + sub.flush()
+        styled = False
+        pos = 0
+        for seq in _ANSI_RE.finditer(rendered):
+            self._emit_plain(out, rendered[pos:seq.start()])
+            self._emit_ansi(out, seq.group())
+            styled, pos = True, seq.end()
+        self._emit_plain(out, rendered[pos:])
+        if styled:
+            self._emit_ansi(out, self._restyle())  # the label's own reset ended this line's style
+
+    def _emit_bracketed(self, out: list[str], closed: bool) -> None:
+        """Bracketed text that never became a link: its brackets as typed, what they hold as inline markdown."""
+        self._emit_plain(out, "![" if self._link_bang else "[")
+        self._emit_label(out, self._link_label)
+        if closed:
+            self._emit_plain(out, "]")
+        self._end_link()
+
+    def _end_link(self) -> None:
+        self._link, self._link_label, self._link_bang = _LINK_NONE, "", False
 
     def _flush_word(self, out: list[str]) -> None:
         if not self._word:
@@ -586,36 +613,33 @@ class MarkdownStream:
                             self._link, self._url_depth = _LINK_URL, 1
                             i += 2
                             continue
-                        self._emit_plain(out, "[" + self._link_label + "]")
-                        self._link, self._link_label = _LINK_NONE, ""
+                        self._emit_bracketed(out, closed=True)
                         i += 1
                         continue
                     if final:
-                        self._emit_plain(out, "[" + self._link_label + "]")
-                        self._link, self._link_label = _LINK_NONE, ""
+                        self._emit_bracketed(out, closed=True)
                         i += 1
                         continue
                     self._buf = buf[i:]  # need the char after ']' to decide
                     return False
                 if ch == "\n":  # a label never spans lines; it was not a link
-                    self._emit_plain(out, "[" + self._link_label)
-                    self._link, self._link_label = _LINK_NONE, ""
+                    self._emit_bracketed(out, closed=False)
                 else:
                     self._link_label += ch
                     i += 1
                     continue
             elif self._link == _LINK_URL:
                 if ch == "\n":  # unterminated url; keep the label, drop the rest
-                    self._emit_plain(out, self._link_label)
-                    self._link, self._link_label = _LINK_NONE, ""
+                    self._emit_label(out, self._link_label)
+                    self._end_link()
                 else:
                     if ch == "(":
                         self._url_depth += 1
                     elif ch == ")":
                         self._url_depth -= 1
                         if self._url_depth == 0:
-                            self._emit_plain(out, self._link_label)
-                            self._link, self._link_label = _LINK_NONE, ""
+                            self._emit_label(out, self._link_label)
+                            self._end_link()
                     i += 1
                     continue
 
@@ -637,6 +661,14 @@ class MarkdownStream:
                 self._prev = ch
                 i += 1
                 continue
+            if ch == "!" and not self._code:
+                if i + 1 >= n and not final:
+                    self._buf = buf[i:]
+                    return False  # a '[' next would make it an image
+                if buf[i + 1:i + 2] == "[":
+                    self._link, self._link_label, self._link_bang = _LINK_LABEL, "", True
+                    i += 2
+                    continue
             if ch == "[" and not self._code:
                 self._link, self._link_label = _LINK_LABEL, ""
                 i += 1

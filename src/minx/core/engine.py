@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import httpx2
 from openai import APIError, APIStatusError
@@ -19,7 +19,7 @@ from minx.core import content, events, stores, toolkit
 from minx.core.conversation import SessionUsage, StatelessState, history_items
 from minx.saved import Saved
 from minx.settings import Settings, window_for
-from minx.tools import executors
+from minx.tools import executors, usertools
 
 
 @dataclass
@@ -33,6 +33,8 @@ class Repl:
     attachments: list = field(default_factory=list)
     transcript: list = field(default_factory=list)
     log_path: Path | None = None
+    # the claimed log, held open: reopened by name, a log removed meanwhile would come back world-readable or follow a link put there
+    log_file: IO[str] | None = None
     last_context_tokens: int = 0  # total_tokens of the latest response; arms auto-compaction
     compact_pending: bool = False  # set by a mid-turn overflow; forces compaction between turns
     saved: Saved | None = None  # where slash commands save settings; None keeps them to this session
@@ -41,35 +43,9 @@ class Repl:
 
 def instructions(settings: Settings) -> str:
     """The system text every call carries, compaction's included: the base, the memory policy, the working directory, the digest."""
-    text = settings.instructions + (
-        " You have persistent memory across sessions: a core digest of "
-        "durable facts rides these instructions when present, and a "
-        "searchable archive holds everything else. Search it to ground your "
-        "reply, not just before asking: call search_memory before asking the "
-        "user for a personal fact (location, name, preferences, setup), and "
-        "whenever their message references a person, title, work, topic, or "
-        "preference you might already have context on, before you answer; ask "
-        "the user only when the archive comes up empty. Archive "
-        "entries marked auto were machine-extracted and may be wrong; "
-        "never present one as confirmed, and never promote one to core "
-        "unless the user states it themselves. The turn the user shares a "
-        "durable fact or a correction, call save_memory that same turn, "
-        "before you finish replying; never defer it. Set core=true for "
-        "facts that stay true across sessions and hold whatever machine "
-        "or context they run you from: name, age, pronouns, home location "
-        "and timezone, languages, profession, hard constraints, and standing "
-        "tastes the user states about themselves (the genres, subjects, "
-        "people, tools, and styles they love or hate). A plainly stated 'I "
-        "love X' or 'I can't stand Y' is a core fact, not chatter. Keep "
-        "core=false for volatile, one-off, or host-specific facts. When a "
-        "fact changes, set replaces to distinctive text "
-        "from the outdated memory so it is deleted, never left to "
-        "contradict the new fact. Core saves update the digest immediately."
-    )
+    text = settings.instructions + memory.INSTRUCTIONS
     if settings.usertools:
-        text += (
-            " When a reusable capability is missing, build it with create_tool."
-        )
+        text += usertools.INSTRUCTIONS
     text += (
         f" Your working directory is {settings.out_dir}: shell commands, Python, "
         "user tools, and patches run there and relative paths resolve against "
@@ -84,16 +60,15 @@ def instructions(settings: Settings) -> str:
     return text
 
 
-def build_request(settings: Settings, state, input_items: list[dict], tool_round: bool = False) -> dict:
+def build_request(settings: Settings, input_items: list[dict], tool_round: bool = False) -> dict:
     """responses.create kwargs in a stable order, durable content byte-identical so the prompt cache hits."""
     req: dict = {
         "model": settings.model,
         "instructions": instructions(settings),
         "input": input_items,
     }
-    include = toolkit.build_include(settings)
-    if include:
-        req["include"] = include
+    tools = toolkit.build_tools(settings)
+    req["include"] = toolkit.build_include(tools)
     if settings.max_output_tokens is not None:
         req["max_output_tokens"] = settings.max_output_tokens
     if settings.parallel_tool_calls is not None:
@@ -118,10 +93,9 @@ def build_request(settings: Settings, state, input_items: list[dict], tool_round
     # required binds the first request only: a tool round answered it, and forcing another would loop (the Agents SDK's reset_tool_choice)
     if settings.tool_choice != "auto" and not (tool_round and settings.tool_choice == "required"):
         req["tool_choice"] = settings.tool_choice
-    tools = toolkit.build_tools(settings)
     if tools:
         req["tools"] = tools
-    req.update(state.request_extras())
+    req["store"] = False  # stateless only: nothing is kept at OpenAI, every call resends the history
     req["stream"] = True
     return req
 
@@ -130,12 +104,11 @@ def _log(repl: Repl, kind: str, payload: object) -> None:
     """One record in the session's JSONL wire log when logging is on; a response object is dumped only then."""
     if not repl.settings.log_json:
         return
-    if repl.log_path is None:
-        stamp = dt.datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
+    if repl.log_file is None:
         repl.settings.out_dir.mkdir(parents=True, exist_ok=True)
         # the log is a full transcript, MCP tokens alone redacted: a new file of this session's own, kept off other accounts
-        repl.log_path, fd = content.claim(repl.settings.out_dir / f"minx-{stamp}.jsonl", content.PRIVATE_FILE)
-        os.close(fd)
+        repl.log_path, fd = content.claim(repl.settings.out_dir / f"minx-{content.stamp()}.jsonl", content.PRIVATE_FILE)
+        repl.log_file = os.fdopen(fd, "a", encoding="utf-8")
         ui.status(f"logging JSON to {repl.log_path}")
     if hasattr(payload, "model_dump"):
         payload = payload.model_dump(mode="json", exclude_none=True, warnings=False)
@@ -148,8 +121,8 @@ def _log(repl: Repl, kind: str, payload: object) -> None:
             for tool in payload["tools"]
         ]
     record = {"ts": dt.datetime.now().astimezone().isoformat(), "kind": kind, "payload": payload}
-    with repl.log_path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record, default=str) + "\n")
+    repl.log_file.write(json.dumps(record, default=str) + "\n")
+    repl.log_file.flush()
 
 
 def _user_text(items: list[dict]) -> str:
@@ -281,7 +254,7 @@ def run_turn(repl: Repl, pending: list[dict]) -> bool:
     overflow_retried = False
     try:
         while True:
-            request = build_request(settings, state, state.build_input(pending), tool_round)
+            request = build_request(settings, state.build_input(pending), tool_round)
             _log(repl, "request", request)
             ctx = events.StreamContext(settings)
             try:

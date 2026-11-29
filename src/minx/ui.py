@@ -279,9 +279,10 @@ def confirm_shell(prompt: str, auto_yes: bool = False, auto_background: bool = F
 def show_block(body: str, title: str) -> None:
     """Approval-gate display, every hidden character revealed as an escape so the user reviews the real bytes."""
     body, title = reveal_controls(body), reveal_controls(title)
-    _line(paint(f"--- {title} ---", DIM))
-    _raw(body if body.endswith("\n") else body + "\n")
-    _line(paint("---", DIM))
+    with _write_lock:  # one frame: a background line lands before or after it, never inside what the user reviews
+        _line(paint(f"--- {title} ---", DIM))
+        _raw(body if body.endswith("\n") else body + "\n")
+        _line(paint("---", DIM))
 
 
 def cited(citations: list[dict]) -> tuple[dict[str, str], dict[str, str]]:

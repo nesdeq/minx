@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 from minx import memory, ui
+from minx.controls import TermFilter, terminal_text
 from minx.core import content
 from minx.core.conversation import dump_item
 from minx.settings import Settings
@@ -72,17 +73,11 @@ def interrupted_outputs(items: list[dict]) -> list[dict]:
     answered = {
         (str(i["type"])[: -len("_output")], i.get("call_id"))
         for i in items
-        if isinstance(i, dict) and str(i.get("type") or "").endswith("_output")
+        if str(i.get("type") or "").endswith("_output")
     }
-    approved = {
-        i.get("approval_request_id")
-        for i in items
-        if isinstance(i, dict) and i.get("type") == "mcp_approval_response"
-    }
+    approved = {i.get("approval_request_id") for i in items if i.get("type") == "mcp_approval_response"}
     stubs: list[dict] = []
     for item in items:
-        if not isinstance(item, dict):
-            continue
         itype = item.get("type")
         if itype == "mcp_approval_request":
             if item.get("id") is not None and item.get("id") not in approved:
@@ -116,6 +111,11 @@ def _failed(item, note: str) -> dict:
     if item.type == "mcp_approval_request":
         return _answer(item.type, item.id, note, _FAILURE_EXIT)
     return _with_caller(_answer(item.type, item.call_id, note, _FAILURE_EXIT), item)
+
+
+def _standing_yes(settings: Settings) -> bool:
+    """What answers a y/N gate unasked: --yes or auto; the shell gate and create_tool's read the flags their own way."""
+    return settings.yes or settings.auto
 
 
 def ephemeral_call_ids(work: list) -> set[str]:
@@ -156,7 +156,7 @@ def _execute(item, settings: Settings) -> dict:
 def _function_call(item, settings: Settings) -> dict:
     ui.status(_call_label(item))
     question = builtin_tools.approval(item.name, item.arguments)
-    if question is not None and not ui.confirm(question, settings.yes or settings.auto):
+    if question is not None and not ui.confirm(question, _standing_yes(settings)):
         output = f"user declined this {item.name} call"
     elif usertools.handles(item.name):
         output = usertools.dispatch(item.name, item.arguments, settings.auto)
@@ -205,7 +205,7 @@ def _custom_tool_call(item, settings: Settings) -> dict:
     if item.name == builtin_tools.PYTHON_TOOL_DEFINITION["name"]:
         code = builtin_tools.python_source(item.input)
         ui.show_block(code, "python")
-        if ui.confirm("run this Python script?", settings.yes or settings.auto):
+        if ui.confirm("run this Python script?", _standing_yes(settings)):
             output = builtin_tools.run_python(code)
         else:
             output = "user declined to run this script"
@@ -240,7 +240,7 @@ def _shell_call(item, settings: Settings) -> dict:
         note = (
             f"these commands went to the background as job {job.id}; they run in "
             "order, each in its own shell, detached, with all output in a log. Call "
-            f"check_job with job_id={job.id} for status and output; do not assume "
+            f"{jobs.TOOL['name']} with job_id={job.id} for status and output; do not assume "
             "they finished."
         )
         entries.extend(_exited("", 0, note if i == 0 else "") for i in range(len(commands)))
@@ -271,13 +271,14 @@ def _shell_call(item, settings: Settings) -> dict:
 
 
 class _Stream:
-    """One pipe of a command, teed live and captured up to a limit, read non-blocking."""
+    """One pipe of a command, teed live through the escape filter and captured raw up to a limit, read non-blocking."""
 
     def __init__(self, pipe, capture_limit: int | None) -> None:
-        self._pipe = pipe
         self.fd = pipe.fileno()
         os.set_blocking(self.fd, False)
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        # an escape from the command could move the cursor or the scroll region and hide the next gate's body
+        self._screen = TermFilter()
         self._parts: list[str] = []
         self._captured = 0
         self._limit = capture_limit
@@ -311,7 +312,7 @@ class _Stream:
     def _absorb(self, text: str) -> None:
         if not text:
             return
-        ui.write_dim(text)  # the tee is always whole; only the captured copy is bounded
+        self._tee(self._screen.feed(text))  # the tee is always whole; only the captured copy is bounded
         if self._limit is None:
             self._parts.append(text)
             return
@@ -320,11 +321,18 @@ class _Stream:
             self._parts.append(text[:room])
             self._captured += min(len(text), room)
 
+    @staticmethod
+    def _tee(ops: list[tuple[str, str]]) -> None:
+        shown = terminal_text(ops)
+        if shown:
+            ui.write_dim(shown)
+
     def note(self, text: str) -> None:
         self._parts.append(text)
 
     def finish(self) -> str:
         self._absorb(self._decoder.decode(b"", final=True))
+        self._tee(self._screen.finish())
         return "".join(self._parts)
 
 
@@ -475,7 +483,7 @@ def _apply_patch_call(item, settings: Settings) -> dict:
         return _patch_output(item.call_id, "failed", f"{type(exc).__name__}: {exc}")
 
     question = f"{op.type} {landing}, replacing the file there?" if replaces else f"{op.type} {landing}?"
-    if not ui.confirm(question, settings.yes or settings.auto):
+    if not ui.confirm(question, _standing_yes(settings)):
         return _patch_output(item.call_id, "failed", "user declined the patch")
     try:
         if op.type == "create_file":
@@ -512,9 +520,7 @@ def _mcp_approval(item, settings: Settings) -> dict:
     except (ValueError, TypeError, RecursionError):
         args = str(item.arguments)
     ui.show_block(args, f"MCP {item.server_label} -> {item.name}")
-    approve = ui.confirm(
-        f"allow MCP tool {item.name!r} on {item.server_label!r}?", settings.yes or settings.auto
-    )
+    approve = ui.confirm(f"allow MCP tool {item.name!r} on {item.server_label!r}?", _standing_yes(settings))
     response: dict = {
         "type": "mcp_approval_response",
         "approval_request_id": item.id,

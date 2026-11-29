@@ -77,6 +77,15 @@ def test_run_python_writes_into_the_output_folder(tmp_path, monkeypatch):
     assert (tmp_path / "out" / "made.txt").read_text() == "x"
 
 
+def test_run_python_is_isolated_from_the_output_folder(tmp_path, monkeypatch):
+    # the user reviews the script, not the folder: a module saved there must not stand in for what it imports
+    monkeypatch.setattr(bt, "_workdir", tmp_path)
+    (tmp_path / "json.py").write_text("raise SystemExit('shadowed')\n")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    out = bt.run_python("import json; print(json.dumps([1]))")
+    assert out == "exit_code: 0\nstdout:\n[1]\n"
+
+
 def test_read_file_missing_returns_error():
     out = bt.call_function(
         "read_file", '{"path": "/no/such/file", "start_line": null, "end_line": null}'

@@ -212,6 +212,7 @@ func markdownChecks(_ t: Tester) {
             "lazy", "```", "```py", "    indented", "| a | b |", "|---|--:|", "| 1 | 2 |", "===", "---",
             "***", "# heading", "## closed ##", "", "", "",
             "\t- tabbed", "\tcode", "-\titem", "* star", "+ plus", "-", "1)", "```\t",
+            ">\tquoted", "-   spaced", "  b",
         ]
         var walk = Walk(seed: 20_260_930)
         for round in 0..<60 {
@@ -232,6 +233,23 @@ func markdownChecks(_ t: Tester) {
         t.equal(Markdown.blocks("```\ncode\n```\t\nafter\n"),
                 [.code(language: "", code: "code"), .paragraph("after")])
         t.equal(Markdown.blocks("```\n\tkept\n```\n"), [.code(language: "", code: "\tkept")])
+    }
+
+    t.test("the whitespace after a quote or list marker counts in columns, as markdown-it reads it") {
+        t.equal(Markdown.blocks(">\tfoo\n"), [.quote([.paragraph("foo")])])
+        t.equal(Markdown.blocks(">\t\tfoo\n"), [.quote([.code(language: "", code: "  foo")])])  // CommonMark spec example 6
+        for marker in ["-\t", "-   "] {
+            t.equal(Markdown.blocks("\(marker)a\n\n  b\n"),
+                    [.list(ordered: false, start: 1, items: [[.paragraph("a")]]), .paragraph("b")], marker)
+            t.equal(Markdown.blocks("\(marker)a\n    b\n"),
+                    [.list(ordered: false, start: 1, items: [[.paragraph("a\nb")]])], marker)
+        }
+        t.equal(Markdown.blocks("-\ta\n  - b\n"),
+                [.list(ordered: false, start: 1, items: [[.paragraph("a")], [.paragraph("b")]])])
+        t.equal(Markdown.blocks("-     code\n"),
+                [.list(ordered: false, start: 1, items: [[.code(language: "", code: "code")]])])
+        t.equal(Markdown.blocks("1.\titem\n\n   more\n"),
+                [.list(ordered: true, start: 1, items: [[.paragraph("item")]]), .paragraph("more")])
     }
 
     t.test("a changed bullet or delimiter starts another list, and a bare marker is an empty item") {

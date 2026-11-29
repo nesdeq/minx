@@ -60,6 +60,11 @@ _ITEM_ADDED_LABELS = {
 }
 
 
+# the two dim streams the bridge tells apart for the windows
+REASONING_DELTA = "response.reasoning_summary_text.delta"
+CODE_DELTA = "response.code_interpreter_call_code.delta"
+
+
 # Stall notices, one per silence; a shuffled walk keeps repeats apart.
 _STALL_LINES = (
     "the model is thinking. allegedly.",
@@ -198,7 +203,7 @@ def _render(event, ctx: StreamContext, md):
     elif etype == "response.output_text.annotation.added":
         ctx.citations.append(_annotation_dict(event.annotation))
 
-    elif etype == "response.reasoning_summary_text.delta":
+    elif etype == REASONING_DELTA:
         if ctx.settings.show_reasoning:
             ctx.dim_open = True
             ui.write_dim(ui.strip_controls(event.delta))
@@ -244,7 +249,7 @@ def _render(event, ctx: StreamContext, md):
         _break_text(ctx)
         ui.status("searching files...")
 
-    elif etype == "response.code_interpreter_call_code.delta":
+    elif etype == CODE_DELTA:
         ctx.dim_open = True
         ui.write_dim(ui.strip_controls(event.delta))
 

@@ -148,12 +148,12 @@ def test_file_search_needs_store_ids():
 
 def test_build_include_tracks_tools_and_always_ships_reasoning():
     s = Settings()  # web_search on
-    include = toolkit.build_include(s)
+    include = toolkit.build_include(toolkit.build_tools(s))
     assert include == ["web_search_call.action.sources", "reasoning.encrypted_content"]
     s.enable_tool("file_search")
     s.vector_store_ids.append("vs_1")
     s.enable_tool("code_interpreter")
-    include = toolkit.build_include(s)
+    include = toolkit.build_include(toolkit.build_tools(s))
     assert "file_search_call.results" in include
     assert "code_interpreter_call.outputs" in include
     assert include[-1] == "reasoning.encrypted_content"  # stateless passback, always
@@ -163,4 +163,4 @@ def test_build_include_asks_only_for_what_an_emitted_tool_produces():
     s = Settings()
     s.enabled_tools.discard("web_search")
     s.enable_tool("file_search")  # on, but with no store it is not emitted, so its results cannot come back
-    assert toolkit.build_include(s) == ["reasoning.encrypted_content"]
+    assert toolkit.build_include(toolkit.build_tools(s)) == ["reasoning.encrypted_content"]

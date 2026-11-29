@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from minx.controls import CONTROL_RE
-from minx.gtk.termtext import TermFilter, TermText
+from minx.controls import CONTROL_RE, TermFilter, terminal_text
+from minx.gtk.termtext import TermText
 
 SWIFT_TERMTEXT = Path(__file__).resolve().parent.parent / "macos" / "Sources" / "MinxKit" / "TermText.swift"
 
@@ -87,6 +87,12 @@ def test_a_line_break_ends_an_unterminated_string_command():
 
 def test_osc_introducer_is_not_mistaken_for_a_short_escape():
     assert TermFilter().feed("\x1b]0;t") == []
+
+
+def test_a_terminal_gets_the_text_and_its_carriage_returns_and_nothing_else():
+    term = TermFilter()
+    assert terminal_text(term.feed("a\x1b[1;1r\x1b]52;c;aGk=\x07b\r\nc\rd\x1b[")) == "ab\nc\rd"
+    assert terminal_text(term.finish()) == "["
 
 
 def test_carriage_return_rewrites_the_line():

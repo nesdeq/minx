@@ -165,6 +165,17 @@ public enum Markdown {
         String(line.drop(while: { $0 == " " || $0 == "\t" }))
     }
 
+    /// Text's leading tabs as the spaces they reach from column, so what a marker leaves measures its indent as the whole line does.
+    private static func expanded(_ text: Substring, from column: Int) -> String {
+        var current = column
+        var rest = text
+        while let first = rest.first, first == " " || first == "\t" {
+            current += first == "\t" ? 4 - current % 4 : 1
+            rest = rest.dropFirst()
+        }
+        return String(repeating: " ", count: current - column) + rest
+    }
+
     /// Lines four or more spaces in, outside a paragraph: code, with the blank lines inside it kept.
     private static func readIndented(_ lines: [String], from start: Int) -> (MDBlock, Int) {
         var code: [String] = []
@@ -253,8 +264,9 @@ public enum Markdown {
         guard indent(line) < 4 else { return nil }
         let text = body(line)
         guard text.hasPrefix(">") else { return nil }
-        let rest = text.dropFirst()
-        return String(rest.hasPrefix(" ") ? rest.dropFirst() : rest)
+        // the space after > is one column, so a tab there gives up one column and keeps the rest, as markdown-it reads it
+        let rest = expanded(text.dropFirst(), from: indent(line) + 1)
+        return rest.hasPrefix(" ") ? String(rest.dropFirst()) : rest
     }
 
     private static func readQuote(_ lines: [String], from start: Int, depth: Int) -> (MDBlock, Int) {
@@ -282,12 +294,16 @@ public enum Markdown {
         return !interrupts([line], at: 0)
     }
 
-    /// (marker width, ordered, number, the bullet or the delimiter) for a list line; a changed bullet or delimiter starts another list, as CommonMark has it.
-    private static func marker(_ line: String) -> (width: Int, ordered: Bool, number: Int, symbol: Character)? {
+    /// (content column, ordered, number, the bullet or the delimiter, the column past the marker) for a list line.
+    private typealias ListMarker = (width: Int, ordered: Bool, number: Int, symbol: Character, end: Int)
+
+    /// The marker a list line opens with; a changed bullet or delimiter starts another list, as CommonMark has it.
+    private static func marker(_ line: String) -> ListMarker? {
         guard indent(line) < 4 else { return nil }
         let text = body(line)
+        let start = indent(line)
         if let first = text.first, "-*+".contains(first), separates(text.dropFirst()) {
-            return (indent(line) + 2, false, 1, first)
+            return (contentColumn(text.dropFirst(), end: start + 1), false, 1, first, start + 1)
         }
         let digits = text.prefix(while: { $0.isASCII && $0.isNumber })  // 0 to 9 alone number a list
         guard !digits.isEmpty, digits.count <= 9 else { return nil }
@@ -295,7 +311,15 @@ public enum Markdown {
         guard let delimiter = after.first, delimiter == "." || delimiter == ")", separates(after.dropFirst()) else {
             return nil
         }
-        return (indent(line) + digits.count + 2, true, Int(digits) ?? 1, delimiter)
+        let end = start + digits.count + 1
+        return (contentColumn(after.dropFirst(), end: end), true, Int(digits) ?? 1, delimiter, end)
+    }
+
+    /// Where an item's content starts: past one to four columns of whitespace after its marker, or one column past it when there are more or none.
+    private static func contentColumn(_ rest: Substring, end: Int) -> Int {
+        let spaced = expanded(rest, from: end)
+        let gap = spaced.prefix(while: { $0 == " " }).count
+        return end + (gap > 4 || gap == spaced.count ? 1 : gap)
     }
 
     /// What may follow a list marker: a space, a tab, or the end of the line, which leaves the item empty.
@@ -303,14 +327,13 @@ public enum Markdown {
         rest.first.map { $0 == " " || $0 == "\t" } ?? true
     }
 
-    /// An item line's text after its marker and the one character that separates it.
-    private static func itemText(_ line: String, _ marker: (width: Int, ordered: Bool, number: Int, symbol: Character)) -> String {
-        String(body(line).dropFirst(marker.width - indent(line)))
+    /// An item line's text past its content column, a tab straddling that column kept as the spaces it has left.
+    private static func itemText(_ line: String, _ marker: ListMarker) -> String {
+        let past = body(line).dropFirst(marker.end - indent(line))
+        return String(expanded(past, from: marker.end).dropFirst(marker.width - marker.end))
     }
 
-    private static func readList(_ lines: [String], from start: Int,
-                                 first: (width: Int, ordered: Bool, number: Int, symbol: Character),
-                                 depth: Int) -> (MDBlock, Int) {
+    private static func readList(_ lines: [String], from start: Int, first: ListMarker, depth: Int) -> (MDBlock, Int) {
         var items: [[MDBlock]] = []
         var index = start
         while index < lines.count {

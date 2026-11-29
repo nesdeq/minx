@@ -208,8 +208,8 @@ final class Session: ObservableObject {
     /// Runs a minx command; quiet ones answer in toasts, menu ones in the chat.
     @discardableResult
     func run(_ line: String, origin: Origin = .quiet, onDone: (() -> Void)? = nil) -> Bool {
-        guard idle, backend != nil else {
-            toast = Toast(text: "minx is busy; try again when it is done")
+        if let reason = Refusal.reason(running: backend != nil, ready: ready, busy: busy, closing: closing) {
+            toast = Toast(text: reason)
             return false
         }
         if origin == .menu {

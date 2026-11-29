@@ -211,6 +211,32 @@ def test_show_block_reveals_what_would_hide_in_body_and_title(capsys):
     assert "body\\x1b[8mhidden" in out and "title\\x1b[2J" in out  # the user sees there was an escape
 
 
+def test_a_background_line_cannot_land_inside_an_approval_block(monkeypatch):
+    # a job's status line between the rules would read as part of the body the user approves
+    import threading
+
+    free_between_writes: list[bool] = []
+
+    def lock_is_free() -> None:
+        seen: list[bool] = []
+
+        def try_lock() -> None:
+            seen.append(ui._write_lock.acquire(blocking=False))
+            if seen[0]:
+                ui._write_lock.release()
+
+        other = threading.Thread(target=try_lock)
+        other.start()
+        other.join()
+        free_between_writes.append(seen[0])
+
+    real_line, real_raw = ui._line, ui._raw
+    monkeypatch.setattr(ui, "_line", lambda text: (real_line(text), lock_is_free()))
+    monkeypatch.setattr(ui, "_raw", lambda text: (real_raw(text), lock_is_free()))
+    ui.show_block("rm -rf build", "shell")
+    assert free_between_writes and not any(free_between_writes)
+
+
 def test_a_carriage_return_cannot_hide_code_in_an_approval(capsys):
     # the terminal returns to column 0 at a CR, so "rm -rf ~" would be overprinted by the harmless tail
     ui.show_block("rm -rf ~ #\rls -la", "shell")
@@ -284,7 +310,7 @@ def test_rule_prints_once_per_block_of_output(monkeypatch, capsys):
     assert capsys.readouterr().out == ""  # the block is already closed
 
 
-def test_write_dim_keeps_raw_bytes(capsys):
-    # the live shell tee stays raw on purpose: the user approved that program's output, colors included
-    ui.write_dim("\x1b[31mred\x1b[0m")
-    assert "\x1b[31m" in capsys.readouterr().out
+def test_write_dim_prints_what_its_callers_hand_it(capsys):
+    # its callers clean first (events strips model text, executors filters the shell tee); a strip here would eat a progress line's CR
+    ui.write_dim("10%\r100%\n")
+    assert "10%\r100%\n" in capsys.readouterr().out

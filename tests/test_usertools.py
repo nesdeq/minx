@@ -475,6 +475,32 @@ def test_create_tool_writes_and_shows_the_source_python_will_read(tmp_path, monk
     assert shown[1][1] == "create_tool: update crtool"  # a resubmission says it replaces the tool
 
 
+def _skipped_tool(directory):
+    """A tool file the startup checks skip: its schema never went through the strict fixup."""
+    loose = {**_definition(), "parameters": {"type": "object", "properties": {"t": {"type": "string"}}}}
+    _write_tool(directory, "word_count", loose)
+    usertools.configure(directory)
+    assert not usertools.handles("word_count")
+
+
+def test_a_file_skipped_at_startup_is_replaced_under_the_update_label(tmp_path, monkeypatch):
+    from minx import ui
+
+    _skipped_tool(tmp_path)
+    shown = []
+    monkeypatch.setattr(ui, "show_block", lambda body, title: shown.append(title))
+    assert "registered" in _create("word_count")
+    assert shown == ["create_tool: update word_count"]  # the approval says a file is replaced, as apply_patch does
+
+
+def test_a_file_skipped_at_startup_can_still_be_removed(tmp_path):
+    _skipped_tool(tmp_path)
+    assert usertools.remove("word_count") is True
+    assert not (tmp_path / "word_count.py").exists()
+    assert usertools.remove("word_count") is False  # nothing left by that name
+    assert usertools.remove("../word_count") is False  # a name outside the charset never reaches the disk
+
+
 def test_a_crashing_dispatch_answers_as_an_error(tmp_path, monkeypatch):
     usertools.configure(tmp_path)
     _write_tool(tmp_path, "word_count", _definition())

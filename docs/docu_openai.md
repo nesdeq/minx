@@ -1,4 +1,4 @@
-# The OpenAI API, in full (verified 2026-11-08)
+# The OpenAI API, in full (verified 2026-11-08; gpt-6.2 facts 2026-11-29)
 
 Complete capability reference for the OpenAI platform. Sources:
 developers.openai.com docs and API reference (platform.openai.com 301s
@@ -43,7 +43,9 @@ standard tier for prompts of at most 272K input tokens.
 
 | Model | Context | Max out | Price | reasoning_effort | Cutoff |
 |---|---|---|---|---|---|
-| gpt-6-astra (flagship) | 1,050,000 | 128,000 | 10.00 / 1.00 / 50.00 | low..max; no none | 2026-04-30 |
+| gpt-6.2-astra (flagship) | 1,050,000 | 128,000 | 8.00 / 0.40 / 40.00 | no none | 2026-05-18 |
+| gpt-6.2-sol | 1,050,000 | 128,000 | 2.00 / 0.10 / 10.00 | no none | 2026-06-01 |
+| gpt-6-astra | 1,050,000 | 128,000 | 10.00 / 1.00 / 50.00 | low..max; no none | 2026-04-30 |
 | gpt-6.1-sol | 1,050,000 | 128,000 | 2.00 / 0.10 / 10.00 | low..max, medium default; no none | 2026-04-30 |
 | gpt-6.1-terra | 1,050,000 | 128,000 | 1.00 / 0.05 / 5.00 | none..max, medium default | 2026-06-01 |
 | gpt-6-sol | 1,050,000 | 128,000 | 2.00 / 0.20 / 10.00 | none..max, medium default | 2026-04-20 |
@@ -67,26 +69,32 @@ standard tier for prompts of at most 272K input tokens.
 Rates beyond the table:
 
 - Cache writes (gpt-5.6 and later): a 30m write costs 1.25x uncached input,
-  a 12h write 2.5x (12h on the Responses API only). Per 1M, 30m / 12h: astra
-  12.50 / 25.00, 6.1-sol 2.50 / 5.00, 6.1-terra 1.25 / 2.50, 6-sol
-  2.50 / 5.00, 6-luna 0.125 / 0.25, 5.6-sol 5.00 / 10.00, 5.6-terra
-  2.50 / 5.00, 5.6-luna 0.25 / 0.50. Cached reads cost 10% of input, 5% on
-  gpt-6.1-sol and gpt-6.1-terra.
+  a 12h write 2.5x (12h on the Responses API only). Per 1M, 30m / 12h:
+  6.2-astra 10.00 / 20.00, 6.2-sol 2.50 / 5.00, 6-astra 12.50 / 25.00,
+  6.1-sol 2.50 / 5.00, 6.1-terra 1.25 / 2.50, 6-sol 2.50 / 5.00, 6-luna
+  0.125 / 0.25, 5.6-sol 5.00 / 10.00, 5.6-terra 2.50 / 5.00, 5.6-luna
+  0.25 / 0.50. Cached reads cost 10% of input, 5% on gpt-6.2-astra,
+  gpt-6.2-sol, gpt-6.1-sol and gpt-6.1-terra.
 - Prompts over 272K input tokens bill 2x input and cache rates and 1.5x
-  output for the whole request on the gpt-6, gpt-6.1, gpt-5.6, gpt-5.5 and
-  gpt-5.4 families and their pro variants.
+  output for the whole request on the gpt-6, gpt-6.1, gpt-6.2, gpt-5.6,
+  gpt-5.5 and gpt-5.4 families and their pro variants.
 - Batch and Flex bill 50% of Standard, Fast 2x, Ultrafast 6x (gpt-6-astra
-  and gpt-6.1-sol only). gpt-5.6-sol's rates are promotional until
-  2026-11-30. Regional processing (data residency) and FedRAMP endpoints add
-  10% for models released from 2026-03-05.
-- The gpt-6, gpt-6.1 and gpt-5.6 models take 922,000 input tokens at most;
-  gpt-5.4-mini and -nano 272,000. gpt-6-astra shipped 2026-09-03, gpt-6-sol
-  and -luna 2026-09-22, gpt-6.1-sol 2026-09-29, gpt-6.1-terra 2026-10-26.
-  Amazon Bedrock serves gpt-6-astra, gpt-6.1-sol and gpt-6.1-terra as
-  `openai.<id>`; Google Cloud has them in private preview.
+  and gpt-6.1-sol; gpt-6.2-astra and gpt-6.2-sol 3x through 2027-02-28, 6x
+  from 2027-03-01). Flex is unavailable on the gpt-6.2 models, and new models
+  will not get it. Background requests on gpt-6.2, gpt-6.1-terra and
+  gpt-6-luna bill 30% below Standard in the 2-hour completion window and 40%
+  below in the 8-hour one (public beta). gpt-5.6-sol's rates are promotional
+  until 2026-11-30. Regional processing (data residency) and FedRAMP
+  endpoints add 10% for models released from 2026-03-05.
+- The gpt-6, gpt-6.1, gpt-6.2 and gpt-5.6 models take 922,000 input tokens
+  at most; gpt-5.4-mini and -nano 272,000. gpt-6-astra shipped 2026-09-03,
+  gpt-6-sol and -luna 2026-09-22, gpt-6.1-sol 2026-09-29, gpt-6.1-terra
+  2026-10-26, gpt-6.2-astra and -sol 2026-11-17. Amazon Bedrock serves
+  gpt-6-astra, gpt-6.1-sol and gpt-6.1-terra as `openai.<id>`; Google Cloud
+  has them and the gpt-6.2 models in private preview.
 - Usage tiers are Build, Launch and Grow (three tiers since 2026-10-06). For
-  gpt-6-astra, gpt-6.1-sol and gpt-6.1-terra: 5,000 RPM / 1M TPM,
-  10,000 / 4M, 15,000 / 40M.
+  gpt-6.2-astra, gpt-6.2-sol, gpt-6-astra, gpt-6.1-sol and gpt-6.1-terra:
+  5,000 RPM / 1M TPM, 10,000 / 4M, 15,000 / 40M.
 - gpt-5.2-pro is served and streams on the Responses API (live 2026-09-30).
 
 Access-controlled models:
@@ -129,10 +137,13 @@ Parameter compatibility rules:
 - gpt-6 keeps `max`. gpt-6-astra (400 `unsupported_value`) and gpt-6.1-sol
   do not take `none`; gpt-6-sol, gpt-6-luna and gpt-6.1-terra take `none`
   through `max`; none of them take `minimal` (live 2026-09-22).
-- Tool calling on Chat Completions: gpt-6-astra, gpt-6.1-sol and
-  gpt-6.1-terra need the Responses API for any tool calling; from gpt-5.4 on
-  (gpt-6-sol and gpt-6-luna included), Chat Completions calls tools only at
-  effort `none`. The Responses API has no such limit.
+  gpt-6.2-astra and gpt-6.2-sol reject `none` too, and take no
+  `temperature`, `top_p` or `top_logprobs` at any effort.
+- Tool calling on Chat Completions: gpt-6.2-astra, gpt-6.2-sol,
+  gpt-6-astra, gpt-6.1-sol and gpt-6.1-terra need the Responses API for any
+  tool calling; from gpt-5.4 on (gpt-6-sol and gpt-6-luna included), Chat
+  Completions calls tools only at effort `none`. The Responses API has no
+  such limit.
 - `minimal` also refuses `web_search` and `image_generation` in the same
   request: the 400 names the tools before it reaches the effort value (live
   2026-09-22).
@@ -180,7 +191,7 @@ each model's `shutdown_date` (yyyy-mm-dd or null).
 |---|---|
 | `model` | Any model id; Responses-only ids exist (gpt-5.4-pro, gpt-5.2-pro, gpt-5-pro, gpt-5.3-codex, gpt-5.6-cyber) |
 | `input` | String (shorthand for one user message) or item array: messages with `input_text` / `input_image` / `input_file` parts, tool output items, `item_reference {id}`, `configuration_update`, `additional_tools`, echoed output items |
-| `instructions` | System/developer message, a string. NOT inherited across `previous_response_id` chains; resend every call |
+| `instructions` | System/developer message, a string. NOT inherited across `previous_response_id` chains; resend every call. From gpt-6.2 on it renders after `input`, beyond every cache breakpoint, and bills at the uncached rate on every request; a `developer` message first in `input` is where cacheable instructions go |
 | `previous_response_id` | Server replays the full prior thread (reasoning included). Mutually exclusive with `conversation` |
 | `conversation` | Conversation id or `{id}`; server prepends stored items and appends this turn's items after completion |
 | `store` | Default true, kept at least 30 days; false for stateless/ZDR flows (ZDR orgs get false enforced) |
@@ -199,8 +210,8 @@ each model's `shutdown_date` (yyyy-mm-dd or null).
 | `prompt_cache_retention` | `in_memory` or `24h`; deprecated in favor of `prompt_cache_options.ttl` (section 5) |
 | `prompt_cache_options` | gpt-5.6+: `{mode: implicit\|explicit, ttl: 30m\|12h, prewarm, comparison_response_id}` (section 5) |
 | `safety_identifier` | Hashed end-user id, max 128 chars (abuse attribution) |
-| `service_tier` | `auto` / `default` / `flex` / `scale` / `priority` / `fast` / `ultrafast`. `auto` uses the project setting (default `default`). `fast` and `priority` both select Fast mode; gpt-5.6 and earlier report `priority` back either way, models with a dedicated Fast tier report `fast`. Fast mode carries prompts over 272K tokens on the gpt-5.6 family. Scale Tier is separate purchased quota; the Responses API rejects `scale` on every model probed, gpt-5.1 through gpt-6, listing `auto`, `default`, `fast`, `flex` and `priority` as supported (live 2026-09-22 and 2026-09-30), and points gpt-5.6 and later at Reserved Tier instead. `ultrafast` serves gpt-6-astra and gpt-6.1-sol to all API users (separate rate limits; the SDK docstring still says access-controlled, gpt-5.6-sol only) and reports `service_tier=ultrafast`. Projects can be restricted to a set of tiers (400 `invalid_request_error`, param `service_tier`) |
-| `multi_agent` | Beta: `{enabled, max_concurrent_subagents (default 3)}`, a root agent spawning subagents in parallel. GPT-6.1 Sol and all gpt-5.6 models. Needs `responses_multi_agent=v1` in the SDK `betas` argument or the `OpenAI-Beta` header (header only on WebSocket connections). Typed under `client.beta.responses`. Adds `multi_agent_call`, `multi_agent_call_output` and `agent_message` items, driven by hosted actions (`spawn_agent`, `send_message`, `followup_task`, `wait_agent`, `interrupt_agent`, `list_agents`) the client must NOT answer. Turns on server-side compaction per agent; no `/responses/compact`, `reasoning.summary` or `max_tool_calls`; works with `store: false`. WebSocket clients deliver tool outputs mid-run with `response.inject` |
+| `service_tier` | `auto` / `default` / `flex` / `scale` / `priority` / `fast` / `ultrafast`. `auto` uses the project setting (default `default`). `fast` and `priority` both select Fast mode; gpt-5.6 and earlier report `priority` back either way, models with a dedicated Fast tier report `fast`. Fast mode carries prompts over 272K tokens on the gpt-5.6 family. Scale Tier is separate purchased quota; the Responses API rejects `scale` on every model probed, gpt-5.1 through gpt-6, listing `auto`, `default`, `fast`, `flex` and `priority` as supported (live 2026-09-22 and 2026-09-30), and points gpt-5.6 and later at Reserved Tier instead. `ultrafast` serves gpt-6-astra and gpt-6.1-sol to all API users, and gpt-6.2-astra and gpt-6.2-sol under US data residency only (separate rate limits; the SDK docstring still says access-controlled, gpt-5.6-sol only), and reports `service_tier=ultrafast`. `flex` is unavailable on gpt-6.2-astra and gpt-6.2-sol. Projects can be restricted to a set of tiers (400 `invalid_request_error`, param `service_tier`) |
+| `multi_agent` | Beta: `{enabled, max_concurrent_subagents (default 3)}`, a root agent spawning subagents in parallel. GPT-6.2 Astra and Sol, GPT-6.1 Sol and all gpt-5.6 models. Needs `responses_multi_agent=v1` in the SDK `betas` argument or the `OpenAI-Beta` header (header only on WebSocket connections). Typed under `client.beta.responses`. Adds `multi_agent_call`, `multi_agent_call_output` and `agent_message` items, driven by hosted actions (`spawn_agent`, `send_message`, `followup_task`, `wait_agent`, `interrupt_agent`, `list_agents`) the client must NOT answer. Turns on server-side compaction per agent; no `/responses/compact`, `reasoning.summary` or `max_tool_calls`; works with `store: false`. WebSocket clients deliver tool outputs mid-run with `response.inject` |
 | `access_programs` | `{cyber: standard\|daybreak_blue\|daybreak_red}`. Allowed values depend on the model and org approval; from gpt-6.1-terra on an omitted value means `standard`. 400 `invalid_access_program` / `unsupported_access_program`, 403 `access_program_not_enabled` |
 | `image` | `{context_compression: auto\|enabled\|disabled}`, request-level image options |
 | `moderation` | `{model, policy: {input, output: {mode: score\|block}}}`, e.g. omni-moderation-latest on input and output; the response carries both results (section 10) |
@@ -385,8 +396,13 @@ dropped when not chaining), or stateless via `responses.compact`, which
 returns the whole next window (do not prune it; it must fit the model's
 context).
 
-Editing, shortening or inserting into the prefix before a reasoning item
-drops that reasoning on newer frontier models; add tools mid-thread with an
+The API drops a reasoning item when the model family changes or a less
+capable model takes over (`model_mismatch`), or the organization or user
+changes (`organization_mismatch`). From gpt-6.2 on it also drops one when
+content before it is inserted or edited (`prefix_mismatch`; deleting whole
+items or appending after it does not count) or when its `safety_identifier`
+differs from the reusing request's (`end_user_mismatch`). The response's
+`input_transformations` names each removal. Add tools mid-thread with an
 `additional_tools` input item instead of changing `tools`.
 
 ---
@@ -441,6 +457,10 @@ drops that reasoning on newer frontier models; add tools mid-thread with an
     boundary, excluding hidden tokens.
   - `additional_tools` items reject breakpoints. Top-level `instructions`
     cannot hold one; put it on a developer `input_text` part.
+  - From gpt-6.2 on, top-level `instructions` render after `input`, so they
+    are never cached and bill uncached on every request, and changing them
+    between turns leaves the earlier prefix reusable. Stable instructions
+    cache as a `developer` message first in `input`.
 - Lifetime:
   - `ttl` is a minimum lifetime: `30m` (default) or `12h` (Responses API
     only); a breakpoint's own `ttl` overrides it.
@@ -454,10 +474,10 @@ drops that reasoning on newer frontier models; add tools mid-thread with an
   `generate: false`).
 - Billing (gpt-5.6 and later): a write bills 1.25x (30m) or 2.5x (12h) the
   uncached input rate as its total rate, not a surcharge; reads bill 0.1x,
-  0.05x on gpt-6.1-sol and gpt-6.1-terra. Usage fields: section 4; Chat
-  Completions spells them `prompt_tokens_details.cached_tokens` /
-  `cache_write_tokens`. The discount applies to server-expanded chain
-  history too.
+  0.05x on gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol and gpt-6.1-terra. Usage
+  fields: section 4; Chat Completions spells them
+  `prompt_tokens_details.cached_tokens` / `cache_write_tokens`. The discount
+  applies to server-expanded chain history too.
 - Diagnostics (gpt-5.6+, GA 2026-09-08, free):
   - Request: `prompt_cache_options.comparison_response_id`.
   - Response: `prompt_cache_diagnostics {type: cache_hit | cache_miss |
@@ -693,9 +713,10 @@ forces it.
   - create_file diffs are all-`+` lines.
 - Application is client-side; reply `apply_patch_call_output {call_id,
   status: completed|failed, output?}`, exactly one per call_id.
-- Models: gpt-6-astra, gpt-6-sol, gpt-6-luna, gpt-6.1-sol, gpt-6.1-terra,
-  gpt-6-cyber, the gpt-5.6 family and gpt-5.6-cyber, gpt-5.5, gpt-5.4 (mini
-  and pro too), gpt-5.2; the gpt-5.1 model page still lists it.
+- Models: gpt-6.2-astra, gpt-6.2-sol, gpt-6-astra, gpt-6-sol, gpt-6-luna,
+  gpt-6.1-sol, gpt-6.1-terra, gpt-6-cyber, the gpt-5.6 family and
+  gpt-5.6-cyber, gpt-5.5, gpt-5.4 (mini and pro too), gpt-5.2; the gpt-5.1
+  model page still lists it.
 - Reference harness: the Agents SDK's `apply_diff`.
 
 ### 7.7 Code interpreter

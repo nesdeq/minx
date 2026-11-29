@@ -19,7 +19,7 @@ gi.require_version("GioUnix", "2.0")
 from gi.repository import Gio, GioUnix, GLib, GObject  # noqa: E402
 
 import minx  # noqa: E402
-from minx.gtk.termtext import TermFilter  # noqa: E402
+from minx.controls import TermFilter, terminal_text  # noqa: E402
 
 # run under -I, so no PYTHON* variable, user site-packages or working directory reaches the bridge; this package's root goes first
 BOOT = "import sys; sys.path.insert(0, sys.argv.pop(1)); from minx.bridge import main; main()"
@@ -156,7 +156,7 @@ class Backend(GObject.Object):
         if sys.stderr is None or not ops:
             return
         try:
-            sys.stderr.write("".join("\r" if op == "cr" else text for op, text in ops))
+            sys.stderr.write(terminal_text(ops))
             sys.stderr.flush()
         except (OSError, ValueError):
             pass  # a terminal that went away must not stop the window reading minx
