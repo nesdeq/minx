@@ -148,7 +148,7 @@ class Mem0Memory:
     def _stamp(created_at: str | None) -> str:
         """ISO timestamp in local time to minute precision, parsed rather than sliced; mem0 stores UTC."""
         try:
-            moment = dt.datetime.fromisoformat((created_at or "").replace("Z", "+00:00"))
+            moment = dt.datetime.fromisoformat(created_at or "")
         except ValueError:
             return "undated"
         return moment.astimezone().strftime("%Y-%m-%d %H:%M")

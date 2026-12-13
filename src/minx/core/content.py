@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import BinaryIO
 
-# the image types the API takes, typed here since mimetypes knows no webp before Python 3.11
+# the image types the API takes, typed here since the platform's mimetypes table may lack one
 IMAGE_TYPES = {
     ".png": "image/png",
     ".jpg": "image/jpeg",

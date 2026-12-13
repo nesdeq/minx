@@ -10,7 +10,7 @@ BIN_DIR="$HOME/.local/bin"
 LAUNCHER="$BIN_DIR/minx"
 SYSTEM=$(uname -s)
 
-# the python the venv is built on: on Linux the system one, whose PyGObject the GTK window needs; on macOS the first candidate
+# on Linux, the python the venv is built on: the system one, whose PyGObject the GTK window needs
 SYSTEM_PYTHON="${SYSTEM_PYTHON:-/usr/bin/python3}"
 ICONS="$PROJECT_DIR/src/minx/gtk/icons/hicolor"
 APPS_DIR="$HOME/.local/share/applications"
@@ -28,8 +28,8 @@ if [ "$APP_DIR" = "/Applications" ]; then
 else
     OTHER_BUNDLE="/Applications/$APP_NAME.app"
 fi
-# what uv fetches when no python here is new enough for minx
-FALLBACK_PYTHON="3.12"
+# the one Python series minx runs on: onnxruntime, under memory's fastembed, publishes no wheel for a later one
+PYTHON_SERIES="3.14"
 
 fail() {
     echo "error: $*" >&2
@@ -47,8 +47,8 @@ refresh_icons() {
     done
 }
 
-new_enough() {
-    "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' 2>/dev/null
+of_series() {
+    "$1" -c "import sys; raise SystemExit(0 if '%d.%d' % sys.version_info[:2] == '$PYTHON_SERIES' else 1)" 2>/dev/null
 }
 
 # a venv's python names the interpreter under it, since the venv in $VENV is set aside before the new one is built
@@ -132,6 +132,8 @@ from gi.repository import Adw
 if not hasattr(Adw, "ShortcutsDialog"):
     raise SystemExit("libadwaita is older than 1.8")
 EOF
+        # the system's own python, whatever 3.14 patch the distribution ships: its PyGObject is built for it alone
+        of_series "$SYSTEM_PYTHON" || fail "$SYSTEM_PYTHON is not Python $PYTHON_SERIES, the series minx runs on; set SYSTEM_PYTHON to a $PYTHON_SERIES interpreter that has PyGObject"
         # the old venv goes on every run, so each dependency resolves anew; --system-site-packages is how the new one reaches PyGObject
         REQUEST=$(base_python "$SYSTEM_PYTHON")
         set_aside_venv
@@ -141,20 +143,12 @@ EOF
     Darwin)
         command -v swift >/dev/null 2>&1 \
             || fail "swift not found: install the Command Line Tools with 'xcode-select --install'"
-        # nothing in the window comes from the system here, so any python minx runs on will do
-        REQUEST="$FALLBACK_PYTHON"
-        for candidate in "${SYSTEM_PYTHON:-}" python3; do
-            [ -n "$candidate" ] || continue
-            command -v "$candidate" >/dev/null 2>&1 || continue
-            if new_enough "$candidate"; then
-                REQUEST=$(base_python "$candidate")
-                break
-            fi
-        done
+        # nothing in the window comes from the system here, so the venv runs on uv's own newest $PYTHON_SERIES patch
+        uv python install --upgrade "$PYTHON_SERIES"
         # the old venv goes on every run, so each dependency resolves anew
         set_aside_venv
-        echo "building a fresh venv at $VENV on $REQUEST"
-        uv venv --clear --python "$REQUEST" "$VENV"
+        echo "building a fresh venv at $VENV on Python $PYTHON_SERIES"
+        uv venv --clear --managed-python --python "$PYTHON_SERIES" "$VENV"
         ;;
     *)
         fail "minx installs on Linux and macOS; this is $SYSTEM"
@@ -165,9 +159,9 @@ uv pip install --python "$VENV/bin/python" -e "$PROJECT_DIR"
 
 # Entity-linking model for the mem0 spaCy pipeline; skipped when already present.
 if ! "$VENV/bin/python" -c "import en_core_web_sm" >/dev/null 2>&1; then
-    # spacy download installs the model with pip, which a uv venv does not carry
-    uv pip install --python "$VENV/bin/python" pip
-    "$VENV/bin/python" -m spacy download en_core_web_sm
+    # spaCy names the model release that matches it; uv installs it, as everything else here
+    MODEL_URL=$("$VENV/bin/python" -m spacy info en_core_web_sm --url)
+    uv pip install --python "$VENV/bin/python" "$MODEL_URL"
 fi
 
 # Linux builds no window, so the venv is whole here; macOS commits once the window has passed its checks

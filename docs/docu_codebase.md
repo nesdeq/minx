@@ -146,8 +146,11 @@ Applications folder, `/Applications` first since install.sh puts it there, with
 no shell to inherit one from, and falls back to what install.sh recorded in the
 app's defaults). `MINX_APP` names the app outright; `MINX_APP_DIR` tells
 install.sh where to put it, and an app put anywhere but the two Applications
-folders is written into the launcher as `MINX_APP`. `SYSTEM_PYTHON` names the
-interpreter install.sh builds the venv on (on macOS, the first one it tries).
+folders is written into the launcher as `MINX_APP`. minx runs on Python 3.14
+alone (`requires-python`, `.python-version`, install.sh's `PYTHON_SERIES`):
+onnxruntime, under fastembed, has no wheel for a later series. On Linux
+`SYSTEM_PYTHON` names the interpreter install.sh builds the venv on, which must
+be 3.14; on macOS uv installs its newest 3.14 patch and the venv runs on that.
 
 Either window then runs minx in a child process and speaks one protocol to it:
 `bridge.py` rebinds `ui`'s output and gate functions to JSON lines on a pipe and
@@ -948,8 +951,10 @@ XCTest ships with Xcode, and the Command Line Tools are all minx asks for.
   raises as Ctrl+C always has. Request start and end take `Session._lock`,
   so an interrupt never names the request after the one it meant.
 - The GTK window needs the venv to see the system PyGObject, so on Linux it is
-  built with `--system-site-packages`; a venv without it makes `import gi`
-  fail. The macOS venv needs none of that. On both, install.sh builds a fresh
+  built with `--system-site-packages` on the system's own 3.14, whatever patch
+  the distribution ships; a venv without it makes `import gi` fail. The macOS
+  venv needs none of that, so it runs on uv's newest 3.14 patch. Every package,
+  spaCy's `en_core_web_sm` among them, goes in through `uv pip`. On both, install.sh builds a fresh
   venv on every run, so each dependency resolves to its newest release inside
   `pyproject.toml`'s ranges and nothing an earlier install left behind
   survives. The old venv waits in `.venv.previous` until the new one has passed

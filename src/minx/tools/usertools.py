@@ -323,8 +323,8 @@ def handle_create(arguments: str, auto: bool = False) -> str:
     code = builtin_tools.python_source(fields["python_code"])
     try:
         tree = ast.parse(code)
-    except (SyntaxError, ValueError, RecursionError) as exc:
-        # ValueError is a NUL in the source before 3.12, RecursionError nesting past the parser's stack
+    except (SyntaxError, RecursionError) as exc:
+        # RecursionError: nesting past the parser's stack
         return f"error: python_code does not parse: {type(exc).__name__}: {exc}"
     if not any(isinstance(n, ast.FunctionDef) and n.name == "run" for n in tree.body):
         return "error: python_code must define run(args) at module level"
@@ -349,7 +349,7 @@ def handle_create(arguments: str, auto: bool = False) -> str:
     try:
         # the file that runs puts TOOL before the code, so a __future__ import in the code parses alone but does not compile; dont_inherit compiles as the import loader does
         compile(body, f"{name}.py", "exec", dont_inherit=True)
-    except (SyntaxError, ValueError, RecursionError) as exc:
+    except (SyntaxError, RecursionError) as exc:
         return f"error: python_code does not compile inside the tool file: {type(exc).__name__}: {exc}"
     ui.show_block(preview + "\n\n" + code, f"create_tool: {action} {name}")
     # --yes stops short of here: reviewing model-authored code is the security boundary, and only auto answers it

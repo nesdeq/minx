@@ -1,6 +1,8 @@
 """Model-authored tools: the strict-schema fixup, create_tool's checks and gate, persistence round trips, load-time checks, and the isolated runner."""
 
 import json
+import subprocess
+import sys
 
 from minx.tools import usertools
 
@@ -363,25 +365,29 @@ def test_create_tool_refuses_code_that_does_not_compile_inside_the_tool_file(tmp
     assert not usertools.handles("word_count")
 
 
-# a walrus in an annotation is a SyntaxError only when usertools' own __future__ annotations reaches compile; the import loader does not inherit it
-EAGER_ANNOTATION_CODE = "def f(a: (b := 1)):\n    return a\n\n\ndef run(args):\n    return 'ran ok'\n"
+# code whose verdict usertools' own __future__ annotations would change on Python before 3.14, and which 3.14 refuses either way
+WALRUS_ANNOTATION_CODE = "def f(a: (b := 1)):\n    return a\n\n\ndef run(args):\n    return 'ran ok'\n"
 
 
-def test_create_tool_accepts_code_that_compiles_the_way_the_import_loader_compiles_it(tmp_path):
-    usertools.configure(tmp_path)
-    out = usertools.handle_create(json.dumps({
-        "name": "eager", "description": "d", "parameters_json": '{"type": "object"}',
-        "python_code": EAGER_ANNOTATION_CODE,
-    }), auto=True)
-    assert "registered" in out
-    assert usertools.run("eager", "{}") == "ran ok"
+def _loader_takes(path) -> bool:
+    """Whether the import loader the runner uses compiles the file."""
+    probe = "import importlib.util, sys\nimportlib.util.spec_from_file_location('m', sys.argv[1]).loader.get_code('m')"
+    return subprocess.run([sys.executable, "-I", "-B", "-c", probe, str(path)], capture_output=True, check=False).returncode == 0
 
 
-def test_loading_keeps_a_tool_file_that_compiles_the_way_the_import_loader_compiles_it(tmp_path):
-    _write_tool(tmp_path, "word_count", _definition(), EAGER_ANNOTATION_CODE)
-    usertools.configure(tmp_path)
-    assert usertools.handles("word_count")
-    assert usertools.run("word_count", "{}") == "ran ok"
+def test_create_tool_gives_the_import_loaders_verdict(tmp_path):
+    usertools.configure(tmp_path / "tools")
+    probe = tmp_path / "probe.py"
+    for code in (CODE, WALRUS_ANNOTATION_CODE):
+        probe.write_text(usertools.render_tool_file(_definition(), code, "probe"))
+        assert ("registered" in _create("word_count", python_code=code)) == _loader_takes(probe), code
+
+
+def test_loading_gives_the_import_loaders_verdict(tmp_path):
+    for code in (CODE, WALRUS_ANNOTATION_CODE):
+        _write_tool(tmp_path, "word_count", _definition(), code)
+        usertools.configure(tmp_path)
+        assert usertools.handles("word_count") == _loader_takes(tmp_path / "word_count.py"), code
 
 
 def _create(name="t", parameters_json='{"type": "object"}', python_code=CODE, description="d"):

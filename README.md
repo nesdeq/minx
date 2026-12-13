@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-c061cb?labelColor=1e1e2e"></a>
-  <img alt="python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-c061cb?labelColor=1e1e2e">
+  <img alt="python 3.14" src="https://img.shields.io/badge/python-3.14-c061cb?labelColor=1e1e2e">
   <img alt="linux and macos" src="https://img.shields.io/badge/platform-linux_%7C_macos-c061cb?labelColor=1e1e2e">
   <img alt="openai responses api" src="https://img.shields.io/badge/openai-responses_api-c061cb?labelColor=1e1e2e">
 </p>
@@ -29,10 +29,10 @@ from a checkout. builds `.venv`, puts `minx` in `~/.local/bin`, and builds this 
 
 | | needs |
 |---|---|
-| linux | [uv](https://docs.astral.sh/uv/) and the system python (3.10+) with pygobject, gtk 4, libadwaita 1.8+, gtksourceview 5 and glib's `GioUnix` typelib |
-| macos 14+ | [uv](https://docs.astral.sh/uv/) and the swift 6 toolchain (`xcode-select --install`, no xcode) |
+| linux | [uv](https://docs.astral.sh/uv/) and the system python 3.14 with pygobject, gtk 4, libadwaita 1.8+, gtksourceview 5 and glib's `GioUnix` typelib |
+| macos 14+ | [uv](https://docs.astral.sh/uv/), which installs the newest python 3.14 for minx, and the swift 6 toolchain (`xcode-select --install`, no xcode) |
 
-arch and cachyos: `sudo pacman -S git uv python python-gobject gtk4 libadwaita gtksourceview5 glib2`. `SYSTEM_PYTHON=/path/to/python3` picks the interpreter the venv is built on. on macos `Minx.app` goes to `/Applications`, or with `MINX_APP_DIR="$HOME/Applications"` to your account alone.
+minx runs on python 3.14 alone: onnxruntime, under memory's keyword search, has no wheel for a later one. arch and cachyos: `sudo pacman -S git uv python python-gobject gtk4 libadwaita gtksourceview5 glib2`. on linux `SYSTEM_PYTHON=/path/to/python3.14` picks the interpreter the venv is built on. on macos `Minx.app` goes to `/Applications`, or with `MINX_APP_DIR="$HOME/Applications"` to your account alone.
 
 ## api key
 

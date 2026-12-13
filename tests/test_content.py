@@ -70,7 +70,7 @@ def test_save_image_writes_decoded_bytes(tmp_path):
 
 
 def test_image_types_do_not_depend_on_the_mimetypes_table(tmp_path, monkeypatch):
-    # Python 3.10's table has no webp, and an octet-stream image is one the API refuses
+    # the platform's table may lack a type, and an octet-stream image is one the API refuses
     monkeypatch.setattr(content.mimetypes, "guess_type", lambda name: (None, None))
     for suffix, mime in content.IMAGE_TYPES.items():
         p = tmp_path / f"pic{suffix}"
