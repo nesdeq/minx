@@ -457,13 +457,16 @@ def test_range_messages_say_the_range():
 # -- memory -------------------------------------------------------------------
 
 
-def test_memory_subcommands_route(monkeypatch, capsys):
+def test_memory_subcommands_route(monkeypatch, capsys, drain):
     fake = _FakeBackend()
     monkeypatch.setattr(memory, "_backend", fake)
     repl = _repl()
     commands.handle(repl, "/memory add likes tea")
+    assert "saving to the archive" in capsys.readouterr().out  # the prompt is back before the write lands
+    drain()
     assert fake.saved == [("likes tea", False, None)]
     commands.handle(repl, "/memory core name is Q")
+    drain()
     assert fake.saved[-1] == ("name is Q", True, None)
     commands.handle(repl, "/memory reload")
     assert repl.settings.memory_digest == "- reloaded fact"
@@ -490,7 +493,7 @@ def test_a_digest_that_fails_to_reload_says_so_and_the_last_one_stands(monkeypat
     assert repl.settings.memory_digest == "- standing fact"
 
 
-def test_memory_failures_read_as_failures(monkeypatch, capsys):
+def test_memory_failures_read_as_failures(monkeypatch, capsys, drain):
     class _Failing(_FakeBackend):
         def save(self, text, core, replaces=None):
             raise RuntimeError("embedding endpoint down")
@@ -501,30 +504,35 @@ def test_memory_failures_read_as_failures(monkeypatch, capsys):
     memory.set_digest_listener(lambda text: setattr(repl.settings, "memory_digest", text))
     try:
         commands.handle(repl, "/memory core name is Q")
+        drain()
         out = capsys.readouterr().out
-        assert "! error: memory save failed" in out
+        assert "! memory save failed: RuntimeError: embedding endpoint down" in out
         assert "digest changed" not in out  # nothing changed, so nothing is claimed
     finally:
         memory.set_digest_listener(None)
 
 
-def test_a_core_save_says_the_digest_changed_only_when_it_did(monkeypatch, capsys):
+def test_a_core_save_says_the_digest_changed_only_when_it_did(monkeypatch, capsys, drain):
+    memory._last_digest = None  # the digest before any save, so the first one changes it
     monkeypatch.setattr(memory, "_backend", _FakeBackend())
     repl = _repl()
     memory.set_digest_listener(lambda text: setattr(repl.settings, "memory_digest", text))
     try:
         commands.handle(repl, "/memory core name is Q")
+        drain()
         assert "(digest changed" in capsys.readouterr().out
         commands.handle(repl, "/memory core name is Q")
-        assert "digest changed" not in capsys.readouterr().out  # the listener pushed the same digest again
+        drain()
+        assert "digest changed" not in capsys.readouterr().out  # the same digest again
     finally:
         memory.set_digest_listener(None)
 
 
-def test_remember_routes_to_add(monkeypatch, capsys):
+def test_remember_routes_to_add(monkeypatch, capsys, drain):
     fake = _FakeBackend()
     monkeypatch.setattr(memory, "_backend", fake)
     commands.handle(_repl(), "/remember drinks mate")
+    drain()
     assert fake.saved == [("drinks mate", False, None)]
     commands.handle(_repl(), "/remember")
     assert "usage: /remember <text>" in capsys.readouterr().out

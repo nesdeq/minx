@@ -349,6 +349,13 @@ def test_an_unknown_model_warns_but_still_starts(harness, capsys):
     assert len(harness.turns) == 1  # a warning, never a refusal
 
 
+def test_a_programs_minx_leaves_the_output_link_alone(harness, tmp_path):
+    cli.main(["--bridge", "--memory-dir", str(tmp_path / "program"), "--prompt", "hi"])
+    assert not (tmp_path / "Offline").exists()
+    cli.main(["--prompt", "hi"])
+    assert (tmp_path / "Offline" / "MINX").is_symlink()
+
+
 def test_the_output_link_waits_for_memory(harness, monkeypatch, tmp_path):
     # a start that fails at memory must leave nothing behind in the home
     def broken(settings):
@@ -441,6 +448,22 @@ def test_a_turn_that_raises_does_not_end_the_session(monkeypatch, capsys):
     _loop(monkeypatch, ["one", "two"], run_turn=boom)
     assert len(seen) == 2  # the line after the crash still ran
     assert capsys.readouterr().out.count("unexpected error: RuntimeError") == 2
+
+
+def test_ctrl_c_between_the_line_and_its_turn_is_caught_too(monkeypatch, capsys):
+    # the gap after input() returns and before the turn starts is still the turn's, never minx's end
+    real = cli.content.user_message
+    interrupts = [KeyboardInterrupt()]
+
+    def user_message(text, attachments):
+        if interrupts:
+            raise interrupts.pop()
+        return real(text, attachments)
+
+    monkeypatch.setattr(cli.content, "user_message", user_message)
+    _, turns, _ = _loop(monkeypatch, ["one", "two"])
+    assert turns == [[{"role": "user", "content": "two"}]]
+    assert "turn interrupted" in capsys.readouterr().out
 
 
 def test_ctrl_c_during_a_turn_is_caught_and_the_loop_survives(monkeypatch, capsys):

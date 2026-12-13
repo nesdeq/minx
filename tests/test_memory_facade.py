@@ -19,6 +19,7 @@ class _FakeBackend:
         self.closed = False
         self.search_calls = 0
         self.caps = []
+        self.order = []  # every write, in the order it reached the store
 
     def _maybe_fail(self, op):
         if self.fail == op:
@@ -40,8 +41,11 @@ class _FakeBackend:
         return ["newest entry"]
 
     def save(self, text, core, replaces=None):
+        if self.slow:
+            time.sleep(self.slow)
         self._maybe_fail("save")
         self.saved.append((text, core, replaces))
+        self.order.append(text)
         return "saved"
 
     def entries(self):
@@ -58,6 +62,7 @@ class _FakeBackend:
             time.sleep(self.slow)
         self._maybe_fail("auto_add")
         self.auto.append((user_text, assistant_text))
+        self.order.append(user_text)
 
     def close(self):
         self._maybe_fail("close")
@@ -217,19 +222,23 @@ def test_digest_hands_back_the_last_read_without_touching_the_store(monkeypatch,
 def test_unconfigured_backend_guards(monkeypatch):
     monkeypatch.setattr(memory, "_backend", None)
     assert memory.tool_search("q", None) == "error: memory is disabled"
-    assert memory.tool_save("x", False, None) == "error: memory is disabled"
+    assert memory.save("x", False, None) == "error: memory is disabled"
+    assert memory._writes == []  # nothing queued for a store that is not there
     assert memory.forget("x") == "error: memory is disabled"
     assert memory.list_entries() == []
     assert memory.digest() is None
     memory.auto_add("u", "a")  # must be a silent no-op, not a crash
 
 
-def test_tool_wrappers_route_and_stringify_errors(monkeypatch):
+def test_tool_wrappers_route_and_stringify_errors(monkeypatch, capsys, drain):
     fake = _FakeBackend()
     monkeypatch.setattr(memory, "_backend", fake)
     assert memory.tool_search("q", 3) == "hit for q"
-    assert memory.tool_save("fact", True, "old text") == "saved"
-    assert fake.saved == [("fact", True, "old text")]
+    assert memory.save("fact", True, "old text") == "saving to the core digest, replacing entries that contain 'old text'"
+    assert memory.save("note", False, None) == "saving to the archive"
+    drain()
+    assert fake.saved == [("fact", True, "old text"), ("note", False, None)]
+    assert "memory: saved" in capsys.readouterr().out  # the result, once the write lands
     assert memory.list_entries() == ["one"]
     assert memory.forget("x") == "deleted 1 memory"
 
@@ -237,7 +246,9 @@ def test_tool_wrappers_route_and_stringify_errors(monkeypatch):
     monkeypatch.setattr(memory, "_backend", failing)
     assert memory.tool_search("q", None).startswith("error: memory search failed: RuntimeError")
     failing.fail = "save"
-    assert memory.tool_save("x", False, None).startswith("error: memory save failed")
+    memory.save("x", False, None)
+    drain()
+    assert "memory save failed: RuntimeError: save exploded" in capsys.readouterr().out
     failing.fail = "forget"
     assert memory.forget("x").startswith("error: memory forget failed")
     failing.fail = "entries"
@@ -285,12 +296,13 @@ def test_empty_search_reports_no_matches(monkeypatch):
     assert memory.tool_search("q", None) == "no matching memories"
 
 
-def test_save_and_forget_push_the_digest_to_the_listener(monkeypatch):
+def test_save_and_forget_push_the_digest_to_the_listener(monkeypatch, drain):
     fake = _FakeBackend()
     monkeypatch.setattr(memory, "_backend", fake)
     seen = []
     memory.set_digest_listener(seen.append)
-    memory.tool_save("fact", True, None)
+    memory.save("fact", True, None)
+    drain()
     assert seen == ["- fake"]
     memory.forget("fact")
     assert seen == ["- fake", "- fake"]
@@ -305,41 +317,66 @@ def test_search_never_fires_the_digest_listener(monkeypatch):
     assert seen == []
 
 
-def test_digest_failure_after_save_keeps_the_save(monkeypatch, capsys):
+def test_digest_failure_after_save_keeps_the_save(monkeypatch, capsys, drain):
     fake = _FakeBackend(fail="digest")
     monkeypatch.setattr(memory, "_backend", fake)
-    assert memory.tool_save("fact", True, None) == "saved"
-    assert "memory digest refresh failed" in capsys.readouterr().out
+    memory.save("fact", True, None)
+    drain()
+    out = capsys.readouterr().out
+    assert "memory digest refresh failed" in out and "memory: saved" in out
+    assert fake.saved == [("fact", True, None)]
+
+
+def test_a_save_returns_before_the_store_is_written(monkeypatch, drain):
+    # the model's turn and the user's prompt never wait on mem0's embedding call
+    fake = _FakeBackend(slow=0.2)
+    monkeypatch.setattr(memory, "_backend", fake)
+    started = time.monotonic()
+    assert memory.HANDLERS["save_memory"]({"content": "likes tea", "core": True, "replaces": None}) == "saving to the core digest"
+    assert time.monotonic() - started < fake.slow and fake.saved == []
+    drain()
+    assert fake.saved == [("likes tea", True, None)]
+
+
+def test_writes_land_in_the_order_they_were_asked_for(monkeypatch, drain):
+    # a correction must never land before the fact it replaces, however long the first write takes
+    fake = _FakeBackend(slow=0.05)
+    monkeypatch.setattr(memory, "_backend", fake)
+    memory.save("lives in Berlin", True, None)
+    memory.auto_add("extracted", "reply")
+    memory.save("lives in Hamburg", True, "Berlin")
+    drain()
+    assert fake.order == ["lives in Berlin", "extracted", "lives in Hamburg"]
 
 
 def test_auto_add_runs_in_background_and_flush_drains(monkeypatch):
     fake = _FakeBackend(slow=0.05)
     monkeypatch.setattr(memory, "_backend", fake)
     memory.auto_add("user text", "assistant text")
-    memory.flush()  # joins the worker, then closes the backend
-    assert fake.auto == [("user text", "assistant text")]
+    memory.save("fact", False, None)
+    memory.flush()  # joins the writes, then closes the backend
+    assert fake.auto == [("user text", "assistant text")] and fake.saved == [("fact", False, None)]
     assert fake.closed
-    assert not any(t.is_alive() for t in memory._auto_threads)
+    assert not any(t.is_alive() for t in memory._writes)
 
 
-def test_retention_threads_are_daemons_and_finished_ones_are_dropped(monkeypatch):
+def test_write_threads_are_daemons_and_finished_ones_are_dropped(monkeypatch):
     # a daemon dies with the process, so a write Ctrl+C abandoned cannot hold up interpreter exit
     monkeypatch.setattr(memory, "_backend", _FakeBackend())
     memory.auto_add("u1", "a1")
-    first = memory._auto_threads[0]
+    first = memory._writes[0]
     first.join()
     assert first.daemon
     memory.auto_add("u2", "a2")
-    assert memory._auto_threads[0] is not first and len(memory._auto_threads) == 1
-    memory._auto_threads[0].join()
+    assert memory._writes[0] is not first and len(memory._writes) == 1
+    memory._writes[0].join()
 
 
-def test_auto_worker_failure_warns_not_raises(monkeypatch, capsys):
+def test_auto_worker_failure_warns_not_raises(monkeypatch, capsys, drain):
     fake = _FakeBackend(fail="auto_add")
     monkeypatch.setattr(memory, "_backend", fake)
     memory.auto_add("u", "a")
-    for thread in list(memory._auto_threads):
-        thread.join()
+    drain()
     assert "auto-memory failed" in capsys.readouterr().out
 
 
@@ -372,7 +409,7 @@ def test_ctrl_c_during_the_flush_abandons_without_waiting_for_the_lock(monkeypat
     # the abandoned write holds the lock; closing under it would wait for that write after all
     fake = _FakeBackend()
     monkeypatch.setattr(memory, "_backend", fake)
-    monkeypatch.setattr(memory, "_auto_threads", [_Stuck()])
+    monkeypatch.setattr(memory, "_writes", [_Stuck()])
     assert memory._lock.acquire()
     try:
         memory.flush()  # returns at once: never blocks on the held lock
@@ -395,7 +432,7 @@ def test_ctrl_c_during_the_close_is_an_abandon_not_a_crash(monkeypatch, capsys):
     memory._lock.release()
 
 
-def test_a_save_that_fails_midway_still_refreshes_and_pushes_the_digest(monkeypatch):
+def test_a_save_that_fails_midway_still_refreshes_and_pushes_the_digest(monkeypatch, capsys, drain):
     # the add may have landed before the failure; a stale digest would keep the old fact in the instructions
     class _Midway(_FakeBackend):
         def save(self, text, core, replaces=None):
@@ -406,7 +443,9 @@ def test_a_save_that_fails_midway_still_refreshes_and_pushes_the_digest(monkeypa
     monkeypatch.setattr(memory, "_backend", fake)
     seen = []
     memory.set_digest_listener(seen.append)
-    assert memory.tool_save("fact", True, "old").startswith("error: memory save failed")
+    memory.save("fact", True, "old")
+    drain()
+    assert "memory save failed: RuntimeError: delete failed after the add" in capsys.readouterr().out
     assert seen == ["- fake"]
 
     def forget_midway(target):
@@ -464,7 +503,7 @@ def test_the_search_schema_says_an_empty_query_has_no_cap_by_default():
     assert "empty query uncapped" in described and "backend default" not in described
 
 
-def test_save_schema_requires_replaces_and_handler_forwards_it(monkeypatch):
+def test_save_schema_requires_replaces_and_handler_forwards_it(monkeypatch, drain):
     save_def = next(t for t in memory.TOOL_DEFINITIONS if t["name"] == "save_memory")
     assert sorted(save_def["parameters"]["required"]) == ["content", "core", "replaces"]
     assert save_def["parameters"]["properties"]["replaces"]["type"] == ["string", "null"]
@@ -473,4 +512,5 @@ def test_save_schema_requires_replaces_and_handler_forwards_it(monkeypatch):
     memory.HANDLERS["save_memory"](
         {"content": "lives in Münster", "core": True, "replaces": "United States"}
     )
+    drain()
     assert fake.saved == [("lives in Münster", True, "United States")]

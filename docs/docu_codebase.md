@@ -203,7 +203,8 @@ so anything a script writes or downloads lands there; `engine.instructions`
 names the path so the model knows it, while `python`, `shell`, `apply_patch`
 or user tools are on. `builtin_tools.configure(out_dir)` at
 startup copies the path for the handlers that never see `Settings`. Startup
-symlinks `~/Offline/MINX` to the output root. `--memory-dir` moves the lot;
+symlinks `~/Offline/MINX` to the output root, for a person browsing outputs;
+`--bridge` serves a program and leaves the link alone. `--memory-dir` moves the lot;
 `--out-dir` overrides the day folder alone.
 
 ## 3. The life of a turn
@@ -525,7 +526,7 @@ renders on one line, its whitespace collapsed.
 bullets, appended to the instructions under `# Memory digest`. Loaded once
 at startup into `settings.memory_digest`; a listener (registered in cli.py,
 fired by the facade after every save and forget) pushes the recomputed
-digest so a core change lands in the very next request. Cost: one
+digest so a core change lands in the first request after its write. Cost: one
 prompt-cache miss per core change (none from gpt-6.2 on, whose instructions
 follow the input and bill uncached on every request); identical recomputes
 keep identical bytes and the cache. `/memory reload` reads it again and,
@@ -560,24 +561,32 @@ failed", visually distinct from "0 hit(s)", and `/memory` warns on it. An
 empty query lists every entry, newest first, bounded only by the caller's own
 `max_results`: enumeration the model otherwise has no way to get.
 
-**Retention, two speeds.** Explicit saves store verbatim (`infer=False`);
-after each completed turn with user text and a reply, a fire-and-forget
-daemon thread hands mem0 the turn's first user message text (attachments not
-included) and the final response's reply (text written before a tool round
-is not included), tagged `auto` and bounded by `_EXTRACTION_RULES`
-(user-stated durable facts only; assistant statements, meta-chatter, and
-inference excluded). mem0 shows the extraction call the ten stored memories
-most similar to the exchange and the last ten raw messages of the scope, and
-skips a fact whose text hashes like one of those ten or an earlier fact of the
-same batch. The REPL does not wait for it, but it holds the memory lock for
-its whole call, so a memory search in the next turn waits until it is done.
+**Retention, two speeds, neither waited for.** Every write but `forget` goes
+to the background writer: daemon threads in `memory._writes`, each starting
+once the one before it has finished, so writes land in the order they were
+asked for and a correction never lands before the fact it replaces.
+`memory.save`, behind `save_memory`, `/memory add`, `/memory core` and
+`/remember`, queues an explicit save, stored verbatim (`infer=False`), and
+returns at once (`saving to the archive`); the result, or the failure, arrives
+as its own status line once the write lands. After each completed turn with
+user text and a reply, an extraction joins the same queue: mem0 gets the
+turn's first user message text (attachments not included) and the final
+response's reply (text written before a tool round is not included), tagged
+`auto` and bounded by `_EXTRACTION_RULES` (user-stated durable facts only;
+assistant statements, meta-chatter, and inference excluded). mem0 shows the
+extraction call the ten stored memories most similar to the exchange and the
+last ten raw messages of the scope, and skips a fact whose text hashes like
+one of those ten or an earlier fact of the same batch. Neither the turn nor
+the prompt waits for a write, but each holds the memory lock for its whole
+call, so a memory search in the next turn waits until the writes before it
+are done.
 
 **Locking and lifecycle.** A module lock serializes all backend access
-(embedded Qdrant is not thread-safe against the retention thread). Both the
+(embedded Qdrant is not thread-safe against the background writes). Both the
 acquire and the exit-time flush wait without a deadline: a guessed span
 cannot tell a slow write from a wedged one, so what bounds them is the HTTP
 call underneath and, failing that, Ctrl+C, which raises through a blocking
-acquire and a join alike (the retention threads are daemons and die with the
+acquire and a join alike (the write threads are daemons and die with the
 process). A flush that Ctrl+C interrupted does not wait for the lock the
 abandoned write holds; process exit closes the store. Otherwise exit closes
 mem0's SQLite connection and the one embedded Qdrant client, which mem0's
@@ -792,7 +801,8 @@ enforces and any change must keep:
   refusal by name, and generative fuzz round-trips.
 - **Memory honesty** (`test_memory_facade.py`, `test_mem0_backend.py`,
   executors tests): errors never render as zero hits, the digest listener
-  fires on save/forget and never on search, backend access is serialized,
+  fires on save/forget and never on search, a save returns before its write
+  and writes land in the order asked, backend access is serialized,
   replaces deletes across tiers and purges the history it leaves, a failing
   delete is named, and Ctrl+C at exit abandons rather than hangs.
 - **Startup and the loop** (`test_startup.py`): the eager failures keep their

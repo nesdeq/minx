@@ -17,7 +17,7 @@ for its own launch alone. [Saved settings](#saved-settings) has the rules.
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
 | `--cli` | flag | the window | Runs in the terminal instead of opening this platform's window (GTK4 on Linux, SwiftUI on macOS). Only the bare token switches variants, so `--prompt=--cli` is still a prompt. | |
-| `--bridge` | flag | the window | Serves a program instead of opening a window: requests on stdin, events on stdout, one JSON object per line ([the protocol](docu_codebase.md#12-the-bridge-protocol)). Everything else minx and its libraries print goes to stderr, `--help` included. Outranks `--cli`. | |
+| `--bridge` | flag | the window | Serves a program instead of opening a window: requests on stdin, events on stdout, one JSON object per line ([the protocol](docu_codebase.md#12-the-bridge-protocol)). Everything else minx and its libraries print goes to stderr, `--help` included. Leaves `~/Offline/MINX` alone. Outranks `--cli`. | |
 | `--version` | flag | | Prints minx's version and exits. The window variants answer it before a window opens, as they do `--help`. | |
 | `--model` | model id | `gpt-6-luna` | Model for the session, asked of the API before the first turn: an id it does not serve stops startup (exit 1). An id absent from the price and window tables still runs, with cost estimation and auto-compact off, both announced at startup. | `/model` |
 | `--prompt` | text | (REPL) | Under `--cli`: runs one turn, flushes memory and exits, with no banner and no REPL; the exit status is 1 when the turn did not finish. In the window and under `--bridge`: becomes the first message (its `busy` has a null id and carries the text), the session stays open, and a window's restart does not send it again. | |

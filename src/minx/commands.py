@@ -502,14 +502,14 @@ def _memory(repl, arg: str):
             ui.info("  (no memories)")
     elif sub == "search" and rest:
         _say(memory.tool_search(rest, None), ui.info)
-    elif sub in ("add", "core", "forget") and rest:
+    elif sub in ("add", "core") and rest:
+        # queued: the result arrives as its own line once the write lands
+        _say(memory.save(rest, sub == "core", None), ui.status)
+    elif sub == "forget" and rest:
         before = repl.settings.memory_digest
-        if sub == "forget":
-            result = memory.forget(rest)
-        else:
-            result = memory.tool_save(rest, sub == "core", None)
+        result = memory.forget(rest)
         # the digest listener already pushed any new digest into the prompt
-        _say(result + (_DIGEST_CHANGED if repl.settings.memory_digest != before else ""), ui.status)
+        _say(result + (memory.DIGEST_CHANGED if repl.settings.memory_digest != before else ""), ui.status)
     elif sub == "reload":
         before = repl.settings.memory_digest
         try:
@@ -517,12 +517,9 @@ def _memory(repl, arg: str):
         except Exception as exc:
             ui.warn(f"digest not reloaded ({type(exc).__name__}: {exc}); the last one stands")
             return
-        ui.status("digest reloaded" + (_DIGEST_CHANGED if repl.settings.memory_digest != before else "; unchanged"))
+        ui.status("digest reloaded" + (memory.DIGEST_CHANGED if repl.settings.memory_digest != before else "; unchanged"))
     else:
         ui.warn("usage: /memory [list | search <q> | add <text> | core <text> | forget <id:prefix|text> | reload]")
-
-
-_DIGEST_CHANGED = " (digest changed; prompt prefix and cache reset next call)"
 
 
 def _say(result: str, report) -> None:

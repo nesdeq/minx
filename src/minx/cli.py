@@ -429,7 +429,9 @@ def _session(args: argparse.Namespace, memory_dir: Path) -> None:
         sys.exit(2)
     history_path = None
     try:
-        _link_output(settings)
+        # the link is for a person browsing outputs; a program's minx, often on a memory dir of its own, leaves it alone
+        if not args.bridge:
+            _link_output(settings)
         # core saves and forgets push the fresh digest straight into the prompt
         memory.set_digest_listener(lambda text: setattr(settings, "memory_digest", text))
         settings.memory_digest = memory.digest()
@@ -556,10 +558,11 @@ def _repl_loop(repl: engine.Repl) -> None:
                 ui.ensure_line_start()
                 ui.error(f"unexpected error: {type(exc).__name__}: {exc}")
             continue
-        repl.transcript.append(("you", line))
-        items = [content.user_message(line, repl.attachments)]
-        repl.attachments = []
         try:
+            # from the line read to the turn's end: a Ctrl+C anywhere here interrupts the turn, never minx
+            repl.transcript.append(("you", line))
+            items = [content.user_message(line, repl.attachments)]
+            repl.attachments = []
             engine.run_turn(repl, items)
             engine.maybe_auto_compact(repl)
         except KeyboardInterrupt:

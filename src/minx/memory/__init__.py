@@ -14,6 +14,7 @@ from minx.memory.backends import (
 )
 
 __all__ = [
+    "DIGEST_CHANGED",
     "HANDLERS",
     "INSTRUCTIONS",
     "NO_MATCHES",
@@ -30,21 +31,23 @@ __all__ = [
     "get",
     "list_entries",
     "reload_digest",
+    "save",
     "set_digest_listener",
-    "tool_save",
     "tool_search",
 ]
 
-# embedded Qdrant is not safe against the retention thread; waits have no deadline, the HTTP call bounds them and Ctrl+C breaks them
+# embedded Qdrant is not safe against the background writes; waits have no deadline, the HTTP call bounds them and Ctrl+C breaks them
 _lock = threading.Lock()
 _backend: Mem0Memory | None = None
-_auto_threads: list[threading.Thread] = []
+# the background writes, saves and extractions alike, each waiting for the one before
+_writes: list[threading.Thread] = []
 _digest_listener: Callable[[str | None], None] | None = None
 _last_digest: str | None = None
 
 # tool_search's two empty answers, which executors shows as zero hits
 NO_MEMORIES = "no memories stored yet"
 NO_MATCHES = "no matching memories"
+DIGEST_CHANGED = " (digest changed; prompt prefix and cache reset next call)"
 
 
 def configure(settings) -> None:
@@ -170,8 +173,22 @@ def _mutate(verb: str, change: Callable[[Mem0Memory], str]) -> str:
     return result
 
 
-def tool_save(content: str, core: bool, replaces: str | None) -> str:
-    return _mutate("save", lambda backend: backend.save(content, core, replaces))
+def save(content: str, core: bool, replaces: str | None) -> str:
+    """Queues a save behind every write before it and returns at once, so no turn or prompt waits on mem0; its result is reported when it lands."""
+    if _backend is None:
+        return "error: memory is disabled"
+    _write_later(lambda: _save_now(content, core, replaces))
+    where = "the core digest" if core else "the archive"
+    return f"saving to {where}" + (f", replacing entries that contain {replaces!r}" if replaces else "")
+
+
+def _save_now(content: str, core: bool, replaces: str | None) -> None:
+    before = _last_digest
+    result = _mutate("save", lambda backend: backend.save(content, core, replaces))
+    if result.startswith("error:"):
+        ui.warn(result.removeprefix("error: "))
+    else:
+        ui.status(f"memory: {result}" + (DIGEST_CHANGED if _last_digest != before else ""))
 
 
 def list_entries() -> list[str]:
@@ -188,16 +205,26 @@ def forget(target: str) -> str:
     return _mutate("forget", lambda backend: backend.forget(target))
 
 
+def _write_later(job: Callable[[], None]) -> None:
+    """Runs one write on a daemon thread once every write queued before it has run, so writes land in the order they were asked for."""
+    _writes[:] = [t for t in _writes if t.is_alive()]
+    before = _writes[-1] if _writes else None
+
+    def run() -> None:
+        if before is not None:
+            before.join()  # a save that replaces an earlier fact must never land before it
+        job()
+
+    thread = threading.Thread(target=run, daemon=True)
+    _writes.append(thread)
+    thread.start()
+
+
 def auto_add(user_text: str, assistant_text: str) -> None:
     """Fire-and-forget retention; never blocks the REPL."""
     if _backend is None:
         return
-    _auto_threads[:] = [t for t in _auto_threads if t.is_alive()]
-    thread = threading.Thread(
-        target=_auto_worker, args=(user_text, assistant_text), daemon=True
-    )
-    _auto_threads.append(thread)
-    thread.start()
+    _write_later(lambda: _auto_worker(user_text, assistant_text))
 
 
 def _auto_worker(user_text: str, assistant_text: str) -> None:
@@ -212,9 +239,9 @@ def _auto_worker(user_text: str, assistant_text: str) -> None:
 
 
 def flush() -> None:
-    """Waits out pending auto-retention writes without a deadline, then closes the backend; Ctrl+C abandons both to process exit."""
+    """Waits out pending background writes without a deadline, then closes the backend; Ctrl+C abandons both to process exit."""
     global _backend
-    pending = [t for t in _auto_threads if t.is_alive()]
+    pending = [t for t in _writes if t.is_alive()]
     abandoned = False
     if pending:
         ui.status(f"flushing {len(pending)} memory write(s), Ctrl+C to abandon...")
@@ -269,7 +296,8 @@ INSTRUCTIONS = (
     "core=false for volatile, one-off, or host-specific facts. When a "
     "fact changes, set replaces to distinctive text "
     "from the outdated memory so it is deleted, never left to "
-    "contradict the new fact. Core saves update the digest immediately."
+    "contradict the new fact. A save runs in the background and a core "
+    "one reaches the digest as soon as it is written."
 )
 
 TOOL_DEFINITIONS: list[dict] = [
@@ -360,7 +388,7 @@ def _run_search(args: dict) -> str:
 
 
 def _run_save(args: dict) -> str:
-    return tool_save(args["content"], bool(args.get("core")), args.get("replaces"))
+    return save(args["content"], bool(args.get("core")), args.get("replaces"))
 
 
 HANDLERS = {
