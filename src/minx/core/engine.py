@@ -19,7 +19,10 @@ from minx.core import content, events, stores, toolkit
 from minx.core.conversation import SessionUsage, StatelessState, history_items
 from minx.saved import Saved
 from minx.settings import Settings, window_for
-from minx.tools import executors, usertools
+from minx.tools import clienttools, executors, usertools
+
+# the tool groups that run in the working directory, user tools beside them, which the instructions then name
+_WORKDIR_GROUPS = ("python", "shell", "apply_patch")
 
 
 @dataclass
@@ -42,16 +45,18 @@ class Repl:
 
 
 def instructions(settings: Settings) -> str:
-    """The system text every call carries, compaction's included: the base, the memory policy, the working directory, the digest."""
-    text = settings.instructions + memory.INSTRUCTIONS
+    """The system text every call carries, compaction's included: the base, the memory policy, the working directory while a tool runs in it, the digest."""
+    policy = memory.INSTRUCTIONS if settings.memory_instructions is None else settings.memory_instructions
+    text = settings.instructions + policy
     if settings.usertools:
         text += usertools.INSTRUCTIONS
-    text += (
-        f" Your working directory is {settings.out_dir}: shell commands, Python, "
-        "user tools, and patches run there and relative paths resolve against "
-        "it, so everything you create or download lands there. Use an absolute "
-        "path only for a file that lives elsewhere."
-    )
+    if settings.usertools or any(group in settings.enabled_tools for group in _WORKDIR_GROUPS):
+        text += (
+            f" Your working directory is {settings.out_dir}: shell commands, Python, "
+            "user tools, and patches run there and relative paths resolve against "
+            "it, so everything you create or download lands there. Use an absolute "
+            "path only for a file that lives elsewhere."
+        )
     if settings.memory_digest:
         text += (
             "\n\n# Memory digest (persistent facts about the user)\n"
@@ -171,7 +176,7 @@ def compact_history(repl: Repl) -> tuple[int, int, int]:
 
 
 def maybe_auto_compact(repl: Repl) -> None:
-    """Between-turns compaction, forced by a mid-turn overflow or armed once total_tokens crosses the threshold fraction of the window."""
+    """Between-turns compaction, forced by a mid-turn overflow or armed once total_tokens crosses the bound: the token count given, else the threshold fraction of the window."""
     forced = repl.compact_pending
     repl.compact_pending = False
     if not repl.state.history:
@@ -184,12 +189,13 @@ def maybe_auto_compact(repl: Repl) -> None:
         if not threshold > 0:
             return
         window = window_for(repl.settings.model)
-        if window is None or not repl.last_context_tokens >= threshold * window:
+        bound: float | None = repl.settings.auto_compact_tokens
+        if bound is None and window is not None:
+            bound = threshold * window
+        if bound is None or not repl.last_context_tokens >= bound:
             return
-        ui.status(
-            f"auto-compacting history ({repl.last_context_tokens:,} of "
-            f"{window:,} token window)..."
-        )
+        of = f" of {window:,} token window" if window is not None else " tokens"
+        ui.status(f"auto-compacting history ({repl.last_context_tokens:,}{of})...")
     try:
         before, after, used = compact_history(repl)
     except APIError as exc:
@@ -333,20 +339,26 @@ def run_turn(repl: Repl, pending: list[dict]) -> bool:
             if final.status != "completed":
                 return False
             work = executors.collect_work(final)
-            if not work:
-                if turn_user_text and reply:
-                    memory.auto_add(turn_user_text, reply)
-                if state.evict_ephemeral(repl.ephemeral_ids):
-                    repl.last_context_tokens = 0
-                repl.ephemeral_ids.clear()
-                clean = True
-                return True
-            repl.ephemeral_ids |= executors.ephemeral_call_ids(work)
-            # outputs land here one by one, so an interrupt mid-batch keeps every one that finished
-            pending = []
-            pending_committed = False
-            tool_round = True
-            executors.execute_all(work, settings, pending)
+            if work:
+                repl.ephemeral_ids |= executors.ephemeral_call_ids(work, settings)
+                # outputs land here one by one, so an interrupt mid-batch keeps every one that finished
+                pending = []
+                pending_committed = False
+                tool_round = True
+                executors.execute_all(work, settings, pending)
+                # a response of calls alone has said nothing yet: the model speaks after them
+                if not (reply and clienttools.ends_turn(work, settings)):
+                    continue
+                # terminal calls: their outputs close the turn, and no request answers them
+                state.history.extend(pending)
+                pending_committed = True
+            if turn_user_text and reply:
+                memory.auto_add(turn_user_text, reply)
+            if state.evict_ephemeral(repl.ephemeral_ids):
+                repl.last_context_tokens = 0
+            repl.ephemeral_ids.clear()
+            clean = True
+            return True
     except KeyboardInterrupt:
         if stream is not None:
             try:

@@ -1,7 +1,9 @@
 """cli's own pieces: argv to Settings, the startup warnings, the output link, the job report, readline history and the memory-dir claim."""
 
 import datetime as dt
+import json
 import os
+import re
 import sys
 import types
 from pathlib import Path
@@ -134,6 +136,55 @@ def test_tool_toggles_and_rivalry_last_wins():
     assert "shell" in s.enabled_tools
     s = _settings(["--tool", "shell", "--tool", "shell=off"])
     assert "shell" not in s.enabled_tools
+
+
+def test_single_functions_are_withheld_and_offered_again_last_spec_winning():
+    assert _settings([]).disabled_functions == set()
+    s = _settings(["--function", "read_file=off", "--function", "list_dir=off", "--function", "calc=off"])
+    assert s.disabled_functions == {"read_file", "list_dir", "calc"}
+    assert "functions" in s.enabled_tools  # get_local_time stays, its group with it
+    assert _settings(["--function", "calc=off", "--function", "calc"]).disabled_functions == set()
+    assert _settings(["--function", "calc", "--function", "calc=off"]).disabled_functions == {"calc"}
+    for spec, why in (("fetch_news=off", "--function expects one of get_local_time, read_file, list_dir, calc, got 'fetch_news'"),
+                      ("calc=maybe", "--function calc expects on or off, got 'maybe'")):
+        with pytest.raises(ValueError, match=re.escape(why)):
+            _settings(["--function", spec])
+
+
+def test_the_memory_policy_is_replaced_verbatim_and_an_empty_one_is_a_choice():
+    assert _settings([]).memory_instructions is None
+    assert _settings(["--memory-instructions", " Keep names."]).memory_instructions == " Keep names."
+    assert _settings(["--memory-instructions", ""]).memory_instructions == ""  # never the empty-switch usage error
+
+
+def test_the_compaction_bound_can_be_a_token_count():
+    s = _settings(["--auto-compact-tokens", "25000"])
+    assert s.auto_compact_tokens == 25_000 and s.auto_compact_threshold == Settings().auto_compact_threshold
+    assert _settings([]).auto_compact_tokens is None
+    for value in ("0", "-5"):
+        with pytest.raises(ValueError, match="at least 1"):
+            _settings(["--auto-compact-tokens", value])
+    with pytest.raises(SystemExit):
+        cli.parse_args(["--auto-compact-tokens", "0.5"])  # a fraction belongs to --auto-compact
+
+
+def test_client_tools_need_the_bridge_that_answers_them():
+    perform = {
+        "type": "function", "name": "perform", "description": "d", "strict": True, "terminal": True,
+        "parameters": {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+    }
+    declared = json.dumps([perform])
+    with pytest.raises(ValueError, match="--client-tools needs --bridge"):
+        _settings(["--client-tools", declared])
+    assert _settings(["--bridge", "--client-tools", declared]).client_tools == [perform]
+    assert _settings(["--bridge"]).client_tools == []
+    with pytest.raises(ValueError, match=re.escape("--client-tools[0]: 'calc' collides with a built-in tool")):
+        _settings(["--bridge", "--client-tools", json.dumps([{**perform, "name": "calc"}])])
+
+
+def test_bridge_is_a_mode_switch_the_parser_knows():
+    assert cli.parse_args(["--bridge"]).bridge is True
+    assert cli.parse_args([]).bridge is False
 
 
 def test_programmatic_tool_calling_is_off_until_asked_for():

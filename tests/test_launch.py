@@ -1,4 +1,4 @@
-"""The minx command's one decision: this platform's window, or the terminal under --cli."""
+"""The minx command's one decision: this platform's window, the terminal under --cli, or a program's bridge under --bridge."""
 
 from __future__ import annotations
 
@@ -64,6 +64,16 @@ def test_cli_runs_the_terminal_repl_with_the_same_switches(dispatch, monkeypatch
         ("cli", ["--cli", "--effort", "low"]),  # the parser knows the flag, so it passes through
         ("cli", ["--prompt", "hi", "--cli"]),
     ]
+
+
+def test_bridge_serves_a_program_before_any_other_variant(dispatch, monkeypatch):
+    from minx import bridge
+
+    monkeypatch.setattr(bridge, "serve", lambda argv: dispatch.append(("bridge", argv)))
+    monkeypatch.setitem(sys.modules, "minx.gtk.app", None)  # a machine without GTK still serves
+    launch.main(["--bridge", "--effort", "low"])
+    launch.main(["--cli", "--bridge", "--help"])  # stdout is the protocol, so even --help is the bridge's to answer
+    assert dispatch == [("bridge", ["--bridge", "--effort", "low"]), ("bridge", ["--cli", "--bridge", "--help"])]
 
 
 def test_only_the_bare_token_is_the_mode_switch(dispatch):

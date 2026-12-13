@@ -403,6 +403,17 @@ def test_create_tool_refuses_a_name_the_api_the_folder_or_a_built_in_holds(tmp_p
     assert list(tmp_path.glob("*.py")) == []
 
 
+def test_a_name_the_bridges_client_holds_is_no_user_tools(tmp_path, capsys):
+    # one name would ride tools[] twice, and its calls could reach only one of the two
+    _write_tool(tmp_path, "perform", {**_definition(), "name": "perform"})
+    _write_tool(tmp_path, "word_count", _definition())
+    usertools.configure(tmp_path, frozenset({"perform"}))
+    assert [definition["name"] for definition in usertools.definitions()] == ["word_count"]
+    assert "skipping user tool perform.py: 'perform' is a tool the bridge's client declared" in capsys.readouterr().out
+    assert _create("perform") == "error: 'perform' is a tool the bridge's client declared"
+    assert usertools.builtin_names() >= {"create_tool", "run_python", "read_file", "search_memory", "check_job"}
+
+
 def test_create_tool_refuses_a_schema_or_code_it_could_not_run(tmp_path):
     usertools.configure(tmp_path)
     assert _create(parameters_json="not json").startswith("error: parameters_json is not valid JSON")

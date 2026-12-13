@@ -197,6 +197,33 @@ def test_maybe_auto_compact_noop_for_unknown_model():
     assert repl.client.responses.compact_calls == []
 
 
+def test_a_token_bound_arms_compaction_whatever_the_model_and_its_window(capsys):
+    # a fraction of the window moves with every model change; a count given in tokens does not
+    for model, said in (("gpt-5.1", "(25,000 of 400,000 token window)"), ("mystery-model", "(25,000 tokens)")):
+        repl = _repl(model=model, auto_compact_tokens=25_000)
+        repl.state.history = [{"role": "user", "content": "old"}]
+        repl.last_context_tokens = 24_999
+        engine.maybe_auto_compact(repl)
+        assert repl.client.responses.compact_calls == [], model
+        repl.last_context_tokens = 25_000
+        engine.maybe_auto_compact(repl)
+        assert len(repl.client.responses.compact_calls) == 1, model
+        assert said in capsys.readouterr().out
+
+
+def test_a_zero_fraction_still_turns_a_token_bound_off():
+    repl = _repl(model="gpt-5.1", auto_compact_tokens=1_000, auto_compact_threshold=0.0)
+    repl.state.history = [{"role": "user", "content": "old"}]
+    repl.last_context_tokens = 399_000
+    engine.maybe_auto_compact(repl)
+    assert repl.client.responses.compact_calls == []
+
+
+def test_a_token_bound_keeps_an_unknown_model_compacting():
+    s = Settings(model="mystery-model", auto_compact_tokens=25_000)
+    assert s.model_data_notes() == ["costs will not be estimated (no price data)"]
+
+
 def test_maybe_auto_compact_forced_ignores_threshold():
     repl = _repl()
     repl.state.history = [{"role": "user", "content": "old"}]

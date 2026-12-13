@@ -92,6 +92,7 @@ def _backend(results=()):
     backend = object.__new__(Mem0Memory)  # skip __init__: no network, no qdrant
     backend.mem = _FakeMem(results)
     backend.user_id = "u1"
+    backend.searches = backend.saves = backend.extractions = 0
     return backend
 
 
@@ -601,3 +602,23 @@ def test_a_store_that_started_clean_is_left_open(monkeypatch, tmp_path):
     _fake_mem0(monkeypatch, seen)
     Mem0Memory(tmp_path, "u1")
     assert "closed" not in seen
+
+
+def test_the_warmup_search_is_counted(monkeypatch, tmp_path):
+    _fake_mem0(monkeypatch, {})
+    backend = Mem0Memory(tmp_path, "u1")
+    assert (backend.searches, backend.saves, backend.extractions) == (1, 0, 0)
+
+
+def test_each_operation_that_calls_openai_is_counted_and_nothing_else():
+    # a bridge client books mem0's own calls from these, so a local read counts nothing and an empty save never reaches mem0
+    backend = _backend([_memory("a1", "likes tea", tier="core")])
+    backend.search("tea", None)
+    backend.save("drinks mate", core=False)
+    backend.save("   ", core=False)
+    backend.recent(None)
+    backend.entries()
+    backend.digest()
+    backend.forget("mate")
+    backend.auto_add("hello", "hi there")  # last: this fake lists the exchange itself as an entry
+    assert (backend.searches, backend.saves, backend.extractions) == (1, 1, 1)

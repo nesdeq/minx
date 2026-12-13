@@ -19,6 +19,34 @@ def test_instructions_name_the_output_folder_as_the_working_directory():
     assert f"Your working directory is {settings.out_dir}" in text
 
 
+def test_the_working_directory_is_named_only_while_a_tool_runs_in_it():
+    # a client with no local tools would pay for a paragraph about a folder nothing of its own touches
+    s = Settings()
+    s.usertools = False
+    for group in ("python", "shell", "apply_patch"):
+        s.enabled_tools.discard(group)
+    assert "working directory" not in engine.instructions(s)
+    for group in ("python", "shell", "apply_patch"):
+        s.enabled_tools.add(group)
+        assert f"Your working directory is {s.out_dir}" in engine.instructions(s), group
+        s.enabled_tools.discard(group)
+    s.usertools = True
+    assert f"Your working directory is {s.out_dir}" in engine.instructions(s)
+
+
+def test_the_memory_policy_can_be_replaced_or_dropped():
+    from minx import memory
+
+    s = Settings()
+    s.usertools = False
+    assert engine.instructions(s).startswith(s.instructions + memory.INSTRUCTIONS)
+    s.memory_instructions = " Remember names only."
+    assert engine.instructions(s).startswith(s.instructions + " Remember names only. Your working directory")
+    s.memory_instructions = ""
+    text = engine.instructions(s)
+    assert text.startswith(s.instructions + " Your working directory") and "persistent memory" not in text
+
+
 def test_default_instructions_carry_every_reasoning_module_numbered():
     text = engine.build_request(Settings(), [])["instructions"]
     assert len(_REASONING_MODULES) == 39

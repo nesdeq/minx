@@ -1,16 +1,23 @@
-"""The minx command: this platform's window, or the terminal REPL when the bare --cli token is in argv."""
+"""The minx command: this platform's window, the terminal REPL under the bare --cli token, or a program's bridge under --bridge."""
 
 from __future__ import annotations
 
 import sys
 
 CLI_FLAG = "--cli"
+BRIDGE_FLAG = "--bridge"
 # switches that print and exit, which minx's own parser answers instead of any window
 _PRINT_FLAGS = ("-h", "--help", "--version")
 
 
 def main(argv: list[str] | None = None) -> None:
     args = sys.argv[1:] if argv is None else list(argv)
+    # first: stdout is the protocol from here on, so even --help prints to stderr
+    if BRIDGE_FLAG in args:
+        from minx import bridge
+
+        bridge.serve(args)
+        return
     if CLI_FLAG in args:
         from minx import cli
 

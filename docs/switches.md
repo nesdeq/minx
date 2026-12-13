@@ -1,6 +1,7 @@
 # minx switches
 
-41 switches plus `-h/--help`, the same set in the window and in the terminal.
+46 switches plus `-h/--help`, the same set in the window, in the terminal and
+under `--bridge`.
 Every setting has exactly one spelling: no short aliases, no negated twins, and
 prefix abbreviation is off, so each switch is typed in full and means only
 itself. An empty value for a text switch is a usage error (exit 2), never
@@ -16,10 +17,16 @@ for its own launch alone. [Saved settings](#saved-settings) has the rules.
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
 | `--cli` | flag | the window | Runs in the terminal instead of opening this platform's window (GTK4 on Linux, SwiftUI on macOS). Only the bare token switches variants, so `--prompt=--cli` is still a prompt. | |
+| `--bridge` | flag | the window | Serves a program instead of opening a window: requests on stdin, events on stdout, one JSON object per line ([the protocol](docu_codebase.md#12-the-bridge-protocol)). Everything else minx and its libraries print goes to stderr, `--help` included. Outranks `--cli`. | |
 | `--version` | flag | | Prints minx's version and exits. The window variants answer it before a window opens, as they do `--help`. | |
 | `--model` | model id | `gpt-6-luna` | Model for the session, asked of the API before the first turn: an id it does not serve stops startup (exit 1). An id absent from the price and window tables still runs, with cost estimation and auto-compact off, both announced at startup. | `/model` |
-| `--prompt` | text | (REPL) | Under `--cli`: runs one turn, flushes memory and exits, with no banner and no REPL; the exit status is 1 when the turn did not finish. In the window: becomes the first message, the window stays open, and a restart does not send it again. | |
-| `--system` | text | built-in instructions | Replaces the built-in instructions; the memory rules, the `create_tool` line, the working-directory line and the core digest are still appended to them. For a file, pass `"$(cat path)"`. | `/system` |
+| `--prompt` | text | (REPL) | Under `--cli`: runs one turn, flushes memory and exits, with no banner and no REPL; the exit status is 1 when the turn did not finish. In the window and under `--bridge`: becomes the first message (its `busy` has a null id and carries the text), the session stays open, and a window's restart does not send it again. | |
+| `--system` | text | built-in instructions | Replaces the built-in instructions; the memory policy, the `create_tool` line, the working-directory line and the core digest are still appended to them. For a file, pass `"$(cat path)"`. | `/system` |
+| `--memory-instructions` | text, `""` allowed | memory's own policy | Replaces the memory policy appended to the instructions, verbatim, so start it with a space or a newline; `""` drops it. The memory tools and their descriptions stay. | |
+
+The working-directory line rides the instructions only while `python`, `shell`
+or `apply_patch` is on, or user tools are; without them it would name a folder
+no tool of the session runs in.
 
 ## Reasoning and sampling
 
@@ -43,13 +50,16 @@ for its own launch alone. [Saved settings](#saved-settings) has the rules.
 | `--tool-choice` | `auto` `required` `none` | `auto` | Whether the model must call a tool. `required` binds a turn's first request only: after a tool round the next request goes without it, so the turn can end. | `/set tool_choice` |
 | `--no-parallel-tools` | flag | API default | Sends `parallel_tool_calls: false`. | `/set parallel` |
 | `--stall-notice` | seconds | `5.0` | Prints one notice per silence gap, counted from the moment a request goes out, so the wait for its first byte counts too. `0` disables. | `/set stall_notice` |
-| `--auto-compact` | fraction 0 to 1 | `0.8` | Compacts history past that fraction of the context window. `0` disables compaction and overflow recovery. | `/set auto_compact` |
+| `--auto-compact` | fraction 0 to 1 | `0.8` | Compacts history past that fraction of the context window. `0` disables compaction and overflow recovery, a token bound included. | `/set auto_compact` |
+| `--auto-compact-tokens` | whole number, at least 1 | unset | Compacts history once a response's total tokens reach this count, in place of the fraction's bound, so a model change leaves it where it was; a model without window data compacts too. | |
 
 ## Tools
 
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
 | `--tool` | `GROUP` or `GROUP=on\|off`, repeatable | see below | Turns a tool group on (bare) or off. The line reads left to right and the last spec for a group decides. `shell` and `code_interpreter` are API rivals, so turning one on displaces the other. | `/tool <name> [on\|off]` |
+| `--function` | `NAME` or `NAME=on\|off`, repeatable | all four on | Offers (bare) or withholds one tool of the `functions` group: `get_local_time`, `read_file`, `list_dir`, `calc`. The last spec for a tool decides; `--tool functions=off` still withholds all four. | |
+| `--client-tools` | JSON array | none | Needs `--bridge`. The client's own tools, sent with minx's and answered by the client over the protocol; [their format](#client-tools). For a file, pass `"$(cat path)"`. | |
 | `--mcp` | `LABEL=URL[;auth=TOKEN][;approve=always\|never]`, repeatable | none | Adds a remote MCP server and turns on the `mcp` group. A `;` inside the URL stays part of the URL. A label given twice keeps the later server, with a warning. | `/mcp add` |
 | `--vector-store` | store id, repeatable | none | Attaches a vector store and turns on `file_search`. | `/files store` |
 | `--web-context` | `low` `medium` `high` | unset | Web-search context size. | `/set web_context` |
@@ -63,6 +73,49 @@ Groups on by default: `functions`, `python`, `news`, `web_search`,
 `code_interpreter`, `file_search`, `mcp`, `programmatic_tool_calling` (a
 hosted runtime, and gpt-5.6 or later). `check_job`, which reports on a shell
 call sent to the background, rides with `shell`.
+
+### Client tools
+
+Each entry of `--client-tools` is a strict function tool exactly as the API
+takes it, plus two optional flags that are never sent:
+
+```json
+[
+  {
+    "type": "function",
+    "name": "perform",
+    "description": "Move the body.",
+    "strict": true,
+    "parameters": {
+      "type": "object",
+      "properties": {"move": {"type": "string"}},
+      "required": ["move"],
+      "additionalProperties": false
+    },
+    "terminal": true
+  }
+]
+```
+
+- `name`: the API's rule, `[a-zA-Z0-9_-]+` up to 128 characters, held by no
+  built-in tool (the functions, memory's, `fetch_news`, `check_job`,
+  `create_tool`, `run_python`) and declared once.
+- `strict` is `true` and `parameters` is already in strict form: every object
+  closed with `additionalProperties: false`, every property in `required`,
+  every number finite.
+- `terminal` (default `false`): when a response says something and every call
+  in it is to a terminal tool, their outputs join the history and the turn ends
+  without another request; memory's extraction still runs on the turn's reply.
+  A response of calls alone gets the next request as any tool round does, so
+  the model speaks after them.
+- `ephemeral` (default `false`): the call's output leaves the history once the
+  turn ends cleanly, as `fetch_news`'s does.
+
+A definition that breaks a rule stops startup (exit 2) naming its position in
+the array. A user tool file by a client tool's name is skipped for that launch,
+and `create_tool` refuses the name. Client tools ride after the user tools,
+in the order declared, and a hosted program may call them when
+`programmatic_tool_calling` is on.
 
 ## Image generation
 
@@ -96,12 +149,13 @@ call sent to the background, rides with `shell`.
 ## Launch-only versus live
 
 Every setting a slash command changes also has a switch, since a one-shot
-`--prompt` run has no REPL to type into: 29 of the 41 switches. The other 12
+`--prompt` run has no REPL to type into: 29 of the 46 switches. The other 17
 are settable only at launch:
 
-`--cli`, `--version`, `--prompt`, `--allow-domain`, `--block-domain`,
-`--ci-memory`, `--out-dir`, `--memory-dir`, `--memory-user`, `--no-usertools`,
-`--yes`, `--no-color`.
+`--cli`, `--bridge`, `--version`, `--prompt`, `--memory-instructions`,
+`--auto-compact-tokens`, `--function`, `--client-tools`, `--allow-domain`,
+`--block-domain`, `--ci-memory`, `--out-dir`, `--memory-dir`, `--memory-user`,
+`--no-usertools`, `--yes`, `--no-color`.
 
 ## Saved settings
 

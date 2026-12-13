@@ -30,6 +30,7 @@ def _backend() -> Mem0Memory:
     backend = object.__new__(Mem0Memory)  # skip __init__: no network, no qdrant
     backend.mem = _Mem(ITEMS)
     backend.user_id = "u1"
+    backend.searches = backend.saves = backend.extractions = 0
     return backend
 
 

@@ -44,7 +44,8 @@ minx reads `OPENAI_API_KEY` from its environment, so a terminal launch uses your
 minx                              # the window
 minx --cli                        # the terminal
 minx --cli --prompt "question"    # one turn, then exit
-minx --help                       # all 41 switches
+minx --bridge                     # a program's minx: json lines on stdin and stdout
+minx --help                       # all 46 switches
 ```
 
 | switch | default | |
@@ -56,7 +57,7 @@ minx --help                       # all 41 switches
 | `--memory-dir` | `~/.minx` | one minx per memory folder |
 | `--yes`, `--auto` | off | answer the approval gates for you |
 
-29 of the 41 switches have a slash command that changes the same setting mid-session and saves it to `~/.minx/settings.json`. the full table: [docs/switches.md](docs/switches.md).
+29 of the 46 switches have a slash command that changes the same setting mid-session and saves it to `~/.minx/settings.json`. the full table: [docs/switches.md](docs/switches.md).
 
 | key or command | |
 |---|---|
@@ -82,7 +83,7 @@ state is `~/.minx/`. everything minx produces lands in `~/.minx/output/<yyyymmdd
 - **tools it writes itself.** when a capability is missing the model writes the tool, you read the code and approve it once, and it is callable from then on.
 - **the rest is wired.** web search with the sources printed, image generation and rss news are on. code interpreter, file search, remote mcp and programmatic tool calling are off until you turn them on.
 - **stateless.** every request carries `store: false` and the whole conversation. no response is kept at openai.
-- **one harness, three faces.** both windows run the same minx in a child process, so every switch, slash command and gate works everywhere.
+- **one harness, four faces.** both windows run the same minx in a child process, so every switch, slash command and gate works everywhere. `minx --bridge` hands a program that same protocol on stdin and stdout, plus tools of its own that it answers, typed events for each tool call, an interrupt, and the session's cost as numbers.
 
 ## what asks and what does not
 
@@ -99,7 +100,7 @@ open by design: a command runs with your whole environment, your api key include
 
 ## docs
 
-the design, module by module: [docs/docu_codebase.md](docs/docu_codebase.md). the api surface it drives: [docs/docu_openai.md](docs/docu_openai.md). the memory library: [docs/docu_mem0.md](docs/docu_mem0.md).
+the design, module by module: [docs/docu_codebase.md](docs/docu_codebase.md). the protocol a `--bridge` client speaks: [section 12](docs/docu_codebase.md#12-the-bridge-protocol) there. the api surface it drives: [docs/docu_openai.md](docs/docu_openai.md). the memory library: [docs/docu_mem0.md](docs/docu_mem0.md).
 
 ```sh
 uv pip install --python .venv/bin/python -e '.[dev]'   # after each install.sh run

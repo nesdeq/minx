@@ -1,4 +1,4 @@
-"""The bridge protocol's contract: every event minx emits is one both windows read, and neither reads one it never sends."""
+"""The bridge protocol's contract: every event minx emits but a program's own is one both windows read, and neither reads one it never sends."""
 
 from __future__ import annotations
 
@@ -40,6 +40,12 @@ def emitted() -> set[str]:
 
 def test_the_bridge_emits_the_protocol_events():
     assert {"hello", "idle", "busy", "out", "delta", "confirm", "result"} <= emitted()
+    assert set(bridge.MACHINE_EVENTS) <= emitted()  # a name the bridge no longer sends would hide a window's gap
+
+
+def window_events() -> set[str]:
+    """The events a window is sent and must read: all but the ones only a program reads."""
+    return emitted() - set(bridge.MACHINE_EVENTS)
 
 
 def test_the_gtk_window_handles_exactly_the_events_minx_emits():
@@ -51,13 +57,13 @@ def test_the_gtk_window_handles_exactly_the_events_minx_emits():
         pytest.skip(f"the GTK window cannot load here: {exc}")
     assert app.MainWindow is window.MainWindow
     handled = {name.removeprefix("_ev_") for name in vars(window.MainWindow) if name.startswith("_ev_")}
-    assert handled == emitted()
+    assert handled == window_events()
 
 
 def test_the_macos_window_decodes_exactly_the_events_minx_emits():
     source = SWIFT_PROTOCOL.read_text(encoding="utf-8")
     decoder = source[source.index("public init?(line: Data)"):source.index("public enum Request")]
-    assert set(re.findall(r'case "([a-z_]+)":', decoder)) == emitted()
+    assert set(re.findall(r'case "([a-z_]+)":', decoder)) == window_events()
 
 
 def live_snapshot(monkeypatch) -> dict:

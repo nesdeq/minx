@@ -1,6 +1,7 @@
 """run_turn: every death keeps the turn with no call unanswered, only a completed response commits, and what a finished response hands on."""
 
 import base64
+import json
 from types import SimpleNamespace
 
 import httpx2
@@ -478,6 +479,109 @@ def test_a_finished_response_shows_its_sources_fetches_cited_files_and_counts_se
     assert "https://a.example" in capsys.readouterr().out
     assert fetched == [(repl.client, tmp_path, [("cntr", "f1", "a.csv")])]
     assert (repl.usage.web_calls, repl.usage.images) == (2, 1)
+
+
+def _client_tool(name, **flags):
+    return {
+        "type": "function", "name": name, "description": "d", "strict": True,
+        "parameters": {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+        **flags,
+    }
+
+
+def _client_call(name, call_id):
+    return _Item({"type": "function_call", "id": f"fc_{call_id}", "call_id": call_id, "name": name, "arguments": "{}"})
+
+
+class _Snapshotting(_FakeResponses):
+    """Keeps each request as it went out: the history's own dicts change later, an eviction among them."""
+
+    def create(self, **kwargs):
+        self.calls.append(json.loads(json.dumps(kwargs)))
+        return self.script.pop(0)
+
+
+def test_a_round_of_terminal_client_calls_ends_the_turn_on_their_outputs(monkeypatch):
+    from minx.tools import clienttools
+
+    added = []
+    monkeypatch.setattr(memory, "auto_add", lambda user, reply: added.append((user, reply)))
+    monkeypatch.setattr(clienttools, "ask", lambda name, args: f"{name} done")
+    output = [_message("On it."), _client_call("perform", "p1"), _client_call("perform", "p2")]
+    repl = _repl(script=[_Stream(_completed_events(output=output))], client_tools=[_client_tool("perform", terminal=True)])
+    assert engine.run_turn(repl, list(PENDING)) is True
+    assert len(repl.client.responses.calls) == 1  # no request answers the outputs
+    assert repl.state.history[-2:] == [
+        {"type": "function_call_output", "call_id": "p1", "output": "perform done"},
+        {"type": "function_call_output", "call_id": "p2", "output": "perform done"},
+    ]
+    assert added == [("hi", "On it.")]  # memory hears the turn as at any clean end
+
+
+def test_terminal_calls_with_no_reply_yet_let_the_model_speak_after_them(monkeypatch):
+    from minx.tools import clienttools
+
+    monkeypatch.setattr(clienttools, "ask", lambda name, args: "done")
+    repl = _repl(script=[
+        _Stream(_completed_events(output=[_client_call("perform", "p1")])),
+        _Stream(_completed_events(output=[_message("Congratulations!")])),
+    ], client_tools=[_client_tool("perform", terminal=True)])
+    assert engine.run_turn(repl, list(PENDING)) is True
+    assert len(repl.client.responses.calls) == 2  # a move alone is no reply: the model is asked again
+    assert repl.state.history[-1]["type"] == "message"
+
+
+def test_a_terminal_call_beside_any_other_call_lets_the_model_answer_them(monkeypatch):
+    from minx.tools import clienttools
+
+    monkeypatch.setattr(clienttools, "ask", lambda name, args: "done")
+    repl = _repl(script=[
+        _Stream(_completed_events(output=[_client_call("perform", "p1"), _fc_item("c1")])),
+        _Stream(_completed_events(output=[_message("waved")])),
+    ], client_tools=[_client_tool("perform", terminal=True)])
+    assert engine.run_turn(repl, list(PENDING)) is True
+    assert len(repl.client.responses.calls) == 2
+    assert repl.state.history[-1]["type"] == "message"
+
+
+def test_an_ephemeral_client_output_is_seen_once_then_leaves_the_history(monkeypatch):
+    from minx.tools import clienttools
+
+    image = [{"type": "input_image", "image_url": "data:image/png;base64,AAAA"}]
+    monkeypatch.setattr(clienttools, "ask", lambda name, args: image)
+    repl = _repl(client_tools=[_client_tool("look", ephemeral=True)])
+    repl.client.responses = _Snapshotting([
+        _Stream(_completed_events(output=[_client_call("look", "l1")])),
+        _Stream(_completed_events(output=[_message("a cat")])),
+    ])
+    assert engine.run_turn(repl, list(PENDING)) is True
+    assert repl.client.responses.calls[1]["input"][-1] == {"type": "function_call_output", "call_id": "l1", "output": image}
+    kept = next(i for i in repl.state.history if i.get("type") == "function_call_output")
+    assert "dropped from history" in kept["output"]
+
+
+def test_a_terminal_ephemeral_output_leaves_the_history_with_its_own_turn(monkeypatch):
+    from minx.tools import clienttools
+
+    monkeypatch.setattr(clienttools, "ask", lambda name, args: "frame")
+    repl = _repl(script=[_Stream(_completed_events(output=[_message("A glance."), _client_call("glance", "g1")]))],
+                 client_tools=[_client_tool("glance", terminal=True, ephemeral=True)])
+    assert engine.run_turn(repl, list(PENDING)) is True
+    assert "dropped from history" in repl.state.history[-1]["output"]
+    assert repl.ephemeral_ids == set()
+
+
+def test_an_interrupt_while_the_client_answers_stubs_the_call(monkeypatch):
+    from minx.tools import clienttools, executors
+
+    def interrupted(name, args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(clienttools, "ask", interrupted)
+    repl = _repl(script=[_Stream(_completed_events(output=[_client_call("perform", "p1")]))],
+                 client_tools=[_client_tool("perform", terminal=True)])
+    assert engine.run_turn(repl, list(PENDING)) is False
+    assert repl.state.history[-1] == {"type": "function_call_output", "call_id": "p1", "output": executors._INTERRUPT_NOTE}
 
 
 def test_no_exit_path_sets_compact_pending():

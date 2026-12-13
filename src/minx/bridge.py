@@ -1,4 +1,4 @@
-"""The minx half of every window: minx's own CLI and REPL in a child process, ui bound to JSON lines."""
+"""The minx half of every window and of minx --bridge: minx's own CLI and REPL, ui bound to JSON lines a client reads."""
 
 from __future__ import annotations
 
@@ -11,13 +11,17 @@ import queue
 import signal
 import sys
 import threading
+from types import FrameType
 
 from minx import __version__ as MINX_VERSION
 from minx import cli, commands, memory, settings, ui
-from minx.core import engine, events
-from minx.tools import executors, jobs, usertools
+from minx.core import engine, events, toolkit
+from minx.tools import clienttools, executors, jobs, usertools
 
 _EOF = object()
+
+# events only a program reads; both windows skip them, as they skip any event they do not know
+MACHINE_EVENTS = ("tool", "call")
 
 
 def take(inbox: queue.Queue):
@@ -29,7 +33,7 @@ def take(inbox: queue.Queue):
 
 
 class Channel:
-    """Events to the GUI, each line written whole even when SIGINT lands mid-call."""
+    """Events to the client, each line written whole even when SIGINT lands mid-call."""
 
     def __init__(self, fd: int) -> None:
         self._fd = fd
@@ -47,20 +51,21 @@ class Channel:
                 while data:
                     data = data[os.write(self._fd, data):]
             except OSError:
-                self._closed = True  # the GUI is gone; its EOF winds the session down
+                self._closed = True  # the client is gone; its EOF winds the session down
             finally:
                 # unblocked outright, never restored from a saved mask: an interrupt raised as the block returns would leave no mask to restore
                 signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
 
 
 class Inbox:
-    """Requests from the GUI: lines and gate answers queue up, queries are served on arrival."""
+    """Requests from the client: lines, gate answers and tool results queue up, queries and interrupts are served on arrival."""
 
     def __init__(self, fd: int, session: Session) -> None:
         self._fd = fd
         self._session = session
         self.lines: queue.Queue = queue.Queue()
         self.answers: queue.Queue = queue.Queue()
+        self.results: queue.Queue = queue.Queue()
 
     def start(self) -> None:
         threading.Thread(target=self._run, daemon=True).start()
@@ -72,12 +77,13 @@ class Inbox:
                     try:
                         self._route(raw)
                     except Exception as exc:
-                        # one bad request must not end the reading, or the session would never learn the GUI closed
+                        # one bad request must not end the reading, or the session would never learn the client closed
                         print(f"minx bridge: request skipped ({type(exc).__name__}: {exc})", file=sys.stderr)
         finally:
             self._session.closing = True  # no further request or tool run from here on
             self.lines.put(_EOF)
             self.answers.put(_EOF)
+            self.results.put(_EOF)
             main = threading.main_thread().ident
             if self._session.busy and main is not None:
                 # at the main thread, whose blocking wait only a signal delivered to it breaks; the closing guards end the rest
@@ -95,12 +101,16 @@ class Inbox:
             self.lines.put(message)
         elif op == "answer":
             self.answers.put(message)
+        elif op == "result":
+            self.results.put(message)
+        elif op == "interrupt":
+            self._session.interrupt(message)
         elif op == "query":
             threading.Thread(target=self._session.answer_query, args=(message,), daemon=True).start()
 
 
 class Session:
-    """The ui functions, REPL input, and startup hooks minx runs under the GUI."""
+    """The ui functions, REPL input, and startup hooks minx runs under a window or a program."""
 
     def __init__(self, channel: Channel) -> None:
         self.channel = channel
@@ -114,6 +124,11 @@ class Session:
         self.pending_prompts: list[str] = []
         self.attachment_names: list[str] = []
         self._gate_ids = itertools.count(1)
+        self._call_ids = itertools.count(1)
+        self._lock = threading.Lock()  # a request's start and end, against an interrupt naming it
+        self._armed = False  # the main thread is in a step whose caller handles Ctrl+C: the turn, or the compaction after it
+        self._stopped = False  # the running request was interrupted, so its turn's next step refuses to run
+        self._signalled: object = None  # the request a SIGINT went out to interrupt, until the handler takes it
 
     def out(self, kind: str, msg: object) -> None:
         self.channel.emit("out", kind=kind, text=ui.strip_controls(str(msg)))
@@ -160,7 +175,7 @@ class Session:
         return self._gate(prompt, ("yes", "background", "no"))
 
     def _gate(self, prompt: str, choices: tuple[str, ...]) -> str:
-        """Asks the GUI and waits; Ctrl+C raises through the wait as it does through input()."""
+        """Asks the client and waits; Ctrl+C raises through the wait as it does through input()."""
         assert self.inbox is not None
         gate_id = next(self._gate_ids)
         self.channel.emit("confirm", id=gate_id, prompt=ui.strip_controls(prompt), choices=list(choices))
@@ -178,6 +193,18 @@ class Session:
             self.channel.emit("confirm_end", id=gate_id, value=value)
         return value
 
+    def ask(self, name: str, arguments: dict) -> object:
+        """A client tool's call: the call event, then the output of the client's result for it; Ctrl+C raises through the wait as at a gate."""
+        assert self.inbox is not None
+        call_id = next(self._call_ids)
+        self.channel.emit("call", id=call_id, name=name, arguments=arguments)
+        while True:
+            result = take(self.inbox.results)
+            if result is _EOF:
+                raise KeyboardInterrupt  # the client is gone: the turn ends and the call is stubbed, as on Ctrl+C
+            if result.get("id") == call_id:
+                return result.get("output")
+
     def print_citations(self, citations: list[dict]) -> None:
         urls, files = ui.cited(citations)
         if urls or files:
@@ -190,20 +217,20 @@ class Session:
     def input(self, prompt: object = "") -> str:
         """The REPL's input(): reports the finished request, then waits for the next line."""
         assert self.inbox is not None
-        self.busy = False
+        with self._lock:
+            self.busy = False  # from here on no interrupt names the request
         self.channel.emit("idle", id=self.request_id, state=self.snapshot())
         self.request_id = None
         if self.pending_prompts:
             text = self.pending_prompts.pop(0)
-            self.busy = True
+            self._begin(None)
             self.channel.emit("busy", id=None, text=text)
             return text
         message = take(self.inbox.lines)
         if message is _EOF:
             raise EOFError
-        self.request_id = message.get("id")
+        self._begin(message.get("id"))
         text = str(message.get("text", ""))
-        self.busy = True
         self.channel.emit("busy", id=self.request_id)
         history = sys.modules.get("readline")
         entry = text.strip()
@@ -212,8 +239,37 @@ class Session:
             history.add_history(entry)
         return text
 
+    def _begin(self, request_id) -> None:
+        """Makes a request the running one, which an interrupt may name from here on."""
+        with self._lock:
+            self.request_id = request_id
+            self.busy = True
+            self._stopped = False
+
+    def interrupt(self, message: dict) -> None:
+        """Ends the turn of the request the client names, only while that request runs; a SIGINT to the main thread breaks the wait the turn is in."""
+        with self._lock:
+            request_id = message.get("id")
+            if self._stopped or not self.busy or request_id is None or request_id != self.request_id:
+                return
+            self._stopped = True
+            main = threading.main_thread().ident
+            # outside a turn step the signal would land where nothing handles it; the turn's next guard ends it instead
+            if self._armed and self._signalled is None and main is not None:
+                self._signalled = request_id
+                signal.pthread_kill(main, signal.SIGINT)
+
+    def on_sigint(self, signum: int, frame: FrameType | None) -> None:
+        """SIGINT under the bridge: Ctrl+C as ever, except an interrupt the client asked for that lands once its turn step is over."""
+        target = self._signalled
+        if target is None:
+            raise KeyboardInterrupt
+        self._signalled = None
+        if self._armed and target == self.request_id:
+            raise KeyboardInterrupt
+
     def snapshot(self) -> dict:
-        """Everything the GUI shows about the session, as plain JSON."""
+        """Everything a client reads about the session, as plain JSON."""
         repl = self.repl
         assert repl is not None  # input() asks for it, and runs only once the banner has handed the session over
         s = repl.settings
@@ -271,7 +327,13 @@ class Session:
             "context_tokens": repl.last_context_tokens,
             "context_window": settings.window_for(s.model),
             "attachments": list(self.attachment_names),
-            "usage": {"summary": usage.summary()},
+            # the windows show the summary; a program books the numbers, a turn fully priced when unpriced held across it
+            "usage": {
+                "summary": usage.summary(),
+                "cost": usage.cost,
+                "unpriced": usage.unpriced,
+                "memory": memory.activity(),
+            },
             "jobs": self.job_list(),
         }
 
@@ -324,7 +386,7 @@ class Session:
         self.channel.emit("result", id=message.get("id"), ok=False, data=text.removeprefix("error: "))
 
     def render_stream(self, original):
-        """Tags each stream event so dim text knows its source, and announces saved images."""
+        """Tags each stream event so dim text knows its source, and announces each tool call as it starts and each saved image."""
 
         def render(stream, ctx):
             announced = 0
@@ -333,6 +395,8 @@ class Session:
                 nonlocal announced
                 for event in stream:
                     self.event_type = getattr(event, "type", "")
+                    if self.event_type == "response.output_item.added":
+                        self._announce_tool(event.item, ctx.settings)
                     yield event
                     announced = self._announce_images(ctx, announced)
 
@@ -343,6 +407,11 @@ class Session:
                 self._announce_images(ctx, announced)
 
         return render
+
+    def _announce_tool(self, item, session_settings: settings.Settings) -> None:
+        started = toolkit.call_kind(item, session_settings)
+        if started is not None:
+            self.channel.emit("tool", name=started[0], kind=started[1])
 
     def _announce_images(self, ctx, announced: int) -> int:
         for path in ctx.saved_images[announced:]:
@@ -370,17 +439,30 @@ class Session:
         return run
 
     def guard(self, original):
-        """A step of the turn loop that a closed GUI refuses, ending the turn as Ctrl+C would."""
+        """A step of the turn loop that a closed client or an interrupted turn refuses, ending the turn as Ctrl+C would."""
 
         def run(*args, **kwargs):
-            if self.closing:
+            # an interrupt ends a turn; a slash command that builds a request, /tokens, runs on
+            if self.closing or (self._stopped and self._armed):
                 raise KeyboardInterrupt
             return original(*args, **kwargs)
 
         return run
 
+    def interruptible(self, original):
+        """A step the client's interrupt may end with a SIGINT, called only where the REPL handles Ctrl+C: the turn and the compaction after it."""
+
+        def run(*args, **kwargs):
+            try:
+                self._armed = True
+                return original(*args, **kwargs)
+            finally:
+                self._armed = False
+
+        return run
+
     def unless_closing(self, original):
-        """A step between turns, skipped once the GUI has closed."""
+        """A step between turns, skipped once the client has closed."""
 
         def run(*args, **kwargs):
             if not self.closing:
@@ -457,8 +539,8 @@ class Session:
         return init
 
     def bind(self) -> None:
-        """Points minx's output, gates, and REPL input at the GUI."""
-        ui.set_color(False)  # replies arrive as raw markdown; the GUI renders them
+        """Points minx's output, gates, REPL input and client tools at the client."""
+        ui.set_color(False)  # replies arrive as raw markdown; the client renders them
         for kind in ("status", "info", "plain", "warn", "error"):
             setattr(ui, kind, functools.partial(self.out, kind))
         ui._line = functools.partial(self.out, "line")
@@ -477,7 +559,9 @@ class Session:
         executors._run_live = self.run_live(executors._run_live)
         engine.build_request = self.guard(engine.build_request)
         executors._execute = self.guard(executors._execute)
-        engine.maybe_auto_compact = self.unless_closing(engine.maybe_auto_compact)
+        engine.run_turn = self.interruptible(engine.run_turn)
+        engine.maybe_auto_compact = self.interruptible(self.unless_closing(engine.maybe_auto_compact))
+        clienttools.ask = self.ask
         cli.parse_args = self.parse_args(cli.parse_args)
         cli.banner = self.banner(cli.banner)
         cli._init_readline = self.init_readline(cli._init_readline)
@@ -487,7 +571,7 @@ class Session:
 
 
 def hello() -> dict:
-    """The vocabularies and defaults the GUI builds its controls from."""
+    """The vocabularies and defaults a window builds its controls from, the first event every client gets."""
     return {
         "minx_version": MINX_VERSION,
         "default_model": settings.DEFAULT_MODEL,
@@ -516,17 +600,34 @@ def hello() -> dict:
 
 
 def main() -> None:
-    """argv: request fd, event fd, then minx's own switches."""
+    """The windows' launch; argv: request fd, event fd, then minx's own switches."""
     request_fd, event_fd = int(sys.argv[1]), int(sys.argv[2])
     for fd in (request_fd, event_fd):
         os.set_inheritable(fd, False)
+    _run(request_fd, event_fd, sys.argv[3:])
+
+
+def serve(argv: list[str]) -> None:
+    """minx --bridge: requests on stdin and events on stdout, each moved to a descriptor of its own so nothing else reads or prints there."""
+    request_fd, event_fd = os.dup(sys.stdin.fileno()), os.dup(sys.stdout.fileno())
+    # whatever minx or a library prints, to sys.stdout or straight to fd 1, lands on stderr
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    sys.stdout = sys.stderr
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, sys.stdin.fileno())
+    os.close(null)
+    _run(request_fd, event_fd, argv)
+
+
+def _run(request_fd: int, event_fd: int, argv: list[str]) -> None:
     channel = Channel(event_fd)
     session = Session(channel)
     session.inbox = Inbox(request_fd, session)
     channel.emit("hello", **hello())
     session.bind()
+    signal.signal(signal.SIGINT, session.on_sigint)
     session.inbox.start()
     try:
-        cli.main(sys.argv[3:])
+        cli.main(argv)
     except KeyboardInterrupt:
         sys.exit(executors.SIGINT_EXIT)

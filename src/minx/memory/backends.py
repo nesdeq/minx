@@ -68,6 +68,8 @@ class Mem0Memory:
                 f"mem0 could not be imported ({type(exc).__name__}: {exc}); ./install.sh rebuilds the venv"
             ) from exc
         self.user_id = user_id or getpass.getuser()
+        # mem0's operations that call OpenAI, each counted as it is handed over, the warmup search below among them
+        self.searches = self.saves = self.extractions = 0
         # embedded Qdrant has no payload indexes; mem0 says so on every open
         warnings.filterwarnings(
             "ignore", message="Payload indexes have no effect in the local Qdrant"
@@ -102,6 +104,7 @@ class Mem0Memory:
                 os.environ["OPENROUTER_API_KEY"] = rerouting
         try:
             # eager: spaCy, fastembed and the collection load here, not mid-turn
+            self.searches += 1
             self.mem.search("warmup", filters={"user_id": self.user_id}, top_k=1)
             self._check_capabilities()
         except BaseException:
@@ -179,6 +182,7 @@ class Mem0Memory:
         # read before the add, so the new entry cannot be among what it replaces
         outdated = [m["id"] for m in self._all() if needle in _fold(m.get("memory") or "")] if needle else []
         # infer=False: the fact is already distilled; store it verbatim.
+        self.saves += 1
         self.mem.add(
             text,
             user_id=self.user_id,
@@ -223,6 +227,7 @@ class Mem0Memory:
         kwargs: dict = {"filters": {"user_id": self.user_id}}
         if max_results is not None and max_results > 0:
             kwargs["top_k"] = max_results
+        self.searches += 1
         found = self.mem.search(query, **kwargs)
         return [self._format(m) for m in found.get("results", [])]
 
@@ -256,6 +261,7 @@ class Mem0Memory:
 
     def auto_add(self, user_text: str, assistant_text: str) -> None:
         # infer=True: mem0 extracts under _EXTRACTION_RULES, auto brands it unverified
+        self.extractions += 1
         self.mem.add(
             [
                 {"role": "user", "content": user_text},

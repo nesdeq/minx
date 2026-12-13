@@ -72,6 +72,24 @@ def test_usage_counts_round_trips_without_usage_blocks():
     assert tally.calls == 1  # the round trip happened and is counted
     assert tally.web_calls == 1 and tally.images == 2
     assert tally.cost_complete is False  # its tokens are unknown: estimate partial
+    assert tally.unpriced == 1
+
+
+def test_unpriced_calls_are_counted_so_a_client_can_tell_a_turn_was_priced_whole():
+    from minx.core.conversation import SessionUsage
+
+    usage = SimpleNamespace(
+        input_tokens=1_000, output_tokens=100,
+        input_tokens_details=SimpleNamespace(cached_tokens=0),
+        output_tokens_details=SimpleNamespace(reasoning_tokens=0),
+    )
+    tally = SessionUsage()
+    tally.add(usage, "gpt-5.1", 0, 0)
+    assert (tally.unpriced, tally.cost_complete) == (0, True)
+    tally.add(usage, "mystery-model", 0, 0)  # no price entry
+    tally.add(usage, "gpt-5.1", 0, 0, "flex")  # a tier the tables do not hold
+    tally.add(None, "gpt-5.1", 0, 0)
+    assert (tally.calls, tally.unpriced, tally.cost_complete) == (4, 3, False)
 
 
 def test_usage_from_another_service_tier_counts_tokens_but_not_cost():

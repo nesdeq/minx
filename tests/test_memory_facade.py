@@ -445,6 +445,18 @@ def test_backend_access_is_serialized(monkeypatch):
     assert all(concurrent)  # never two inside the backend at once
 
 
+def test_activity_reads_the_stores_counts_and_the_models_it_is_configured_with(monkeypatch):
+    from minx.memory.backends import EMBEDDING_MODEL, LLM_CONFIG
+
+    fake = _FakeBackend()
+    fake.searches, fake.saves, fake.extractions = 3, 2, 1
+    monkeypatch.setattr(memory, "_backend", fake)
+    models = {"llm_model": LLM_CONFIG["model"], "embedding_model": EMBEDDING_MODEL}
+    assert memory.activity() == {"searches": 3, "saves": 2, "extractions": 1, **models}
+    monkeypatch.setattr(memory, "_backend", None)
+    assert memory.activity() == {"searches": 0, "saves": 0, "extractions": 0, **models}
+
+
 def test_the_search_schema_says_an_empty_query_has_no_cap_by_default():
     # Mem0Memory.recent returns every entry when max_results is null, so the description must not promise a default
     search_def = next(t for t in memory.TOOL_DEFINITIONS if t["name"] == "search_memory")

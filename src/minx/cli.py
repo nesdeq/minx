@@ -53,7 +53,10 @@ from minx.settings import (
     output_root,
     output_tokens,
 )
-from minx.tools import builtin_tools, executors, jobs, usertools
+from minx.tools import builtin_tools, clienttools, executors, jobs, usertools
+
+# the functions group's tools, which --function offers or withholds one by one
+_FUNCTIONS = tuple(definition["name"] for definition in builtin_tools.FUNCTION_DEFINITIONS)
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -68,10 +71,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--version", action="version", version=f"minx {__version__}")
     p.add_argument("--cli", action="store_true",
                    help="run in this terminal instead of opening this platform's window")
+    p.add_argument("--bridge", action="store_true",
+                   help="serve a program instead: requests on stdin and events on stdout, one JSON "
+                        "object per line; everything else minx prints goes to stderr")
     p.add_argument("--model", help=f"model id (default {DEFAULT_MODEL})")
     p.add_argument("--prompt", help="one-shot prompt: run a single turn and exit")
     p.add_argument("--system",
                    help='replace the default system instructions; for a file, pass "$(cat path)"')
+    p.add_argument("--memory-instructions", metavar="TEXT",
+                   help='replace the memory policy appended to the instructions, verbatim; "" drops it')
     p.add_argument("--effort", choices=EFFORTS, help="reasoning effort")
     p.add_argument("--verbosity", choices=VERBOSITIES, help="text verbosity")
     p.add_argument("--summary", choices=SUMMARIES, help="reasoning summary style")
@@ -82,6 +90,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--auto-compact", type=float, metavar="FRACTION",
                    help="compact history past this fraction of the "
                         f"context window (default {Settings.auto_compact_threshold:g}; 0 disables)")
+    p.add_argument("--auto-compact-tokens", type=int, metavar="TOKENS",
+                   help="compact history past this many tokens instead of the fraction of the window")
     p.add_argument("--temperature", type=float, help="only sent at effort none")
     p.add_argument("--top-p", type=float, help="only sent at effort none")
     p.add_argument("--max-output-tokens", type=int, help=f"at least {MIN_OUTPUT_TOKENS}, the API's floor")
@@ -92,6 +102,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--tool", action="append", metavar="GROUP[=on|off]",
                    help="turn a tool group on (bare) or off (repeatable, last one wins): "
                         + ", ".join(TOOL_KEYS))
+    p.add_argument("--function", action="append", metavar="NAME[=on|off]",
+                   help="offer (bare) or withhold one tool of the functions group (repeatable, "
+                        "last one wins): " + ", ".join(_FUNCTIONS))
+    p.add_argument("--client-tools", metavar="JSON",
+                   help="the --bridge client's own strict function tools, a JSON array; it answers "
+                        "their calls; for a file, pass \"$(cat path)\"")
     p.add_argument(
         "--mcp",
         action="append",
@@ -131,13 +147,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def _parse_tool(spec: str) -> tuple[str, bool]:
-    """One --tool spec: "shell" turns the group on, "shell=off" turns it off."""
+def _toggle(spec: str, flag: str, keys: tuple[str, ...]) -> tuple[str, bool]:
+    """One --tool or --function spec: "shell" turns it on, "shell=off" turns it off."""
     key, _, state = spec.partition("=")
-    if key not in TOOL_KEYS:
-        raise ValueError(f"--tool expects one of {', '.join(TOOL_KEYS)}, got {key!r}")
+    if key not in keys:
+        raise ValueError(f"{flag} expects one of {', '.join(keys)}, got {key!r}")
     if state and state not in ("on", "off"):
-        raise ValueError(f"--tool {key} expects on or off, got {state!r}")
+        raise ValueError(f"{flag} {key} expects on or off, got {state!r}")
     return key, state != "off"
 
 
@@ -187,6 +203,8 @@ def build_settings(args: argparse.Namespace, base: Settings | None = None) -> Se
         s.model = args.model
     if _given(args.system, "--system"):
         s.instructions = args.system
+    if args.memory_instructions is not None:
+        s.memory_instructions = args.memory_instructions  # "" too: an empty policy is a choice here, not a slip
     if args.effort:
         s.effort = args.effort
     if args.verbosity:
@@ -199,6 +217,10 @@ def build_settings(args: argparse.Namespace, base: Settings | None = None) -> Se
         s.stall_notice_seconds = bounded_float(args.stall_notice, *STALL_NOTICE_RANGE, "--stall-notice")
     if args.auto_compact is not None:
         s.auto_compact_threshold = bounded_float(args.auto_compact, *AUTO_COMPACT_RANGE, "--auto-compact")
+    if args.auto_compact_tokens is not None:
+        if args.auto_compact_tokens < 1:
+            raise ValueError("--auto-compact-tokens must be a whole number of at least 1")
+        s.auto_compact_tokens = args.auto_compact_tokens
     if args.temperature is not None:
         s.temperature = bounded_float(args.temperature, *TEMPERATURE_RANGE, "--temperature")
     if args.top_p is not None:
@@ -214,11 +236,21 @@ def build_settings(args: argparse.Namespace, base: Settings | None = None) -> Se
     if args.no_parallel_tools:
         s.parallel_tool_calls = False
     for spec in args.tool or []:
-        key, on = _parse_tool(spec)
+        key, on = _toggle(spec, "--tool", TOOL_KEYS)
         if on:
             s.enable_tool(key)  # displaces an API-rival group; the last spec wins
         else:
             s.enabled_tools.discard(key)
+    for spec in args.function or []:
+        name, on = _toggle(spec, "--function", _FUNCTIONS)
+        if on:
+            s.disabled_functions.discard(name)
+        else:
+            s.disabled_functions.add(name)
+    if args.client_tools is not None:
+        if not args.bridge:
+            raise ValueError("--client-tools needs --bridge, whose client answers them")
+        s.client_tools = clienttools.parse(args.client_tools)
     for spec in args.mcp or []:
         server = _parse_mcp(spec)
         if s.add_mcp_server(server):
@@ -403,7 +435,7 @@ def _session(args: argparse.Namespace, memory_dir: Path) -> None:
         settings.memory_digest = memory.digest()
         builtin_tools.configure(settings.out_dir)  # scripts run there; relative paths resolve there
         if settings.usertools:
-            usertools.configure(settings.memory_dir / "tools")
+            usertools.configure(settings.memory_dir / "tools", clienttools.names(settings))
 
         repl = engine.Repl(
             client, settings, conversation.StatelessState(), conversation.SessionUsage(), saved=store

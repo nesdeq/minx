@@ -19,7 +19,7 @@ def harness(tmp_path, monkeypatch):
     """Neutralises everything main() reaches outside the process."""
     monkeypatch.setenv("HOME", str(tmp_path))
     seen = SimpleNamespace(
-        turns=[], flushes=0, listeners=[], loops=0, tools_dir=None, workdir=None, configured=[]
+        turns=[], flushes=0, listeners=[], loops=0, tools_dir=None, held=None, workdir=None, configured=[]
     )
 
     client = SimpleNamespace(models=SimpleNamespace(retrieve=lambda model: None))
@@ -34,7 +34,10 @@ def harness(tmp_path, monkeypatch):
         cli.engine, "run_turn", lambda repl, items: seen.turns.append((repl, items)) or True
     )
 
-    monkeypatch.setattr(cli.usertools, "configure", lambda directory: setattr(seen, "tools_dir", directory))
+    def configure_usertools(directory, held):
+        seen.tools_dir, seen.held = directory, held
+
+    monkeypatch.setattr(cli.usertools, "configure", configure_usertools)
     monkeypatch.setattr(
         cli.builtin_tools, "configure", lambda workdir: setattr(seen, "workdir", workdir)
     )
@@ -118,7 +121,7 @@ def test_an_empty_prompt_is_a_usage_error(harness):
 
 
 def test_startup_crashing_after_memory_still_flushes_it(harness, monkeypatch):
-    def boom(directory):
+    def boom(directory, held):
         raise OSError("tools dir unreadable")
 
     monkeypatch.setattr(cli.usertools, "configure", boom)
@@ -198,6 +201,18 @@ def test_tools_run_in_the_sessions_output_folder(harness, tmp_path):
 def test_no_usertools_skips_the_registry_entirely(harness):
     cli.main(["--no-usertools", "--prompt", "hi"])
     assert harness.tools_dir is None
+
+
+def test_the_client_tools_names_are_held_from_user_tools(harness):
+    # a user tool by a client tool's name would ride tools[] beside it, and its calls could reach only one of the two
+    perform = {
+        "type": "function", "name": "perform", "description": "Act.", "strict": True,
+        "parameters": {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+    }
+    cli.main(["--bridge", "--client-tools", json.dumps([perform]), "--prompt", "hi"])
+    assert harness.held == frozenset({"perform"})
+    cli.main(["--prompt", "hi"])
+    assert harness.held == frozenset()
 
 
 def test_yes_alone_leaves_tool_creation_gated_and_auto_opens_it(harness, monkeypatch):

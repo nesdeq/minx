@@ -65,7 +65,11 @@ class SessionUsage:
         self.web_calls = 0
         self.images = 0
         self.cost = 0.0
-        self.cost_complete = True  # False once a call's cost is unknown: no usage block, or a model or tier the tables do not price
+        self.unpriced = 0  # calls whose cost is unknown: no usage block, or a model or tier the tables do not price
+
+    @property
+    def cost_complete(self) -> bool:
+        return self.unpriced == 0
 
     def add(self, usage, model: str, web_calls: int, images: int, service_tier: str | None = None) -> None:
         self.calls += 1
@@ -73,7 +77,7 @@ class SessionUsage:
         self.images += images
         if usage is None:
             # a round trip without a usage block: totals and cost are partial
-            self.cost_complete = False
+            self.unpriced += 1
             return
         self.input_tokens += usage.input_tokens
         self.cached_tokens += getattr(usage.input_tokens_details, "cached_tokens", 0) or 0
@@ -83,7 +87,7 @@ class SessionUsage:
         )
         cost = turn_cost(usage, model, web_calls, service_tier)
         if cost is None:
-            self.cost_complete = False
+            self.unpriced += 1
         else:
             self.cost += cost
 

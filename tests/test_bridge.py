@@ -13,7 +13,7 @@ import pytest
 
 from minx import bridge, cli, commands, memory, settings, ui
 from minx.core import conversation, engine, events
-from minx.tools import builtin_tools, executors, jobs
+from minx.tools import builtin_tools, clienttools, executors, jobs
 
 # every name bind() writes, by module: restore_minx puts each back, and a tripwire test holds bind() to this list
 BOUND = {
@@ -24,7 +24,8 @@ BOUND = {
     ),
     events: ("render_stream",),
     executors: ("_run_live", "_execute"),
-    engine: ("build_request", "maybe_auto_compact"),
+    engine: ("build_request", "run_turn", "maybe_auto_compact"),
+    clienttools: ("ask",),
     cli: ("parse_args", "banner", "_init_readline", "input"),
 }
 RLO = chr(0x202E)
@@ -299,8 +300,10 @@ def test_the_snapshot_is_plain_json_without_secrets(session):
     assert state["enabled_tools"] == [
         key for key in settings.TOOL_KEYS if key in settings.DEFAULT_ENABLED and key != "shell"
     ] + ["code_interpreter"]
-    # the windows show the summary alone; the counters behind it stay in minx
-    assert state["usage"] == {"summary": session.repl.usage.summary()}
+    # the windows show the summary; a program books the numbers behind it
+    assert state["usage"] == {
+        "summary": session.repl.usage.summary(), "cost": 0.0, "unpriced": 0, "memory": memory.activity(),
+    }
     assert "priced" not in state
     assert state["context_window"] == settings.window_for(settings.DEFAULT_MODEL)
     assert state["jobs"] == []
@@ -602,21 +605,24 @@ def test_an_interrupt_as_the_block_returns_still_leaves_sigint_unblocked(monkeyp
     assert not blocked
 
 
-def test_the_inbox_routes_requests_and_ends_both_queues(monkeypatch):
+def test_the_inbox_routes_requests_and_ends_every_queue(monkeypatch):
     read_end, write_end = os.pipe()
     session = bridge.Session(Recorder())
     inbox = bridge.Inbox(read_end, session)
     served = threading.Event()
     seen: list[dict] = []
+    interrupts: list[dict] = []
 
     def serve(message):
         seen.append(message)
         served.set()
 
     monkeypatch.setattr(session, "answer_query", serve)
+    monkeypatch.setattr(session, "interrupt", interrupts.append)
     os.write(write_end, (
         b'{"op":"line","id":1,"text":"x"}\nnot json\n[1]\n'
         b'{"op":"answer","id":2,"value":"yes"}\n{"op":"query","id":3,"name":"jobs"}\n{"op":"other"}\n'
+        b'{"op":"result","id":4,"output":"done"}\n{"op":"interrupt","id":1}\n'
     ))
     os.close(write_end)
     inbox._run()
@@ -625,7 +631,10 @@ def test_the_inbox_routes_requests_and_ends_both_queues(monkeypatch):
     assert inbox.lines.get_nowait() is bridge._EOF
     assert inbox.answers.get_nowait()["id"] == 2
     assert inbox.answers.get_nowait() is bridge._EOF
+    assert inbox.results.get_nowait() == {"op": "result", "id": 4, "output": "done"}
+    assert inbox.results.get_nowait() is bridge._EOF
     assert seen == [{"op": "query", "id": 3, "name": "jobs"}]
+    assert interrupts == [{"op": "interrupt", "id": 1}]  # served on arrival, as the main thread may be busy
     assert session.closing
 
 
@@ -681,7 +690,8 @@ def test_a_request_that_breaks_its_reader_is_skipped_and_the_end_still_arrives(c
 def test_the_turn_guards_pass_through_until_the_gui_closes(session):
     assert engine.build_request.__qualname__ == "Session.guard.<locals>.run"
     assert executors._execute.__qualname__ == "Session.guard.<locals>.run"
-    assert engine.maybe_auto_compact.__qualname__ == "Session.unless_closing.<locals>.run"
+    assert engine.run_turn.__qualname__ == "Session.interruptible.<locals>.run"
+    assert engine.maybe_auto_compact.__qualname__ == "Session.interruptible.<locals>.run"
     seen: list = []
     guarded = session.guard(lambda *args, **kwargs: seen.append((args, kwargs)) or "built")
     skipped = session.unless_closing(lambda *args: seen.append(args))
@@ -777,8 +787,14 @@ def test_main_says_hello_binds_and_runs_minx(restore_minx, monkeypatch):
 
     monkeypatch.setattr(cli, "main", fake_main)
     monkeypatch.setattr(sys, "argv", ["-c", str(request_r), str(event_w), "--effort", "low"])
-    with pytest.raises(SystemExit) as exited:
-        bridge.main()
+    previous = signal.getsignal(signal.SIGINT)
+    try:
+        with pytest.raises(SystemExit) as exited:
+            bridge.main()
+        installed = signal.getsignal(signal.SIGINT)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    assert getattr(installed, "__func__", None) is bridge.Session.on_sigint
     assert exited.value.code == executors.SIGINT_EXIT == 128 + signal.SIGINT
     assert seen == [["--effort", "low"]]
     assert not os.get_inheritable(event_w)
@@ -787,3 +803,132 @@ def test_main_says_hello_binds_and_runs_minx(restore_minx, monkeypatch):
         received = [json.loads(line) for line in stream]
     assert received[0]["ev"] == "hello"
     assert received[1] == {"ev": "out", "kind": "status", "text": "bound"}
+
+
+PERFORM = {
+    "type": "function", "name": "perform", "description": "Act.", "strict": True,
+    "parameters": {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+}
+
+
+def test_a_tool_call_is_announced_with_its_family_as_it_starts(session):
+    ctx = events.StreamContext(settings.Settings(stall_notice_seconds=0, client_tools=[PERFORM]))
+    items = [
+        types.SimpleNamespace(type="message"),
+        types.SimpleNamespace(type="function_call", name="perform"),
+        types.SimpleNamespace(type="web_search_call"),
+    ]
+    events.render_stream([types.SimpleNamespace(type="response.output_item.added", item=item) for item in items], ctx)
+    assert session.channel.of("tool") == [{"name": "perform", "kind": "client"}, {"name": "web_search", "kind": "hosted"}]
+    # the typed event stands beside the status line the windows show, never in its place
+    assert "function call: perform" in [f["text"] for f in session.channel.of("out")]
+
+
+def test_a_client_tool_call_waits_for_the_result_with_its_own_id(session):
+    session.inbox.results.put({"op": "result", "id": 99, "output": "for another call"})
+    session.inbox.results.put({"op": "result", "id": 1, "output": [{"type": "input_text", "text": "done"}]})
+    assert clienttools.ask("perform", {"move": "wave"}) == [{"type": "input_text", "text": "done"}]
+    assert session.channel.of("call") == [{"id": 1, "name": "perform", "arguments": {"move": "wave"}}]
+    session.inbox.results.put(bridge._EOF)
+    with pytest.raises(KeyboardInterrupt):  # a client gone ends the turn as Ctrl+C would
+        clienttools.ask("perform", {})
+    assert session.channel.of("call")[-1]["id"] == 2
+
+
+def test_an_interrupt_names_the_running_request_or_does_nothing(session, monkeypatch):
+    sent: list[tuple[int, int]] = []
+    monkeypatch.setattr(signal, "pthread_kill", lambda thread, sig: sent.append((thread, sig)))
+    session.interrupt({"op": "interrupt", "id": 1})  # nothing runs yet
+    session._begin(1)
+    session._armed = True
+    session.interrupt({"op": "interrupt", "id": 2})  # another request
+    session.interrupt({"op": "interrupt", "id": None})
+    session.interrupt({"op": "interrupt"})
+    assert not session._stopped and sent == []
+    session.interrupt({"op": "interrupt", "id": 1})
+    session.interrupt({"op": "interrupt", "id": 1})  # a second would land where the first is being handled
+    assert session._stopped
+    assert sent == [(threading.main_thread().ident, signal.SIGINT)]
+
+
+def test_an_interrupt_before_the_turn_starts_ends_it_at_its_first_step(session, monkeypatch):
+    sent: list[int] = []
+    monkeypatch.setattr(signal, "pthread_kill", lambda thread, sig: sent.append(sig))
+    session._begin(3)
+    session.interrupt({"op": "interrupt", "id": 3})
+    assert sent == []  # outside a turn step a SIGINT would land where nothing handles it
+    assert engine.build_request(settings.Settings(), [])["store"] is False  # a slash command's request, /tokens, runs on
+    session._armed = True  # the turn starts
+    for guarded in (lambda: engine.build_request(settings.Settings(), []), lambda: executors._execute(FakeCall(), settings.Settings())):
+        with pytest.raises(KeyboardInterrupt):
+            guarded()
+    session._begin(4)  # the next request starts clean
+    assert engine.build_request(settings.Settings(), [])["store"] is False
+
+
+def test_a_signalled_interrupt_lands_only_inside_its_own_turn_step(session):
+    session._begin(5)
+    with pytest.raises(KeyboardInterrupt):
+        session.on_sigint(signal.SIGINT, None)  # Ctrl+C or a window's Stop, as ever
+    session._signalled, session._armed = 5, False
+    session.on_sigint(signal.SIGINT, None)  # its step ended before it landed: dropped, so no second idle follows
+    assert session._signalled is None
+    session._signalled, session._armed = 5, True
+    with pytest.raises(KeyboardInterrupt):
+        session.on_sigint(signal.SIGINT, None)
+    session._begin(6)
+    session._signalled = 5
+    session.on_sigint(signal.SIGINT, None)  # one still in flight never ends the next request's turn
+    assert session._signalled is None
+
+
+def test_an_interrupt_breaks_a_blocked_turn_with_one_idle_and_the_repl_alive(restore_minx, monkeypatch):
+    reached = threading.Event()
+
+    def blocked_turn(_repl, _items):
+        reached.set()
+        if not threading.Event().wait(WAIT_SECONDS):  # a stream read with nothing arriving
+            raise AssertionError("the interrupt never broke the wait")
+
+    monkeypatch.setattr(engine, "run_turn", blocked_turn)
+    monkeypatch.setattr(engine, "maybe_auto_compact", lambda _repl: None)
+    session = bridge.Session(Recorder())
+    session.inbox = bridge.Inbox(-1, session)
+    session.bind()
+    session.repl = make_repl()
+
+    def client():
+        if reached.wait(WAIT_SECONDS):
+            session.interrupt({"op": "interrupt", "id": 1})
+
+    previous = signal.signal(signal.SIGINT, session.on_sigint)
+    talker = threading.Thread(target=client, daemon=True)
+    talker.start()
+    session.inbox.lines.put({"op": "line", "id": 1, "text": "wave"})
+    session.inbox.lines.put({"op": "line", "id": 2, "text": "/exit"})
+    try:
+        cli._repl_loop(session.repl)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    talker.join(WAIT_SECONDS)
+    assert [f["id"] for f in session.channel.of("idle")] == [None, 1]
+    assert "turn interrupted" in [f["text"] for f in session.channel.of("out")]
+    assert session.channel.of("busy") == [{"id": 1}, {"id": 2}]
+
+
+def test_the_idle_usage_carries_the_cost_the_unpriced_calls_and_memorys_calls(session, monkeypatch):
+    session.repl = make_repl()
+    usage = session.repl.usage
+    priced = types.SimpleNamespace(
+        input_tokens=1_000, output_tokens=100,
+        input_tokens_details=types.SimpleNamespace(cached_tokens=0),
+        output_tokens_details=types.SimpleNamespace(reasoning_tokens=0),
+    )
+    usage.add(priced, settings.DEFAULT_MODEL, 0, 0)
+    usage.add(None, settings.DEFAULT_MODEL, 0, 0)
+    monkeypatch.setattr(memory, "_backend", types.SimpleNamespace(user_id="u1", searches=2, saves=1, extractions=3))
+    state = json.loads(json.dumps(session.snapshot()))
+    assert state["usage"]["cost"] == usage.cost > 0  # every digit, where the summary keeps four places
+    assert state["usage"]["unpriced"] == 1
+    assert state["usage"]["memory"] == memory.activity()
+    assert (state["usage"]["memory"]["searches"], state["usage"]["memory"]["extractions"]) == (2, 3)

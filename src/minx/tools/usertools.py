@@ -66,9 +66,11 @@ CREATE_TOOL_DEFINITION: dict = {
 # appended to the instructions while user tools are on
 INSTRUCTIONS = f" When a reusable capability is missing, build it with {CREATE_TOOL_DEFINITION['name']}."
 
-# the API's own rule, verified live: ^[a-zA-Z0-9_-]+$ up to 128; the file <name>.py makes NAME_MAX the other bound
-_NAME_CHARSET = re.compile(r"[a-z][a-z0-9_]*")
+# the API's own rule, verified live: ^[a-zA-Z0-9_-]+$ up to 128
+API_FUNCTION_NAME = re.compile(r"[a-zA-Z0-9_-]+")
 API_FUNCTION_NAME_MAX = 128
+# a user tool's name inside that rule; its file <name>.py makes NAME_MAX the other bound
+_NAME_CHARSET = re.compile(r"[a-z][a-z0-9_]*")
 
 # Feeds the tool file path as argv and the call arguments as JSON on stdin, every stream in UTF-8 as the parent reads and writes them.
 _RUNNER = (
@@ -83,9 +85,11 @@ _RUNNER = (
 
 _dir: Path | None = None
 _registry: dict[str, tuple[dict, Path]] = {}
+_held: frozenset[str] = frozenset()  # the names the bridge's client declared tools under
 
 
-def _reserved_names() -> set[str]:
+def builtin_names() -> set[str]:
+    """Every name minx's own tools take, which neither a user tool nor a client tool may."""
     return set(builtin_tools.function_names()) | {
         CREATE_TOOL_DEFINITION["name"],
         builtin_tools.PYTHON_TOOL_DEFINITION["name"],
@@ -99,12 +103,14 @@ def _name_limit() -> int:
 
 
 def _name_problem(name: object) -> str | None:
-    """Why a tool name is unusable, or None: the API's charset and length, the file name limit, the built-ins it may not shadow."""
+    """Why a tool name is unusable, or None: the API's charset and length, the file name limit, the built-ins and client tools it may not shadow."""
     limit = _name_limit()
     if not isinstance(name, str) or not _NAME_CHARSET.fullmatch(name) or len(name) > limit:
         return f"name must match [a-z][a-z0-9_]* and be at most {limit} characters"
-    if name in _reserved_names():
+    if name in builtin_names():
         return f"{name!r} collides with a built-in tool"
+    if name in _held:
+        return f"{name!r} is a tool the bridge's client declared"
     return None
 
 
@@ -115,6 +121,11 @@ def _definition_problem(definition: dict, stem: str) -> str | None:
         return problem
     if definition["name"] != stem:
         return f"name {definition['name']!r} does not match its file"
+    return strict_problem(definition)
+
+
+def strict_problem(definition: dict) -> str | None:
+    """Why a definition is not a strict function tool in the form the API takes as sent, or None."""
     if definition.get("type") != "function" or definition.get("strict") is not True:
         return "not a strict function tool"
     if not isinstance(definition.get("description"), str):
@@ -128,7 +139,7 @@ def _definition_problem(definition: dict, stem: str) -> str | None:
     except (ValueError, RecursionError) as exc:
         return f"invalid parameters: {exc}"
     if fixed != schema:
-        return "parameters are not in the strict form create_tool writes"
+        return "parameters are not in strict form: every object closed, every property required"
     problem = _json_problem(schema)
     if problem is not None:
         return f"invalid parameters: {problem}"
@@ -146,10 +157,11 @@ def _json_problem(schema: dict) -> str | None:
     return None
 
 
-def configure(directory: Path) -> None:
-    """Loads every persisted tool that passes create_tool's own checks; any other file is skipped with a warning."""
-    global _dir
+def configure(directory: Path, held: frozenset[str] = frozenset()) -> None:
+    """Loads every persisted tool that passes create_tool's own checks, held naming the client's tools; any other file is skipped with a warning."""
+    global _dir, _held
     _dir = directory
+    _held = held
     _dir.mkdir(parents=True, exist_ok=True)
     _registry.clear()
     for path in sorted(_dir.glob("*.py")):

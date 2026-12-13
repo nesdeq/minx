@@ -6,7 +6,12 @@ import threading
 from collections.abc import Callable
 
 from minx import ui
-from minx.memory.backends import Mem0Memory, MemoryBackendError
+from minx.memory.backends import (
+    EMBEDDING_MODEL,
+    LLM_CONFIG,
+    Mem0Memory,
+    MemoryBackendError,
+)
 
 __all__ = [
     "HANDLERS",
@@ -16,6 +21,7 @@ __all__ = [
     "TOOL_DEFINITIONS",
     "Mem0Memory",
     "MemoryBackendError",
+    "activity",
     "auto_add",
     "configure",
     "digest",
@@ -71,6 +77,22 @@ def configure(settings) -> None:
 
 def get() -> Mem0Memory | None:
     return _backend
+
+
+def activity() -> dict:
+    """mem0's calls at OpenAI since start, by operation, and the models it makes them with; zeros with no store open."""
+    backend = _backend
+    if backend is None:
+        searches = saves = extractions = 0
+    else:
+        searches, saves, extractions = backend.searches, backend.saves, backend.extractions
+    return {
+        "searches": searches,
+        "saves": saves,
+        "extractions": extractions,
+        "llm_model": LLM_CONFIG["model"],
+        "embedding_model": EMBEDDING_MODEL,
+    }
 
 
 def set_digest_listener(listener: Callable[[str | None], None] | None) -> None:

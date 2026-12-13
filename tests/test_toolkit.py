@@ -53,6 +53,67 @@ def test_registered_user_tools_follow_create_tool_and_take_the_runtimes_callers(
     assert "word_count" not in [t.get("name") for t in toolkit.build_tools(s)]
 
 
+def test_a_withheld_function_leaves_the_rest_of_its_group():
+    s = Settings()
+    s.disabled_functions = {"read_file", "list_dir", "calc"}
+    names = [t.get("name") for t in toolkit.build_tools(s)]
+    assert "get_local_time" in names and "fetch_news" in names and "web_search" in _types(s)
+    assert not {"read_file", "list_dir", "calc"} & set(names)
+
+
+_PERFORM = {
+    "type": "function", "name": "perform", "description": "Act.", "strict": True,
+    "parameters": {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+}
+
+
+def test_client_tools_follow_the_user_tools_without_their_flags():
+    s = Settings()
+    s.client_tools = [{**_PERFORM, "terminal": True}, {**_PERFORM, "name": "look", "ephemeral": True}]
+    tools = toolkit.build_tools(s)
+    names = [t.get("name") for t in tools]
+    assert names[names.index("create_tool") + 1:names.index("create_tool") + 3] == ["perform", "look"]
+    assert tools[names.index("perform")] == _PERFORM
+    s.enable_tool("programmatic_tool_calling")
+    perform = next(t for t in toolkit.build_tools(s) if t.get("name") == "perform")
+    assert perform["allowed_callers"] == ["direct", "programmatic"]  # a program may call the client too
+    assert "allowed_callers" not in s.client_tools[0]
+
+
+def test_every_call_item_is_placed_in_its_family(tmp_path):
+    from types import SimpleNamespace
+
+    definition = {**_PERFORM, "name": "word_count"}
+    (tmp_path / "word_count.py").write_text(usertools.render_tool_file(definition, "def run(args):\n    return ''\n", "created test"))
+    usertools.configure(tmp_path)
+    s = Settings()
+    s.client_tools = [_PERFORM]
+    cases = [
+        (SimpleNamespace(type="function_call", name="get_local_time"), ("get_local_time", "builtin")),
+        (SimpleNamespace(type="function_call", name="fetch_news"), ("fetch_news", "builtin")),
+        (SimpleNamespace(type="function_call", name="create_tool"), ("create_tool", "builtin")),
+        (SimpleNamespace(type="function_call", name="search_memory"), ("search_memory", "memory")),
+        (SimpleNamespace(type="function_call", name="save_memory"), ("save_memory", "memory")),
+        (SimpleNamespace(type="function_call", name="perform"), ("perform", "client")),
+        (SimpleNamespace(type="function_call", name="word_count"), ("word_count", "user")),
+        (SimpleNamespace(type="custom_tool_call", name="run_python"), ("run_python", "builtin")),
+        (SimpleNamespace(type="shell_call"), ("shell", "builtin")),
+        (SimpleNamespace(type="apply_patch_call"), ("apply_patch", "builtin")),
+        (SimpleNamespace(type="web_search_call"), ("web_search", "hosted")),
+        (SimpleNamespace(type="file_search_call"), ("file_search", "hosted")),
+        (SimpleNamespace(type="image_generation_call"), ("image_generation", "hosted")),
+        (SimpleNamespace(type="code_interpreter_call"), ("code_interpreter", "hosted")),
+        (SimpleNamespace(type="mcp_call", name="lookup"), ("lookup", "hosted")),
+        (SimpleNamespace(type="program"), ("programmatic_tool_calling", "hosted")),
+        (SimpleNamespace(type="message"), None),
+        (SimpleNamespace(type="reasoning"), None),
+        (SimpleNamespace(type="mcp_list_tools"), None),
+        (SimpleNamespace(type="mcp_approval_request"), None),
+    ]
+    for item, family in cases:
+        assert toolkit.call_kind(item, s) == family, item.type
+
+
 def test_a_group_turned_off_sends_nothing_of_itself():
     s = Settings()
     s.mcp_servers.append(McpServer(label="saved", url="https://a"))  # a saved server with its group off stays home

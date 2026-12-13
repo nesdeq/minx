@@ -15,6 +15,7 @@ _BINDINGS = (
     (ui, "_dirty"),
     (ui, "_prompt"),
     (usertools, "_dir"),
+    (usertools, "_held"),
     (builtin_tools, "_workdir"),
     (jobs, "_next_id"),
 )

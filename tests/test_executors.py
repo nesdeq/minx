@@ -56,7 +56,7 @@ def test_ephemeral_call_ids_targets_fetch_news_only():
         SimpleNamespace(type="function_call", name="read_file", call_id="c2"),
         SimpleNamespace(type="shell_call", call_id="c3"),  # no .name; must not raise
     ]
-    assert executors.ephemeral_call_ids(work) == {"c1"}
+    assert executors.ephemeral_call_ids(work, Settings()) == {"c1"}
 
 
 def test_execute_unknown_type_raises():

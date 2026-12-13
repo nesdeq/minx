@@ -398,6 +398,7 @@ class Settings:
 
     model: str = DEFAULT_MODEL
     instructions: str = DEFAULT_INSTRUCTIONS
+    memory_instructions: str | None = None  # in place of memory.INSTRUCTIONS when set; "" drops the memory policy
     effort: str | None = "xhigh"  # None omits reasoning{} (model default)
     summary: str = "auto"  # requested only when effort is not "none" and reasoning display is on
     reasoning_context: str | None = None
@@ -411,6 +412,8 @@ class Settings:
     cache_retention: str = "24h"
     cache_key: str = field(default_factory=lambda: f"minx-{uuid.uuid4().hex}")
     enabled_tools: set[str] = field(default_factory=lambda: set(DEFAULT_ENABLED))
+    disabled_functions: set[str] = field(default_factory=set)  # tools of the functions group withheld one by one
+    client_tools: list[dict] = field(default_factory=list)  # declared by a --bridge client, flags included; it answers them
     image: ImageSettings = field(default_factory=ImageSettings)
     mcp_servers: list[McpServer] = field(default_factory=list)
     vector_store_ids: list[str] = field(default_factory=list)
@@ -426,6 +429,7 @@ class Settings:
     auto: bool = False  # answer every gate unasked: background at the shell, yes everywhere else
     stall_notice_seconds: float = 5.0  # 0 disables the notice
     auto_compact_threshold: float = 0.8  # fraction of the context window; 0 disables auto-compaction and overflow recovery
+    auto_compact_tokens: int | None = None  # a bound in tokens in place of the fraction's, which still disables at 0
     memory_dir: Path = field(default_factory=default_memory_dir)
     memory_user: str | None = None  # mem0 user_id; defaults to the OS user
     memory_digest: str | None = None  # loaded at startup; kept fresh by the digest listener
@@ -440,7 +444,7 @@ class Settings:
         notes = []
         if price_for(self.model) is None:
             notes.append("costs will not be estimated (no price data)")
-        if window_for(self.model) is None and self.auto_compact_threshold > 0:
+        if window_for(self.model) is None and self.auto_compact_threshold > 0 and self.auto_compact_tokens is None:
             notes.append("auto-compact is disarmed (no context-window data)")
         return notes
 

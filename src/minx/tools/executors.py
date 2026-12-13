@@ -22,7 +22,7 @@ from minx.controls import TermFilter, terminal_text
 from minx.core import content
 from minx.core.conversation import dump_item
 from minx.settings import Settings
-from minx.tools import apply_patch, builtin_tools, jobs, usertools
+from minx.tools import apply_patch, builtin_tools, clienttools, jobs, usertools
 
 # the call types answered by call_id; an MCP approval request is answered by its own id
 _CALL_TYPES = ("function_call", "custom_tool_call", "shell_call", "apply_patch_call")
@@ -118,11 +118,12 @@ def _standing_yes(settings: Settings) -> bool:
     return settings.yes or settings.auto
 
 
-def ephemeral_call_ids(work: list) -> set[str]:
+def ephemeral_call_ids(work: list, settings: Settings) -> set[str]:
     return {
         item.call_id
         for item in work
-        if item.type == "function_call" and item.name in builtin_tools.EPHEMERAL_TOOLS
+        if item.type == "function_call"
+        and (item.name in builtin_tools.EPHEMERAL_TOOLS or clienttools.flagged(settings, item.name, "ephemeral"))
     }
 
 
@@ -156,8 +157,11 @@ def _execute(item, settings: Settings) -> dict:
 def _function_call(item, settings: Settings) -> dict:
     ui.status(_call_label(item))
     question = builtin_tools.approval(item.name, item.arguments)
+    output: str | list[dict]
     if question is not None and not ui.confirm(question, _standing_yes(settings)):
         output = f"user declined this {item.name} call"
+    elif clienttools.find(settings, item.name) is not None:
+        output = clienttools.dispatch(item.name, item.arguments)
     elif usertools.handles(item.name):
         output = usertools.dispatch(item.name, item.arguments, settings.auto)
     else:

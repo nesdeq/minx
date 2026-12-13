@@ -1,10 +1,10 @@
-"""tools[] and include[] assembly in a fixed order, byte-identical across turns for the prompt cache."""
+"""tools[] and include[] assembly in a fixed order, byte-identical across turns for the prompt cache, and the family each call comes from."""
 
 from __future__ import annotations
 
 from minx import memory
 from minx.settings import Settings
-from minx.tools import builtin_tools, jobs, news, usertools
+from minx.tools import builtin_tools, clienttools, jobs, news, usertools
 
 
 def _program_callable(tool: dict, on: bool) -> dict:
@@ -18,12 +18,17 @@ def build_tools(settings: Settings) -> list[dict]:
     ptc = "programmatic_tool_calling" in on
 
     if "functions" in on:
-        tools.extend(_program_callable(t, ptc) for t in builtin_tools.FUNCTION_DEFINITIONS)
+        tools.extend(
+            _program_callable(t, ptc)
+            for t in builtin_tools.FUNCTION_DEFINITIONS
+            if t["name"] not in settings.disabled_functions
+        )
     # memory is not a tool group; it is always on
     tools.extend(_program_callable(t, ptc) for t in memory.TOOL_DEFINITIONS)
     if settings.usertools:
         tools.append(_program_callable(usertools.CREATE_TOOL_DEFINITION, ptc))
         tools.extend(_program_callable(t, ptc) for t in usertools.definitions())
+    tools.extend(_program_callable(t, ptc) for t in clienttools.definitions(settings))
     if "python" in on:
         tools.append(_program_callable(builtin_tools.PYTHON_TOOL_DEFINITION, ptc))
     if "news" in on:
@@ -114,3 +119,38 @@ def build_include(tools: list[dict]) -> list[str]:
     # stateless store=false threading: reasoning items must round-trip encrypted
     include.append("reasoning.encrypted_content")
     return include
+
+
+# the call items of the tools the API runs itself, by the tool's type in tools[]
+_HOSTED_CALLS = {
+    "web_search_call": "web_search",
+    "file_search_call": "file_search",
+    "image_generation_call": "image_generation",
+    "code_interpreter_call": "code_interpreter",
+    "program": "programmatic_tool_calling",
+}
+# the API-defined tools minx runs on this machine, by the tool's type in tools[]
+_LOCAL_CALLS = {"shell_call": "shell", "apply_patch_call": "apply_patch"}
+
+
+def call_kind(item, settings: Settings) -> tuple[str, str] | None:
+    """The tool an output item calls and its family (builtin, hosted, client, user or memory), or None for an item that calls none."""
+    itype = getattr(item, "type", None)
+    if itype in _HOSTED_CALLS:
+        return _HOSTED_CALLS[itype], "hosted"
+    if itype == "mcp_call":
+        return item.name, "hosted"
+    if itype in _LOCAL_CALLS:
+        return _LOCAL_CALLS[itype], "builtin"
+    if itype == "custom_tool_call":
+        return item.name, "builtin"
+    if itype != "function_call":
+        return None
+    name = item.name
+    if clienttools.find(settings, name) is not None:
+        return name, "client"
+    if name in memory.HANDLERS:
+        return name, "memory"
+    if usertools.handles(name) and name != usertools.CREATE_TOOL_DEFINITION["name"]:
+        return name, "user"
+    return name, "builtin"

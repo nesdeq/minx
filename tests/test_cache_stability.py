@@ -52,6 +52,24 @@ def test_every_request_key_but_the_input_is_identical_across_turns():
     assert json.dumps(r1) == json.dumps(r2)
 
 
+def test_a_clients_launch_keeps_the_prefix_identical_across_turns():
+    s = _full_settings()
+    s.client_tools = [{
+        "type": "function", "name": "perform", "description": "Act.", "strict": True, "terminal": True,
+        "parameters": {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
+    }]
+    s.memory_instructions, s.disabled_functions = " Keep names.", {"calc"}
+    state = StatelessState()
+    pending = [{"role": "user", "content": "hi"}]
+    r1 = engine.build_request(s, state.build_input(pending))
+    state.commit(pending, SimpleNamespace(output=[]))
+    r2 = engine.build_request(s, state.build_input([{"role": "user", "content": "more"}]))
+    r1.pop("input")
+    r2.pop("input")
+    assert json.dumps(r1) == json.dumps(r2)
+    assert engine.instructions(s) == engine.instructions(s)
+
+
 def test_build_tools_is_deterministic():
     s = _full_settings()
     assert json.dumps(toolkit.build_tools(s)) == json.dumps(toolkit.build_tools(s))
