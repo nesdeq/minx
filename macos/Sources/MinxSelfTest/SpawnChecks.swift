@@ -230,6 +230,7 @@ func spawnChecks(_ t: Tester, python: String) {
             ]
             backend = object.__new__(Mem0Memory)
             backend.user_id = "u1"
+            backend.searches = backend.saves = backend.extractions = 0
             backend.mem = SimpleNamespace(
                 vector_store=SimpleNamespace(col_info=lambda: SimpleNamespace(points_count=len(items))),
                 get_all=lambda **_: {"results": list(items)},
