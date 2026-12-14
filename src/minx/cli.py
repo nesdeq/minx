@@ -75,7 +75,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                    help="serve a program instead: requests on stdin and events on stdout, one JSON "
                         "object per line; everything else minx prints goes to stderr")
     p.add_argument("--model", help=f"model id (default {DEFAULT_MODEL})")
-    p.add_argument("--prompt", help="one-shot prompt: run a single turn and exit")
+    p.add_argument("--prompt", help="the first message; under --cli, that one turn runs and minx exits")
     p.add_argument("--system",
                    help='replace the default system instructions; for a file, pass "$(cat path)"')
     p.add_argument("--memory-instructions", metavar="TEXT",

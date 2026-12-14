@@ -108,7 +108,7 @@ src/minx/
     └── layout.py        the sizes chosen for the window
 
 macos/                   the SwiftUI window: a SwiftPM package with no dependencies
-├── Sources/MinxKit/     no UI: the protocol, the minx process, markdown blocks, the terminal filter, the commands
+├── Sources/MinxKit/     no UI: the protocol, the minx process, the transcript its events grow, markdown blocks, the terminal filter, the commands
 ├── Sources/Minx/        the app: session and event routing, chat, composer, settings, dialogs
 ├── Sources/MinxIcon/    the app icon, drawn rather than shipped
 ├── Sources/MinxSelfTest/ the checks, as an executable (XCTest ships with Xcode, which minx does not need)
@@ -146,7 +146,8 @@ Applications folder, `/Applications` first since install.sh puts it there, with
 no shell to inherit one from, and falls back to what install.sh recorded in the
 app's defaults). `MINX_APP` names the app outright; `MINX_APP_DIR` tells
 install.sh where to put it, and an app put anywhere but the two Applications
-folders is written into the launcher as `MINX_APP`. minx runs on Python 3.14
+folders is written into the launcher as `MINX_APP`, where `--uninstall` finds
+it again. minx runs on Python 3.14
 alone (`requires-python`, `.python-version`, install.sh's `PYTHON_SERIES`):
 onnxruntime, under fastembed, has no wheel for a later series. On Linux
 `SYSTEM_PYTHON` names the interpreter install.sh builds the venv on, which must
@@ -166,8 +167,9 @@ before anything else runs, points fd 0 at the null device and fd 1 and
 `sys.stdout` at stderr, so a command minx runs, a library's `print` and a
 write straight to fd 1 all miss the event stream. Section 12 is the protocol
 itself. Neither window
-imports the harness to run it (the GTK one calls `cli.parse_args` only to
-answer `--help` and `--version`, and shares the leaf `controls.py` with
+imports the harness to run it (the GTK one has `launch.answer_print_flags`
+hand `--help` and `--version` to `cli.parse_args`, the one gate the `minx`
+command and `python -m minx.gtk` share, and shares the leaf `controls.py` with
 `ui`), and nothing in the harness imports either window. The price is that the bridge reaches into internals: `ui`'s writers
 and gates (`_raw` and `_line` among them), `events.render_stream`,
 `executors._run_live`, `executors._execute`, `engine.build_request`,
@@ -564,7 +566,9 @@ empty query lists every entry, newest first, bounded only by the caller's own
 **Retention, two speeds, neither waited for.** Every write but `forget` goes
 to the background writer: daemon threads in `memory._writes`, each starting
 once the one before it has finished, so writes land in the order they were
-asked for and a correction never lands before the fact it replaces.
+asked for and a correction never lands before the fact it replaces. `forget`
+runs on the caller's thread, once the writes queued before it have landed, so
+a fact saved a moment ago is in the store when the forget looks for it.
 `memory.save`, behind `save_memory`, `/memory add`, `/memory core` and
 `/remember`, queues an explicit save, stored verbatim (`infer=False`), and
 returns at once (`saving to the archive`); the result, or the failure, arrives
@@ -801,8 +805,9 @@ enforces and any change must keep:
   refusal by name, and generative fuzz round-trips.
 - **Memory honesty** (`test_memory_facade.py`, `test_mem0_backend.py`,
   executors tests): errors never render as zero hits, the digest listener
-  fires on save/forget and never on search, a save returns before its write
-  and writes land in the order asked, backend access is serialized,
+  fires on save/forget and never on search, a save returns before its write,
+  writes land in the order asked and a forget after them, backend access is
+  serialized,
   replaces deletes across tiers and purges the history it leaves, a failing
   delete is named, and Ctrl+C at exit abandons rather than hangs.
 - **Startup and the loop** (`test_startup.py`): the eager failures keep their
@@ -859,7 +864,10 @@ checkout, covers the protocol (every field of the idle snapshot), the markdown
 blocks (a streamed reply parses as the whole text does, at every length), the
 terminal filter, the UTF-8 carry of the stderr reader, the memory dialog's
 reading of listing and search lines, review cards, the command quoting, the
-reason a refused request gives, and the bundled font; then, with an interpreter named, it boots the real bridge
+reason a refused request gives, the transcript's rows as minx's events grow
+them (lines merged, a gate under its block, a command's output in its own row,
+held text landing at a flush), the page for a start that failed, and the
+bundled font; then, with an interpreter named, it boots the real bridge
 through the real spawn and reads its hello, checks the child holds the
 protocol descriptors alone, that a request and an event line many pipe reads
 long cross whole and a burst of short ones arrives in order, that the memory
@@ -888,7 +896,8 @@ XCTest ships with Xcode, and the Command Line Tools are all minx asks for.
   saved.py's `_SCALARS` with the check its value must pass.
 - **New bridge event**: emit it in bridge.py, handle it as `_ev_<name>` in
   gtk/window.py, and add its case to `MinxEvent` in MinxKit's Protocol.swift
-  and to `Session.handle`. `test_protocol.py` fails until the bridge, the GTK
+  and to `Session.handle`, which hands what shows as a row to MinxKit's
+  `Transcript`, where the selftest reaches it. `test_protocol.py` fails until the bridge, the GTK
   handlers and the Swift decoder agree, and the Swift build fails until
   `Session.handle` covers the new case. A window that meets an event it does
   not know skips it, so an event only a program reads goes in
@@ -911,8 +920,9 @@ XCTest ships with Xcode, and the Command Line Tools are all minx asks for.
   `lock` file, before the single-writer embedded Qdrant store is touched.
 - `model_dump()` on fresh SDK output items warns on union variants newer
   than the SDK; every dump site passes `warnings=False`. The dumps minx
-  resends also pass `by_alias=True`, since the SDK names the wire's `async`
-  field `async_`, and resending that spelling is a 400.
+  resends or writes to the wire log also pass `by_alias=True`, since the SDK
+  names the wire's `async` field `async_`, and resending that spelling is a
+  400.
 - The SDK streams over `httpx2`, and its exception tree is unrelated to
   `httpx`'s. `engine` catches both `httpx2.HTTPError` and `APIError` around
   stream iteration, because whether a transport failure there arrives as the

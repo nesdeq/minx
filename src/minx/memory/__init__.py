@@ -202,6 +202,9 @@ def list_entries() -> list[str]:
 
 
 def forget(target: str) -> str:
+    """Deletes once every write queued before it has landed, so a fact saved a moment ago is in the store when the forget looks for it."""
+    if _writes:
+        _writes[-1].join()  # each write waits for the one before it, so the last one ending means all have
     return _mutate("forget", lambda backend: backend.forget(target))
 
 

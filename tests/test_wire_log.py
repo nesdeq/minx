@@ -147,7 +147,8 @@ def test_a_turn_dumps_its_response_into_the_log_and_only_while_logging(tmp_path)
         if log_json:
             assert [r["kind"] for r in _records(repl)] == ["request", "response"]
             assert _records(repl)[1]["payload"] == {"status": "completed"}
-            assert response.dumped == [{"mode": "json", "exclude_none": True, "warnings": False}]
+            # by alias: the wire's async is the SDK's async_, and the log is a record of the wire
+            assert response.dumped == [{"mode": "json", "exclude_none": True, "warnings": False, "by_alias": True}]
         else:
             assert response.dumped == [] and repl.log_path is None  # nothing built for a log nobody keeps
 

@@ -11,7 +11,7 @@ let package = Package(
         .executable(name: "minx-selftest", targets: ["MinxSelfTest"]),
     ],
     targets: [
-        // no UI: the protocol, the minx process, the markdown blocks, the terminal filter, the commands
+        // no UI: the protocol, the minx process, the transcript, the markdown blocks, the terminal filter, the commands
         .target(name: "MinxKit"),
         .executableTarget(name: "Minx", dependencies: ["MinxKit"]),
         .executableTarget(name: "MinxIcon"),

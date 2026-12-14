@@ -106,6 +106,7 @@ def test_the_clients_output_reaches_the_model_as_given_when_the_api_takes_it(mon
     ([{"type": "input_text", "text": "x", "prompt_cache_breakpoint": {}}], "input_text takes no prompt_cache_breakpoint"),
     ([{"type": "input_image", "image_url": "https://example.com/a.png"}], "input_image needs image_url as a base64 data URL"),
     ([{"type": "input_image", "image_url": "data:image/bmp;base64,AAAA"}], "input_image needs image_url as a base64 data URL"),
+    ([{"type": "input_image", "image_url": "image/png;base64,AAAA"}], "input_image needs image_url as a base64 data URL"),
     ([{"type": "input_image"}], "input_image needs image_url as a base64 data URL"),
     ([{"type": "input_image", "image_url": "data:image/png;base64,not*base64"}], "holds invalid base64"),
     ([{"type": "input_image", "image_url": PNG, "detail": "huge"}], "detail must be one of low, high, auto, original"),

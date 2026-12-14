@@ -14,6 +14,7 @@ gi.require_version("GtkSource", "5")
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, GtkSource  # noqa: E402
 
+from minx import launch  # noqa: E402
 from minx.gtk import APP_ID, APP_NAME  # noqa: E402
 from minx.gtk.window import MainWindow  # noqa: E402
 from minx.gtk.zoom import MAXIMUM, MINIMUM, Zoom  # noqa: E402
@@ -22,9 +23,6 @@ from minx.gtk.zoom import MAXIMUM, MINIMUM, Zoom  # noqa: E402
 ICONS = Path(__file__).with_name("icons")
 # the window's own text zoom; minx's settings live in the memory dir, so /set reset leaves this file alone
 ZOOM_FILE = Path(GLib.get_user_config_dir()) / "minx" / "settings.ini"
-
-# switches that print and exit, which minx's own parser answers instead of a window opening
-_PRINT_FLAGS = ("-h", "--help", "--version")
 
 _ACCELERATORS = {
     "app.quit": ["<Control>q"],
@@ -89,11 +87,7 @@ class Application(Adw.Application):
 def main(argv: list[str] | None = None) -> int:
     """Takes minx's own switches; the window holds one minx session started with them."""
     args = sys.argv[1:] if argv is None else list(argv)
-    if any(flag in args for flag in _PRINT_FLAGS):
-        # imported here alone: the window itself never needs the CLI's stack
-        from minx import cli
-
-        cli.parse_args(args)  # argparse prints minx's switches or version and exits
+    launch.answer_print_flags(args)  # python -m minx.gtk comes here past the minx command's own gate
     if Gdk.Display.get_default() is None:
         # importing Gtk already tried to open one; without it the app would die on its first widget
         print("minx: there is no display to open a window on; minx --cli runs in this terminal", file=sys.stderr)

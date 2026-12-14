@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import shlex
 import signal
-import stat
 import subprocess
 import threading
 import time
@@ -32,9 +31,6 @@ _jobs: dict[int, Job] = {}
 _next_id = 1
 _lock = threading.Lock()
 
-# rw for the owner alone: a job log holds whatever its commands printed
-_LOG_MODE = stat.S_IRUSR | stat.S_IWUSR
-
 
 def shell_status(returncode: int) -> int:
     """A returncode as the shell reports it: a death by signal N is 128+N, never Popen's -N."""
@@ -55,8 +51,8 @@ def start(commands: list[str], out_dir: Path) -> Job:
     with _lock:
         job_id = _next_id
         _next_id += 1
-    # job numbers restart in every session and the day's folder is shared, so an earlier session's log keeps its name
-    log_path, fd = content.claim(jobs_dir / f"job-{job_id}.log", _LOG_MODE)
+    # job numbers restart in every session and the day's folder is shared, so an earlier session's log keeps its name; owner-only, since a log holds whatever its commands printed
+    log_path, fd = content.claim(jobs_dir / f"job-{job_id}.log", content.PRIVATE_FILE)
     log = os.fdopen(fd, "wb")
     try:
         proc = subprocess.Popen(

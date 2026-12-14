@@ -85,6 +85,20 @@ def test_a_line_break_ends_an_unterminated_string_command():
     assert term.feed("\x1b]0;a\nb\x07c") == [("text", "]0;a\nbc")]
 
 
+@pytest.mark.parametrize(
+    ("ending", "shown"),
+    [("\x07", "ab"), ("\x1b\\", "ab"), ("\n", "a]0;" + "x" * 40 + "\nb"), ("", "a]0;" + "x" * 40)],
+    ids=["bel", "st", "line break", "never ends"],
+)
+@pytest.mark.parametrize("size", [1, 2, 3, 7, 64])
+def test_a_string_command_grown_chunk_by_chunk_ends_as_it_does_whole(ending, shown, size):
+    # a chunk that only grows a held string command is not scanned again, so each way it ends must still be seen, a terminator split across chunks too
+    text = "a\x1b]0;" + "x" * 40 + ending + ("b" if ending else "")
+    term = TermFilter()
+    ops = [op for at in range(0, len(text), size) for op in term.feed(text[at:at + size])]
+    assert terminal_text(ops + term.finish()) == shown
+
+
 def test_osc_introducer_is_not_mistaken_for_a_short_escape():
     assert TermFilter().feed("\x1b]0;t") == []
 

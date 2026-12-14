@@ -880,6 +880,23 @@ def test_the_jobs_dialog_keeps_its_listing_and_the_newest_log_when_lookups_misbe
     assert view.text == "whole log\n"
 
 
+def test_the_jobs_dialog_shows_only_the_newest_listing():
+    # the bridge answers each lookup on its own thread, so an older listing can arrive after a newer one or after an idle's snapshot
+    running = {"id": 1, "status": "running, 3s", "running": True, "commands": ["sleep 60"], "log": "/logs/job-1.log"}
+    ended = {**running, "status": "exit 0, 4s", "running": False}
+    parent = FakeWindow({"jobs": [running]})
+    dialog = dialogs.JobsDialog(parent)
+    dialog.refresh()  # a second lookup, asked before the first answered
+    older, newer = (callback for name, _arg, callback in parent.queries if name == "jobs")
+    newer(True, [ended])
+    older(True, [running])
+    assert dialog._running == {1: False}
+    dialog.refresh()
+    dialog.refresh([ended])  # an idle's snapshot, while that lookup is still on its way
+    parent.queries[-1][2](True, [running])
+    assert dialog._running == {1: False}
+
+
 def test_the_stderr_dialog_drops_its_placeholder_for_the_first_output():
     dialog = dialogs.DiagnosticsDialog(FakeWindow(), "")
     assert dialog._view.text == "(nothing yet)"
@@ -1054,6 +1071,14 @@ def test_the_app_icons_ship_in_the_package():
         assert path.is_relative_to(app.ICONS)
         assert path.name == f"{name}.svg"
         assert GdkPixbuf.Pixbuf.new_from_file(str(path)).get_width() > 0
+
+
+def test_the_shortcuts_dialog_lists_every_key_the_app_binds():
+    # the two tables are kept by hand, and a key rebound in one alone would leave the dialog naming a key that does nothing
+    from minx.gtk import app
+
+    listed = {accelerator for _title, accelerator in dialogs.SHORTCUTS}
+    assert {keys[0] for keys in app._ACCELERATORS.values()} <= listed
 
 
 def test_the_about_dialog_names_the_app_and_its_minx():

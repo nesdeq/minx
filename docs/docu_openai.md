@@ -50,7 +50,7 @@ standard tier for prompts of at most 272K input tokens.
 | gpt-6.1-terra | 1,050,000 | 128,000 | 1.00 / 0.05 / 5.00 | none..max, medium default | 2026-06-01 |
 | gpt-6-sol | 1,050,000 | 128,000 | 2.00 / 0.20 / 10.00 | none..max, medium default | 2026-04-20 |
 | gpt-6-luna | 1,050,000 | 128,000 | 0.10 / 0.01 / 0.50 | none..max, medium default | 2026-05-18 |
-| gpt-5.6-sol | 1,050,000 | 128,000 | 4.00 / 0.40 / 20.00 | none..max, medium default | 2026-02-16 |
+| gpt-5.6-sol | 1,050,000 | 128,000 | 5.00 / 0.50 / 30.00 | none..max, medium default | 2026-02-16 |
 | gpt-5.6-terra | 1,050,000 | 128,000 | 2.00 / 0.20 / 12.00 | none..max, medium default | 2026-02-16 |
 | gpt-5.6-luna | 1,050,000 | 128,000 | 0.20 / 0.02 / 1.20 | none..max, medium default | 2026-02-16 |
 | gpt-5.5 | 1,050,000 | 128,000 | 5.00 / 0.50 / 30.00 | none..xhigh, medium default | 2025-12-01 |
@@ -72,7 +72,7 @@ Rates beyond the table:
   a 12h write 2.5x (12h on the Responses API only). Per 1M, 30m / 12h:
   6.2-astra 10.00 / 20.00, 6.2-sol 2.50 / 5.00, 6-astra 12.50 / 25.00,
   6.1-sol 2.50 / 5.00, 6.1-terra 1.25 / 2.50, 6-sol 2.50 / 5.00, 6-luna
-  0.125 / 0.25, 5.6-sol 5.00 / 10.00, 5.6-terra 2.50 / 5.00, 5.6-luna
+  0.125 / 0.25, 5.6-sol 6.25 / 12.50, 5.6-terra 2.50 / 5.00, 5.6-luna
   0.25 / 0.50. Cached reads cost 10% of input, 5% on gpt-6.2-astra,
   gpt-6.2-sol, gpt-6.1-sol and gpt-6.1-terra.
 - Prompts over 272K input tokens bill 2x input and cache rates and 1.5x
@@ -83,9 +83,10 @@ Rates beyond the table:
   from 2027-03-01). Flex is unavailable on the gpt-6.2 models, and new models
   will not get it. Background requests on gpt-6.2, gpt-6.1-terra and
   gpt-6-luna bill 30% below Standard in the 2-hour completion window and 40%
-  below in the 8-hour one (public beta). gpt-5.6-sol's rates are promotional
-  until 2026-11-30. Regional processing (data residency) and FedRAMP
-  endpoints add 10% for models released from 2026-03-05.
+  below in the 8-hour one (public beta). The gpt-5.6-sol rates in this
+  section date from 2026-12-14, after its promotion ended. Regional
+  processing (data residency) and FedRAMP endpoints add 10% for models
+  released from 2026-03-05.
 - The gpt-6, gpt-6.1, gpt-6.2 and gpt-5.6 models take 922,000 input tokens
   at most; gpt-5.4-mini and -nano 272,000. gpt-6-astra shipped 2026-09-03,
   gpt-6-sol and -luna 2026-09-22, gpt-6.1-sol 2026-09-29, gpt-6.1-terra

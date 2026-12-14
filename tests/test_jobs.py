@@ -8,18 +8,19 @@ from minx import ui
 from minx.tools import builtin_tools, jobs
 
 
-def _wait(job, seconds=5.0):
+def _until(done, failure, seconds=5.0):
     deadline = time.monotonic() + seconds
-    while job.exit_code is None and time.monotonic() < deadline:
+    while not done() and time.monotonic() < deadline:
         time.sleep(0.01)
-    assert job.exit_code is not None, "job did not finish in time"
+    assert done(), failure
 
 
-def _gone(job, seconds=5.0):
-    deadline = time.monotonic() + seconds
-    while jobs.alive(job) and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert not jobs.alive(job), "the job's processes did not end in time"
+def _wait(job):
+    _until(lambda: job.exit_code is not None, "job did not finish in time")
+
+
+def _gone(job):
+    _until(lambda: not jobs.alive(job), "the job's processes did not end in time")
 
 
 def _kill_group(job):
@@ -81,6 +82,15 @@ def test_check_job_cap_zero_returns_no_output(tmp_path, monkeypatch):
     )
     # cap 0 must return nothing, not the whole log via the log[-0:] trap.
     assert "VISIBLE_MARKER" not in out.rsplit("output:\n", 1)[1]
+
+
+def test_the_end_of_a_job_is_said_in_a_status_line(tmp_path, monkeypatch):
+    # both windows refresh their jobs dialog on a status line, so an end said any other way would leave the job listed as running
+    said = []
+    monkeypatch.setattr(ui, "status", said.append)
+    job = jobs.start(["exit 3"], tmp_path)
+    _until(lambda: said, "the reaper said nothing in time")
+    assert said == [f"job {job.id} finished (exit 3); /jobs {job.id} for the log"]
 
 
 def test_failing_job_exit_code(tmp_path, monkeypatch):

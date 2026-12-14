@@ -19,6 +19,9 @@ _ESCAPE_RE = re.compile(
 # what an escape cut off by the end of a chunk can still grow into; a line break ends a string command's claim, so its text shows
 _PARTIAL_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*|[\]PX^_][^\n]*|[ -/]*)")
 _RETURN_RE = re.compile(r"(\r\n|\r)")
+# how a string command opens, and what ends one: its terminator, or the line break that ends its claim
+_STRING_OPEN_RE = re.compile(r"\x1b[\]PX^_]")
+_STRING_END_RE = re.compile(r"[\x07\n]|\x1b\\")
 
 
 def _split_unfinished(data: str) -> tuple[str, str]:
@@ -53,14 +56,19 @@ class TermFilter:
     """Streaming filter turning command output chunks into ("text", s) and ("cr", "") operations, every escape and control gone."""
 
     def __init__(self) -> None:
-        self._hold = ""
+        self._hold: list[str] = []  # the unfinished tail, in the chunks it arrived in
 
     def feed(self, chunk: str) -> list[tuple[str, str]]:
-        data, self._hold = _split_unfinished(self._hold + chunk)
+        # a held string command only grows until its end arrives, so a chunk bringing none is not scanned again; the last held character may be the ESC of a terminator
+        if chunk and self._hold and _STRING_OPEN_RE.match(self._hold[0]) and not _STRING_END_RE.search(self._hold[-1][-1:] + chunk):
+            self._hold.append(chunk)
+            return []
+        data, held = _split_unfinished("".join(self._hold) + chunk)
+        self._hold = [held] if held else []
         return _operations(data)
 
     def finish(self) -> list[tuple[str, str]]:
-        held, self._hold = self._hold, ""
+        held, self._hold = "".join(self._hold), []
         return _operations(held)
 
 

@@ -16,19 +16,13 @@ final class MemoryModel: ObservableObject {
     @Published var fact = ""
     @Published var core = false
     @Published var forgetting: MemoryEntry?
-    private var asked = 0
-
-    /// Numbers a lookup; only the newest one's answer is shown, since an older one can arrive after it.
-    private func ask() -> Int {
-        asked += 1
-        return asked
-    }
+    private var newest = Latest()
 
     func refresh(_ session: Session) {
         guard !searching else { return search(session) }
-        let number = ask()
+        let number = newest.next()
         session.query("memory_list") { [weak self] ok, data in
-            guard let self, number == asked else { return }
+            guard let self, newest.isCurrent(number) else { return }
             (entries, status) = MemoryEntry.listing(ok: ok, data: data)
         }
     }
@@ -41,9 +35,9 @@ final class MemoryModel: ObservableObject {
         }
         searching = true
         status = "Searching..."
-        let number = ask()
+        let number = newest.next()
         session.query("memory_search", arg: .string(text)) { [weak self] ok, data in
-            guard let self, number == asked else { return }
+            guard let self, newest.isCurrent(number) else { return }
             (entries, status) = MemoryEntry.found(ok: ok, data: data, query: text)
         }
     }
@@ -165,33 +159,32 @@ final class JobsModel: ObservableObject {
     @Published var jobs: [MinxKit.Job] = []
     @Published var opened: Int?
     @Published var log = ""
-    private var asked = 0
-
-    /// Numbers a log lookup; only the newest one's answer is shown, since an older one can arrive after it.
-    private func ask() -> Int {
-        asked += 1
-        return asked
-    }
+    private var newestListing = Latest()
+    private var newestLog = Latest()
 
     /// A fresh listing; the open job's log reloads once that job has ended, and a running one's on Reload.
-    func show(_ listed: [MinxKit.Job], _ session: Session) {
+    private func show(_ listed: [MinxKit.Job], _ session: Session) {
         let wasRunning = jobs.first(where: { $0.id == opened })?.running == true
         jobs = listed
         if wasRunning, jobs.first(where: { $0.id == opened })?.running != true { load(session) }
     }
 
-    func refresh(_ session: Session) {
+    /// The listing from a snapshot's jobs, or asked of minx without one; either leaves an answer still on its way stale.
+    func refresh(_ session: Session, jobs snapshot: [MinxKit.Job]? = nil) {
+        let number = newestListing.next()
+        if let snapshot { return show(snapshot, session) }
         session.query("jobs") { [weak self] ok, data in
-            guard let self, ok, let listed = data.array else { return }
+            // a failed lookup keeps the last listing: its jobs are detached and may well still run
+            guard let self, newestListing.isCurrent(number), ok, let listed = data.array else { return }
             show(listed.map(MinxKit.Job.init), session)
         }
     }
 
     func load(_ session: Session) {
         guard let id = opened else { return }
-        let number = ask()
+        let number = newestLog.next()
         session.query("job_log", arg: .number(Double(id))) { [weak self] ok, data in
-            guard let self, number == asked else { return }
+            guard let self, newestLog.isCurrent(number) else { return }
             // a log is whatever the commands printed, escapes included
             log = TermText(ok ? (data.string ?? "") : "error: \(data.string ?? "failed")").text
         }
@@ -262,7 +255,7 @@ struct JobsDialog: View {
             model.jobs = session.state.jobs
             model.refresh(session)  // a job can end after the last snapshot
         }
-        .onChange(of: session.idles) { _, _ in model.show(session.state.jobs, session) }
+        .onChange(of: session.idles) { _, _ in model.refresh(session, jobs: session.state.jobs) }
         // a job that ends while minx is idle announces it in a status line, with no idle after it
         .onChange(of: session.statusLines) { _, _ in model.refresh(session) }
     }

@@ -214,6 +214,7 @@ class JobsDialog(_Dialog):
         self._log: tuple[int, TermView] | None = None
         self._stop: Gtk.Button | None = None
         self._running: dict[object, bool] = {}
+        self._newest_listing = _Latest()
         self._newest_log = _Latest()
         self._jobs = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self._jobs.add_css_class("boxed-list")
@@ -236,12 +237,13 @@ class JobsDialog(_Dialog):
         self.refresh()  # a job can end after the last snapshot; the bridge knows now
 
     def refresh(self, jobs: list | None = None) -> None:
-        """The listing from a snapshot's jobs, or asked of minx without one."""
+        """The listing from a snapshot's jobs, or asked of minx without one; either leaves an answer still on its way stale."""
+        # a failed lookup keeps the last listing: its jobs are detached and may well still run
+        show = self._newest_listing(lambda ok, data: self._show(data) if ok else None)
         if jobs is None:
-            # a failed lookup keeps the last listing: its jobs are detached and may well still run
-            self._window.query("jobs", None, lambda ok, data: self._show(data) if ok else None)
+            self._window.query("jobs", None, show)
         else:
-            self._show(jobs)
+            show(True, jobs)
 
     def _show(self, jobs: object) -> None:
         items = [job for job in jobs if isinstance(job, dict)] if isinstance(jobs, list) else []

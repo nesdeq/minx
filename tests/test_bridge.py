@@ -482,6 +482,15 @@ def test_prompt_switch_becomes_the_first_message(session):
     assert session.pending_prompts == ["hi"]
 
 
+def test_a_blank_prompt_is_the_usage_error_it_is_in_the_terminal(session):
+    # taken as the first message, it would be skipped as a blank line after a busy and a second idle, where --cli exits 2
+    with pytest.raises(SystemExit) as exited:
+        cli.main(["--prompt", "  "])
+    assert exited.value.code == 2
+    assert session.pending_prompts == []
+    assert session.channel.of("out") == [{"kind": "error", "text": "--prompt needs a value; an empty one means nothing"}]
+
+
 def test_the_banner_hands_over_the_session_and_shows_only_its_headline(session):
     repl = make_repl()
     info = ui.info

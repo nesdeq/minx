@@ -79,6 +79,18 @@ commit_venv() {
 }
 
 if [ "${1:-}" = "--uninstall" ]; then
+    # an app put outside both Applications folders is named in the launcher alone, so that is read before the launcher goes
+    if [ "$SYSTEM" = "Darwin" ] && [ -z "${MINX_APP_DIR:-}" ] && [ -f "$LAUNCHER" ]; then
+        while IFS= read -r line; do
+            case "$line" in
+                'export MINX_APP="'*"/$APP_NAME.app/Contents/MacOS/$APP_NAME\"")
+                    BUNDLE=${line#'export MINX_APP="'}
+                    BUNDLE=${BUNDLE%"/Contents/MacOS/$APP_NAME\""}
+                    OTHER_BUNDLE="/Applications/$APP_NAME.app"
+                    ;;
+            esac
+        done < "$LAUNCHER"
+    fi
     rm -f "$LAUNCHER"
     case "$SYSTEM" in
         Linux)
@@ -87,9 +99,13 @@ if [ "${1:-}" = "--uninstall" ]; then
             echo "removed the launcher, the app entry and the icons"
             ;;
         Darwin)
-            rm -rf "$BUNDLE"
             defaults delete "$APP_ID" 2>/dev/null || true
-            echo "removed the launcher, $BUNDLE and its settings"
+            if [ -d "$BUNDLE" ]; then
+                rm -rf "$BUNDLE"
+                echo "removed the launcher, $BUNDLE and its settings"
+            else
+                echo "removed the launcher and the app's settings; no app was at $BUNDLE"
+            fi
             if [ -d "$OTHER_BUNDLE" ]; then
                 echo "note: a copy of the app is still at $OTHER_BUNDLE"
             fi

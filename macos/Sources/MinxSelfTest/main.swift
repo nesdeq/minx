@@ -7,6 +7,8 @@ markdownChecks(tester)
 memoryChecks(tester)
 protocolChecks(tester)
 refusalChecks(tester)
+latestChecks(tester)
+transcriptChecks(tester)
 fontChecks(tester)
 
 // the spawn check needs an installed minx, so it runs only when one is named

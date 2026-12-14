@@ -6,7 +6,7 @@ from minx.settings import turn_cost
 
 
 def dump_item(item) -> dict:
-    """An SDK model minx resends as an input-ready dict, by alias since the wire's async is the SDK's async_; warnings=False for union variants newer than the SDK."""
+    """An SDK model as a dict in the wire's own spelling, which minx resends and logs: by alias since the wire's async is the SDK's async_; warnings=False for union variants newer than the SDK."""
     return item.model_dump(mode="json", exclude_none=True, warnings=False, by_alias=True)
 
 

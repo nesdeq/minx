@@ -147,6 +147,19 @@ def test_on_macos_the_print_switches_never_reach_the_app(dispatch, monkeypatch, 
     assert dispatch == []
 
 
+def test_the_gtk_entry_point_answers_the_print_switches_through_the_same_gate(capsys):
+    # python -m minx.gtk comes past the minx command, so the window's own main must not open one for a switch that only prints
+    pytest.importorskip("gi")
+    try:
+        from minx.gtk import app
+    except (ImportError, ValueError) as exc:
+        pytest.skip(f"the GTK window cannot load here: {exc}")
+    with pytest.raises(SystemExit) as exited:
+        app.main(["--version"])
+    assert exited.value.code == 0
+    assert capsys.readouterr().out == f"minx {__version__}\n"
+
+
 def test_the_window_without_a_display_says_so_and_points_at_the_terminal():
     pytest.importorskip("gi")
     try:

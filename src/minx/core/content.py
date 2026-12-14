@@ -34,6 +34,8 @@ OPEN_CREATION_MODE = (
 # the modes of a file and a folder that hold what was said: the owner's alone
 PRIVATE_FILE = stat.S_IRUSR | stat.S_IWUSR
 PRIVATE_DIR = stat.S_IRWXU
+# the characters tempfile.mkstemp puts after a prefix (CPython's _RandomNameSequence: eight, all ASCII)
+_MKSTEMP_CHARACTERS = 8
 
 
 def safe_name(name: str, fallback: str) -> str:
@@ -69,13 +71,18 @@ def claim(path: Path, mode: int = OPEN_CREATION_MODE) -> tuple[Path, int]:
             candidate = _numbered(path, n)
 
 
+def _cut(text: str, room: int) -> str:
+    """The longest start of text that takes at most room bytes as UTF-8, never ending inside a character."""
+    return text.encode("utf-8")[: max(room, 0)].decode("utf-8", "ignore")
+
+
 def _numbered(path: Path, n: int) -> Path:
     """path's nth sibling, its stem cut where the number would push a name that fit past what the folder takes."""
     tail = f"-{n}{path.suffix}"
     stem = path.stem
     limit = name_max(path.parent)
     if limit is not None:
-        stem = stem.encode("utf-8")[: max(limit - len(tail.encode("utf-8")), 0)].decode("utf-8", "ignore")
+        stem = _cut(stem, limit - len(tail.encode("utf-8")))
     return path.with_name(stem + tail)
 
 
@@ -93,7 +100,12 @@ def created(path: Path, mode: int = OPEN_CREATION_MODE) -> Iterator[tuple[Path, 
 
 def write_atomic(path: Path, text: str, mode: int | None = None) -> None:
     """Replaces path whole through a synced temp file beside it, given mode or mkstemp's owner-only one from the first byte; a failure leaves the old file and no temp."""
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    name = path.name
+    limit = name_max(path.parent)
+    if limit is not None:
+        # the temp file is .<name>.<mkstemp's characters>, which a name at the limit leaves no room for
+        name = _cut(name, limit - len("..") - _MKSTEMP_CHARACTERS)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{name}.")
     try:
         # newline="" writes the text's own line endings, so a CRLF file stays CRLF
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:

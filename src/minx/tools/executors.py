@@ -184,11 +184,8 @@ def _function_call(item, settings: Settings) -> dict:
 
 def _call_label(item) -> str:
     """Human-readable status line; memory tools get friendlier phrasing, and arguments of any shape still label."""
-    try:
-        args = json.loads(item.arguments or "{}")
-    except (json.JSONDecodeError, RecursionError):
-        args = {}
-    if not isinstance(args, dict):
+    args = builtin_tools.parse_arguments(item.arguments)
+    if isinstance(args, str):
         args = {}
     if item.name == "save_memory" and "content" in args:
         target = "core memory" if args.get("core") else "memory"

@@ -174,6 +174,16 @@ def test_a_numbered_sibling_of_a_name_at_the_limit_still_fits(tmp_path):
     assert all(len(name.encode()) <= limit for name in taken)
 
 
+def test_a_file_whose_name_is_at_the_limit_is_still_replaced_whole(tmp_path):
+    # the temp file is named after its target, which may not turn a name that fits into ENAMETOOLONG
+    limit = content.name_max(tmp_path)
+    path = tmp_path / ("é" * ((limit - len(".md")) // 2) + ".md")  # two bytes each: the cut must not split one
+    path.write_text("old")
+    content.write_atomic(path, "new")
+    assert path.read_text() == "new"
+    assert [entry.name for entry in tmp_path.iterdir()] == [path.name]  # and no temp is left beside it
+
+
 def test_a_created_file_whose_block_fails_is_removed_and_the_failure_goes_on(tmp_path):
     import pytest
 

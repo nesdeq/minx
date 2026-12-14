@@ -10,6 +10,14 @@ BRIDGE_FLAG = "--bridge"
 _PRINT_FLAGS = ("-h", "--help", "--version")
 
 
+def answer_print_flags(args: list[str]) -> None:
+    """Has minx's own parser answer a switch that prints and exits; the CLI's stack is imported for that alone."""
+    if any(flag in args for flag in _PRINT_FLAGS):
+        from minx import cli
+
+        cli.parse_args(args)  # argparse prints minx's switches or version and exits
+
+
 def main(argv: list[str] | None = None) -> None:
     args = sys.argv[1:] if argv is None else list(argv)
     # first: stdout is the protocol from here on, so even --help prints to stderr
@@ -24,10 +32,7 @@ def main(argv: list[str] | None = None) -> None:
         cli.main(args)
         return
     # before any window loads: the GTK import needs PyGObject, which printing the version or the switches must not
-    if any(flag in args for flag in _PRINT_FLAGS):
-        from minx import cli
-
-        cli.parse_args(args)
+    answer_print_flags(args)
     if sys.platform == "darwin":
         from minx.macos import main as window
     else:

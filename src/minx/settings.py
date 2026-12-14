@@ -189,7 +189,7 @@ TOOL_NOTES: dict[str, str] = {
 }
 
 # the date PRICES/CONTEXT_WINDOWS mirror developers.openai.com; bump on refresh
-MODEL_DATA_VERIFIED = "2026-11-29"
+MODEL_DATA_VERIFIED = "2026-12-14"
 
 # USD per 1M tokens (input, cached input, cache write, output); None bills at the input rate: a free write or an unpublished rate.
 PRICES: dict[str, tuple[float, float | None, float | None, float]] = {
@@ -203,8 +203,7 @@ PRICES: dict[str, tuple[float, float | None, float | None, float]] = {
     "gpt-5.5": (5.00, 0.50, None, 30.00),
     "gpt-5.5-pro": (30.00, None, None, 180.00),
     "gpt-5.6-luna": (0.20, 0.02, 0.25, 1.20),
-    # sol's rate is promotional until 2026-11-30
-    "gpt-5.6-sol": (4.00, 0.40, 5.00, 20.00),
+    "gpt-5.6-sol": (5.00, 0.50, 6.25, 30.00),
     "gpt-5.6-terra": (2.00, 0.20, 2.50, 12.00),
     "gpt-6-astra": (10.00, 1.00, 12.50, 50.00),
     "gpt-6-luna": (0.10, 0.01, 0.125, 0.50),
@@ -225,7 +224,7 @@ LONG_CONTEXT_PRICES: dict[str, tuple[float, float | None, float | None, float]] 
     "gpt-5.5": (10.00, 1.00, None, 45.00),
     "gpt-5.5-pro": (60.00, None, None, 270.00),
     "gpt-5.6-luna": (0.40, 0.04, 0.50, 1.80),
-    "gpt-5.6-sol": (8.00, 0.80, 10.00, 30.00),
+    "gpt-5.6-sol": (10.00, 1.00, 12.50, 45.00),
     "gpt-5.6-terra": (4.00, 0.40, 5.00, 18.00),
     "gpt-6-astra": (20.00, 2.00, 25.00, 75.00),
     "gpt-6-luna": (0.20, 0.02, 0.25, 0.75),

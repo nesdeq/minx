@@ -501,7 +501,8 @@ class Session:
 
         def parse(argv):
             args = original(argv)
-            if args.prompt:
+            # a blank prompt stays on args, where cli refuses it as it does under --cli
+            if args.prompt and args.prompt.strip():
                 self.pending_prompts.append(args.prompt)
                 args.prompt = None
             return args

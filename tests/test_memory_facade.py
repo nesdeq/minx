@@ -349,6 +349,21 @@ def test_writes_land_in_the_order_they_were_asked_for(monkeypatch, drain):
     assert fake.order == ["lives in Berlin", "extracted", "lives in Hamburg"]
 
 
+def test_a_forget_waits_for_the_writes_asked_before_it(monkeypatch):
+    # run at once, it would look before a save queued a moment ago had landed, delete nothing, and the fact would land after it
+    class _Recording(_FakeBackend):
+        def forget(self, target):
+            self.order.append(f"forget {target}")
+            return super().forget(target)
+
+    fake = _Recording(slow=0.05)
+    monkeypatch.setattr(memory, "_backend", fake)
+    memory.auto_add("extracted", "reply")
+    memory.save("lives in Berlin", True, None)
+    assert memory.forget("Berlin") == "deleted 1 memory"
+    assert fake.order == ["extracted", "lives in Berlin", "forget Berlin"]
+
+
 def test_auto_add_runs_in_background_and_flush_drains(monkeypatch):
     fake = _FakeBackend(slow=0.05)
     monkeypatch.setattr(memory, "_backend", fake)

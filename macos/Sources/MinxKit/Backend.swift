@@ -55,6 +55,14 @@ public final class Backend {
         }
     }
 
+    /// What the failure page shows for a minx that exited before it was ready: its startup lines, its stderr and its exit code, each only when there is one, escapes dropped since stderr can carry them.
+    public static func startupFailure(lines: [String], stderr: String, code: Int32) -> String {
+        let tail = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        let report = [lines.joined(separator: "\n"), tail, "exit code \(code)"]
+            .filter { !$0.isEmpty }.joined(separator: "\n")
+        return TermText(report).text
+    }
+
     /// Spawns the bridge; throws when the interpreter cannot run.
     public func start() throws {
         var request = [Int32](repeating: -1, count: 2)

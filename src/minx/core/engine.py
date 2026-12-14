@@ -16,7 +16,12 @@ from openai import APIError, APIStatusError
 
 from minx import memory, ui
 from minx.core import content, events, stores, toolkit
-from minx.core.conversation import SessionUsage, StatelessState, history_items
+from minx.core.conversation import (
+    SessionUsage,
+    StatelessState,
+    dump_item,
+    history_items,
+)
 from minx.saved import Saved
 from minx.settings import Settings, window_for
 from minx.tools import clienttools, executors, usertools
@@ -116,7 +121,7 @@ def _log(repl: Repl, kind: str, payload: object) -> None:
         repl.log_file = os.fdopen(fd, "a", encoding="utf-8")
         ui.status(f"logging JSON to {repl.log_path}")
     if hasattr(payload, "model_dump"):
-        payload = payload.model_dump(mode="json", exclude_none=True, warnings=False)
+        payload = dump_item(payload)  # as the wire spelled it, like every other record
     if isinstance(payload, dict) and payload.get("tools"):
         payload = dict(payload)
         payload["tools"] = [

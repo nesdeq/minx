@@ -213,6 +213,9 @@ func protocolChecks(_ t: Tester) {
             Request.query(id: 5, name: "job_log", arg: .number(2)).encoded())
         t.equal(query?["name"]?.string, "job_log")
         t.equal(query?["arg"]?.int, 2)
+        // the bridge reads a job id with int(), which takes 2 and refuses 2.0; read back here, both are 2
+        let sent = String(decoding: Request.query(id: 5, name: "job_log", arg: .number(2)).encoded(), as: UTF8.self)
+        t.isTrue(sent.contains(#""arg":2,"#) || sent.contains(#""arg":2}"#), "a job id is sent whole: \(sent)")
         let bare = try? JSONValue.parse(Request.query(id: 6, name: "jobs", arg: .null).encoded())
         t.equal(bare?["arg"], JSONValue.null)
     }
