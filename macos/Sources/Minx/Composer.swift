@@ -2,19 +2,11 @@ import AppKit
 import MinxKit
 import SwiftUI
 
-/// What the composer holds between keystrokes: the text being written and the walk through past input.
-@MainActor
-final class ComposerState: ObservableObject {
-    @Published var text = ""
-    @Published var history: [String] = []
-    var cursor: Int?
-}
-
 /// The message box: Return sends, Shift+Return breaks the line, Up and Down walk past input.
 struct Composer: View {
     @EnvironmentObject private var session: Session
     @Environment(\.fonts) private var fonts
-    @StateObject private var input = ComposerState()
+    @StateObject private var input = Local(InputWalk())
     @FocusState private var typing: Bool
     var onAttach: () -> Void
 
@@ -32,16 +24,15 @@ struct Composer: View {
                 .help("Attach a file for the next message (⌘O)")
                 .disabled(!session.idle)
 
-                TextField("Message minx, or type /help", text: $input.text, axis: .vertical)
+                TextField("Message minx, or type /help", text: $input.value.text, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(fonts.body)
                     .lineLimit(1...Layout.composerLines)
                     .focused($typing)
                     .disabled(!session.ready)  // a minx that exited cannot take the message; the text stays
                     .onSubmit(submit)
-                    // an input method composing owns the arrows, which pick among its candidates
-                    .onKeyPress(.upArrow) { !composing && walk(-1) ? .handled : .ignored }
-                    .onKeyPress(.downArrow) { !composing && walk(1) ? .handled : .ignored }
+                    .onKeyPress(.upArrow) { walk(-1) }
+                    .onKeyPress(.downArrow) { walk(1) }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .frame(minHeight: fonts.control)
@@ -66,10 +57,10 @@ struct Composer: View {
         .frame(maxWidth: Layout.columnWidth)
         .onAppear {
             // minx hands its history over during startup, before this view exists to watch for it
-            input.history = session.inputHistory
+            input.value.history = session.inputHistory
             typing = true
         }
-        .onChange(of: session.inputHistory) { _, items in input.history = items }
+        .onChange(of: session.inputHistory) { _, items in input.value.history = items }
         .onChange(of: session.busy) { _, busy in
             if !busy { typing = true }  // the turn is over; the caret belongs back here
         }
@@ -107,36 +98,16 @@ struct Composer: View {
     }
 
     private func submit() {
-        let line = input.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !session.busy, !line.isEmpty else { return }
-        guard session.send(input.text) else { return }  // refused, so the text stays to send once minx can take it
-        if input.history.last != line { input.history.append(line) }
-        input.cursor = nil
-        input.text = ""
+        guard session.send(input.value.text) else { return }  // refused, so the text stays to send once minx can take it
+        input.value.sent()
         typing = true
     }
 
-    /// Whether an input method has marked text in the focused field.
-    private var composing: Bool {
-        (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() ?? false
-    }
-
-    /// Up and Down walk past input; only an empty field starts a walk, so walking off its end empties the field again.
-    private func walk(_ step: Int) -> Bool {
-        if input.cursor == nil {
-            guard step < 0, input.text.isEmpty, !input.history.isEmpty else { return false }
-            input.cursor = input.history.count
-        }
-        guard let position = input.cursor else { return false }
-        let target = position + step
-        if target < 0 { return true }
-        if target >= input.history.count {
-            input.cursor = nil
-            input.text = ""
-        } else {
-            input.cursor = target
-            input.text = input.history[target]
-        }
-        return true
+    private func walk(_ step: Int) -> KeyPress.Result {
+        let editor = NSApp.keyWindow?.firstResponder as? NSTextView  // what edits the focused field
+        // an input method composing owns the arrows, which pick among its candidates
+        guard editor?.hasMarkedText() != true else { return .ignored }
+        let caret = editor?.selectedRange() ?? NSRange(location: input.value.text.utf16.count, length: 0)
+        return input.value.walk(step, selection: caret) ? .handled : .ignored
     }
 }

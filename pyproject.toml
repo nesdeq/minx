@@ -17,6 +17,8 @@ dependencies = [
     "feedparser>=6.0.14",
     # nlp: spaCy (install.sh fetches en_core_web_sm); capped, since minx reaches its history db and capabilities as 2.1.0 has them
     "mem0ai[nlp]>=2.1.0,<2.2",
+    # mem0's store; capped, since minx turns SQLite's secure_delete on through its local collections as 1.21.0 has them
+    "qdrant-client>=1.21.0,<1.22",
     # mem0's Qdrant store loads it for the BM25 search minx requires; mem0 lists it only in its extras bundle, which also pulls torch, langchain and cloud SDKs minx never loads
     "fastembed>=0.8.1",
     # the GTK window renders replies with it, verified against 4.2.0; PyGObject and GTK come from the system, see README

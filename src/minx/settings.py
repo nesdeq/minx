@@ -241,7 +241,7 @@ WEB_SEARCH_PRICE_PER_CALL = 10.00 / 1000
 # Values only some models accept; membership cannot validate them, so setters warn.
 NARROW_VALUES: dict[str, dict[str, str]] = {
     "effort": {
-        "none": "is rejected by gpt-6-astra, gpt-6.1-sol, gpt-6.2-astra and gpt-6.2-sol",
+        "none": "is rejected by gpt-6-astra, gpt-6.1-sol, gpt-6.2-astra, gpt-6.2-sol and the pro models",
         "minimal": "exists only on the gpt-5 generation",
         "xhigh": "exists only on gpt-5.2 and later",
         "max": "exists only on gpt-5.6 and later",
@@ -283,8 +283,11 @@ CONTEXT_WINDOWS: dict[str, int] = {
     "gpt-6.2-sol": 1_050_000,
 }
 
+# The most any of them emits; the window less this is the most input it takes.
+MAX_OUTPUT_TOKENS = 128_000
+
 # Groups the API rejects together (mutually_exclusive_parameters).
-_TOOL_RIVALS = {"code_interpreter": "shell", "shell": "code_interpreter"}
+TOOL_RIVALS = {"code_interpreter": "shell", "shell": "code_interpreter"}
 
 _SNAPSHOT_SUFFIX = re.compile(r"-\d{4}-\d{2}-\d{2}$")
 
@@ -438,6 +441,12 @@ class Settings:
         """temperature/top_p pass through at effort none alone; an omitted effort is the model default, which reasoning models reject them at."""
         return self.effort == "none"
 
+    def sampling_note(self, field: str) -> str | None:
+        """Why a temperature or top_p that is set will not be sent, or None when it is unset or sent."""
+        if getattr(self, field) is None or self.sampling_allowed():
+            return None
+        return f"{field} is sent only at reasoning effort none; --effort none or /effort none sends it"
+
     def model_data_notes(self) -> list[str]:
         """What a model the tables lack costs the session: its cost estimate, and auto-compact while that is on."""
         notes = []
@@ -449,7 +458,7 @@ class Settings:
 
     def enable_tool(self, key: str) -> str | None:
         """Enables a group and displaces its API rival, returning the displaced key; the one place the exclusion lives."""
-        rival = _TOOL_RIVALS.get(key)
+        rival = TOOL_RIVALS.get(key)
         displaced = None
         if rival and rival in self.enabled_tools:
             self.enabled_tools.discard(rival)

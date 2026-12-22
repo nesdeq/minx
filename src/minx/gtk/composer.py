@@ -128,10 +128,10 @@ class Composer(Gtk.Box):
             return  # refused, so the text stays to send once the window can take it
         if not self._history or self._history[-1] != text.strip():
             self._history.append(text.strip())
-        self._cursor = None
         self._buffer.set_text("")
 
     def _changed(self, _buffer: Gtk.TextBuffer) -> None:
+        self._cursor = None  # an entry once edited is a draft, which no walk may overwrite
         self._placeholder.set_visible(self._buffer.get_char_count() == 0)
         self._remeasure.request()
 
@@ -170,18 +170,15 @@ class Composer(Gtk.Box):
         return False
 
     def _browse(self, step: int) -> bool:
-        if self._cursor is None:
-            if not self._history:
-                return False
-            self._cursor = len(self._history)
-        target = self._cursor + step
+        if not self._history:
+            return False
+        target = (len(self._history) if self._cursor is None else self._cursor) + step
         if target < 0:
             return True
         if target >= len(self._history):
-            self._cursor = None
             self._buffer.set_text("")  # only an empty field starts a walk, so its end empties the field again
         else:
-            self._cursor = target
             self._buffer.set_text(self._history[target])
+            self._cursor = target  # after the text, whose change ends a walk
         self._buffer.place_cursor(self._buffer.get_end_iter())
         return True

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import gc
 import json
+import random
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 from typing import ClassVar
@@ -65,6 +68,14 @@ def drain() -> None:
         pass
 
 
+def run_until(done, failure, seconds=5.0) -> None:
+    """Runs the main loop, its frames and animations included, until done answers yes."""
+    deadline = time.monotonic() + seconds
+    while not done() and time.monotonic() < deadline:
+        GLib.MainContext.default().iteration(False)
+    assert done(), failure
+
+
 def test_streamed_markdown_grows_blocks_in_place():
     view = markdown.MarkdownView()
     view.feed("Hello")
@@ -107,6 +118,67 @@ def test_a_paragraph_that_becomes_a_table_is_rebuilt():
     assert [label.get_label() for label in labels] == ["1", "<b>2</b>"]
     assert [label.get_xalign() for label in labels] == [0.0, 1.0]
     assert isinstance(grid.get_child_at(0, 1), Gtk.Separator)
+
+
+@pytest.mark.parametrize(
+    ("text", "more"),
+    [
+        ("1. one\n   ```py\n   x = 1\n   ```\n2. two", " grows\n\n3. three, so the list turns loose\n   - nested"),
+        ("> quoted\n>\n> - an item", " grows\n>\n> after it"),
+        ("| a | b |\n|---|---|\n| 1 | 2", "2 |\n| 3 | 4 |"),
+    ],
+    ids=["list", "quote", "table"],
+)
+def test_a_growing_container_keeps_every_widget_it_already_shows(text, more):
+    view = markdown.MarkdownView(text)
+    before = descendants(view)
+    view.feed(more)
+    view.finish()
+    after = descendants(view)
+    assert [widget for widget in before if widget not in after] == []
+    assert len(after) > len(before)
+
+
+def shown(widget: Gtk.Widget) -> tuple:
+    """What a widget and those in it show, to compare two trees."""
+    if isinstance(widget, CodeView):
+        language = widget.buffer.get_language()
+        return "code", language and language.get_id(), widget.buffer.text
+    if isinstance(widget, Gtk.Label):
+        return "label", widget.get_label(), widget.get_xalign(), sorted(widget.get_css_classes())
+    if isinstance(widget, Gtk.Grid):
+        return "grid", sorted((tuple(widget.query_child(child)), shown(child)) for child in children(widget))
+    return type(widget).__name__, sorted(widget.get_css_classes()), [shown(child) for child in children(widget)]
+
+
+STREAMED_LINES = [
+    "- item", "- ", "  - nested", "    deeper", "7. seven", "1) one", "> quoted", "> - in a quote", ">", "lazy", "```py", "print(1)",
+    "```", "  ```", "  code", "| a | b |", "|---|--:|", "| 1 | **2** |", "> | c |", "> |---|", "# heading", "===", "---", "", "", "",
+]
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_a_streamed_document_shows_what_its_whole_text_does_at_every_step(seed):
+    rng = random.Random(seed)
+    text = "\n".join(rng.choice(STREAMED_LINES) for _ in range(rng.randint(4, 16)))
+    view = markdown.MarkdownView()
+    while len(view.text) < len(text):
+        view.feed(text[len(view.text):][: rng.randint(1, 9)])
+        view.finish()
+        assert shown(view) == shown(markdown.MarkdownView(view.text)), view.text
+
+
+def test_a_code_view_taken_out_of_a_reply_is_freed():
+    # its language line grew, so the block was built anew; a cycle Python's collector cannot see would keep every one built before
+    view = markdown.MarkdownView("```p")
+    [code] = children(view)
+    found = code.weak_ref(), code.buffer.weak_ref()  # GObject's own: a widget can outlive the Python object that wraps it
+    del code
+    view.feed("y\nx = 1")
+    view.finish()
+    drain()
+    gc.collect()
+    assert [gone() for gone in found] == [None, None]
 
 
 def test_finish_renders_without_waiting_for_idle():
@@ -395,6 +467,19 @@ def test_composer_sends_and_walks_history():
     composer._buffer.set_text("   ")
     assert press(composer, Gdk.KEY_KP_Enter)
     assert sent == ["draft"]
+
+
+def test_an_edited_entry_is_a_draft_the_arrows_leave_alone():
+    composer = Composer()
+    composer.set_history(["one", "two"])
+    assert press(composer, Gdk.KEY_Up)
+    composer._buffer.insert_at_cursor(" and more")
+    assert not press(composer, Gdk.KEY_Down)
+    assert not press(composer, Gdk.KEY_Up)
+    assert composer.text == "two and more"
+    composer._buffer.set_text("")  # emptied by hand, so the next walk starts from the newest entry again
+    assert press(composer, Gdk.KEY_Up)
+    assert composer.text == "two"
 
 
 def test_a_message_the_window_refuses_stays_in_the_composer():
@@ -727,8 +812,9 @@ def test_term_and_code_views_ask_for_a_new_measure_when_their_text_changes(monke
     code = CodeView("x", None, None)
     code.feed("y")
     code.set_text("xyz")
-    code.set_text("new")  # a replaced text changes the buffer twice: delete, then insert
-    assert [made.requests for made in FakeRemeasure.made] == [3, 5]
+    code.set_text("xyz")
+    code.set_text("new")
+    assert [made.requests for made in FakeRemeasure.made] == [3, 3]  # the text a view starts with is measured once it is shown
 
 
 def test_the_chat_follows_new_rows_after_layout_and_only_while_at_the_end():
@@ -811,28 +897,119 @@ class FakeWindow(Gtk.Window):
         self.commands.append((f"toast {text}", None))
 
 
-def test_the_memory_dialog_shows_only_the_newest_answer_and_refreshes_at_idle_alone():
-    parent = FakeWindow({"memory_digest": "likes tea"})
+RUNNING_JOB = {"id": 1, "status": "running, 3s", "running": True, "commands": ["sleep 60"], "log": "/logs/job-1.log"}
+
+
+@pytest.mark.parametrize(
+    ("make", "use"),
+    [
+        (dialogs.MemoryDialog, lambda dialog: dialog._listed(True, ["id:a  [2026-09-30 09:00 · core] likes tea"])),
+        (dialogs.JobsDialog, lambda dialog: dialog._jobs.get_row_at_index(0).emit("activated")),
+        (dialogs.SystemPromptDialog, lambda dialog: dialog._buffer.set_text("be brief")),
+        (lambda parent: dialogs.DiagnosticsDialog(parent, ""), lambda dialog: dialog.feed("boom\n")),
+    ],
+    ids=["memory", "jobs", "system prompt", "stderr"],
+)
+def test_a_closed_dialog_is_freed_with_its_content(make, use):
+    parent, host = FakeWindow({"jobs": [RUNNING_JOB]}), Adw.Window()
+    host.present()
+    dialog = make(parent)
+    whole, content = dialog.weak_ref(), dialog.get_child().weak_ref()
+    dialog.present(host)
+    # libadwaita opens its sheet some frames later, and keeps what is on a sheet that was open
+    run_until(lambda: content().get_mapped(), "the dialog did not come up in time")
+    use(dialog)
+    closing: list[bool] = []
+    dialog.connect("closed", lambda shown: closing.append(shown.get_child() is not None))
+    dialog.close()
+    run_until(lambda: whole().get_root() is None, "the dialog did not leave the window in time")
+    assert closing == [True]  # the closing animation still showed the content
+    parent.queries.clear()  # an answer still on its way may keep it
+    del dialog
+    gc.collect()
+    assert [whole(), content()] == [None, None]
+    host.destroy()
+
+
+def test_a_dialog_held_only_by_its_window_still_answers_its_controls():
+    # the window keeps no Python reference to the system prompt's dialog, whose Python object goes while GTK still shows it
+    parent = FakeWindow({"instructions": "be brief"})
+    dialog = dialogs.SystemPromptDialog(parent)
+    buttons = {child.get_label(): child for child in descendants(dialog.header) if isinstance(child, Gtk.Button)}
+    dialog.present(parent)
+    found = dialog.weak_ref()
+    del dialog
+    gc.collect()
+    buttons["Apply"].emit("clicked")
+    assert [line for line, _done in parent.commands] == ["/system be brief"]
+    buttons["Default"].emit("clicked")
+    assert found()._buffer.text == HELLO["default_instructions"]
+    found().force_close()
+
+
+def test_the_memory_dialog_shows_only_the_newest_answer_and_a_save_asks_for_nothing_itself():
+    parent = FakeWindow()
     dialog = dialogs.MemoryDialog(parent)
-    dialog.refresh()  # a second lookup, asked before the first answered
-    (_, _, older), (_, _, newer) = parent.queries
+    dialog.refresh()  # a second lookup of each, asked before the first answered
+    older, newer = (callback for name, _arg, callback in parent.queries if name == "memory_list")
     newer(True, ["id:b  [2026-09-30 10:00 · auto] newer"])
     older(True, ["id:a  [2026-09-30 09:00 · auto] older"])
     shown = [row.get_title() for row in descendants(dialog._entries) if isinstance(row, Adw.ActionRow)]
     assert shown == ["newer"]
+    older, newer = (callback for name, _arg, callback in parent.queries if name == "memory_digest")
+    newer(True, "- likes tea")
+    older(True, None)
+    assert dialog._digest.get_text() == "- likes tea"
+    asked = len(parent.queries)
     dialog._fact.set_text("a fact")
     dialog._save()
-    # the idle after the command refreshes the dialog; a callback on top would ask twice
+    # the command's idle and the save's own status line refresh the dialog; a callback on top would ask again
     assert parent.commands == [("/memory add a fact", None)]
+    assert len(parent.queries) == asked
+
+
+def test_a_status_line_refreshes_the_digest_and_the_listing_but_repeats_no_search():
+    # a save lands after its command's idle, announced by a status line alone; a search is a call at OpenAI
+    parent = FakeWindow()
+    dialog = dialogs.MemoryDialog(parent)
+    parent.queries.clear()
+    dialog.refresh_stored()
+    assert [name for name, _arg, _callback in parent.queries] == ["memory_digest", "memory_list"]
+    dialog._search.set_text("tea")
+    dialog._searched(dialog._search)
+    parent.queries.clear()
+    dialog.refresh_stored()
+    assert [name for name, _arg, _callback in parent.queries] == ["memory_digest"]
+    dialog.refresh()
+    assert [(name, arg) for name, arg, _callback in parent.queries[1:]] == [("memory_digest", None), ("memory_search", "tea")]
+
+
+def test_a_status_line_reaches_the_open_dialogs_and_a_quiet_commands_own_does_not():
+    refreshed: list[str] = []
+    fake = types.SimpleNamespace(
+        props=types.SimpleNamespace(ready=True), _closing=False, _origin=None, toast=lambda _text: None,
+        chat=types.SimpleNamespace(out=lambda _kind, _text: None),
+        _jobs=types.SimpleNamespace(refresh=lambda: refreshed.append("jobs")),
+        _memory=types.SimpleNamespace(refresh_stored=lambda: refreshed.append("memory")),
+    )
+    window.MainWindow._ev_out(fake, {"ev": "out", "kind": "info", "text": "x"})
+    assert refreshed == []
+    window.MainWindow._ev_out(fake, {"ev": "out", "kind": "status", "text": "memory: saved to core digest"})
+    assert refreshed == ["jobs", "memory"]
+    fake._origin = "quiet"
+    window.MainWindow._ev_out(fake, {"ev": "out", "kind": "status", "text": "saving to the core digest"})
+    assert refreshed == ["jobs", "memory"]  # that command's idle follows and refreshes both
 
 
 def test_a_failed_memory_lookup_is_shown_as_a_failure_not_as_empty_or_results():
     parent = FakeWindow()
     dialog = dialogs.MemoryDialog(parent)
-    parent.queries[-1][2](False, "minx is not running")
+    for _name, _arg, callback in parent.queries:
+        callback(False, "minx is not running")
     shown = [row.get_title() for row in descendants(dialog._entries) if isinstance(row, Adw.ActionRow)]
     assert shown == ["error: minx is not running"]
     assert dialog._status.get_text() == ""
+    assert dialog._digest.get_text() == "error: minx is not running"
     dialog._search.set_text("tea")
     dialog._searched(dialog._search)
     parent.queries[-1][2](False, "minx exited")
@@ -842,36 +1019,34 @@ def test_a_failed_memory_lookup_is_shown_as_a_failure_not_as_empty_or_results():
 
 
 def test_the_jobs_dialog_reloads_a_log_once_its_job_ends_and_stops_a_running_job():
-    running = {"id": 1, "status": "running, 3s", "running": True, "commands": ["sleep 60"], "log": "/logs/job-1.log"}
-    parent = FakeWindow({"jobs": [running]})
+    parent = FakeWindow({"jobs": [RUNNING_JOB]})
     dialog = dialogs.JobsDialog(parent)
-    dialog._open(running)
+    dialog._open(RUNNING_JOB)
 
     def log_reads() -> int:
         return sum(1 for name, _arg, _callback in parent.queries if name == "job_log")
 
     assert log_reads() == 1
-    dialog.refresh([running])
+    dialog.refresh([RUNNING_JOB])
     dialog.refresh()
     assert log_reads() == 1  # every status line refreshes the listing; a running job's log waits for Reload
     assert dialog._stop.get_visible()
     dialog._stop.emit("clicked")
     assert parent.commands == [("/jobs stop 1", None)]
-    dialog.refresh([{**running, "status": "exit 143, 4s", "running": False}])
+    dialog.refresh([{**RUNNING_JOB, "status": "exit 143, 4s", "running": False}])
     assert log_reads() == 2
     assert not dialog._stop.get_visible()
     dialog._popped()
-    dialog.refresh([running])
+    dialog.refresh([RUNNING_JOB])
     assert log_reads() == 2
 
 
 def test_the_jobs_dialog_keeps_its_listing_and_the_newest_log_when_lookups_misbehave():
-    running = {"id": 1, "status": "running, 3s", "running": True, "commands": ["sleep 60"], "log": "/logs/job-1.log"}
-    parent = FakeWindow({"jobs": [running]})
+    parent = FakeWindow({"jobs": [RUNNING_JOB]})
     dialog = dialogs.JobsDialog(parent)
     parent.queries[-1][2](False, "minx exited")  # the jobs are detached and may still run
     assert dialog._listing.get_visible() and not dialog._empty.get_visible()
-    dialog._open(running)
+    dialog._open(RUNNING_JOB)
     view = dialog._log[1]
     dialog._load(1, view)  # Reload, asked before the first log answered
     older, newer = (callback for name, _arg, callback in parent.queries if name == "job_log")
@@ -882,18 +1057,17 @@ def test_the_jobs_dialog_keeps_its_listing_and_the_newest_log_when_lookups_misbe
 
 def test_the_jobs_dialog_shows_only_the_newest_listing():
     # the bridge answers each lookup on its own thread, so an older listing can arrive after a newer one or after an idle's snapshot
-    running = {"id": 1, "status": "running, 3s", "running": True, "commands": ["sleep 60"], "log": "/logs/job-1.log"}
-    ended = {**running, "status": "exit 0, 4s", "running": False}
-    parent = FakeWindow({"jobs": [running]})
+    ended = {**RUNNING_JOB, "status": "exit 0, 4s", "running": False}
+    parent = FakeWindow({"jobs": [RUNNING_JOB]})
     dialog = dialogs.JobsDialog(parent)
     dialog.refresh()  # a second lookup, asked before the first answered
     older, newer = (callback for name, _arg, callback in parent.queries if name == "jobs")
     newer(True, [ended])
-    older(True, [running])
+    older(True, [RUNNING_JOB])
     assert dialog._running == {1: False}
     dialog.refresh()
     dialog.refresh([ended])  # an idle's snapshot, while that lookup is still on its way
-    parent.queries[-1][2](True, [running])
+    parent.queries[-1][2](True, [RUNNING_JOB])
     assert dialog._running == {1: False}
 
 

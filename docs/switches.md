@@ -32,7 +32,7 @@ no tool of the session runs in.
 
 | Switch | Value | Default | Effect | Live |
 |---|---|---|---|---|
-| `--effort` | `none` `minimal` `low` `medium` `high` `xhigh` `max` | `xhigh` | Reasoning effort. Values with narrower model support warn when chosen: `none` is rejected by gpt-6-astra, gpt-6.1-sol, gpt-6.2-astra and gpt-6.2-sol, `minimal` is gpt-5 only, `xhigh` is gpt-5.2 and later, `max` is gpt-5.6 and later. `/effort off` leaves effort to the model. | `/effort` |
+| `--effort` | `none` `minimal` `low` `medium` `high` `xhigh` `max` | `xhigh` | Reasoning effort. Values with narrower model support warn when chosen: `none` is rejected by gpt-6-astra, gpt-6.1-sol, gpt-6.2-astra, gpt-6.2-sol and the pro models, `minimal` is gpt-5 only, `max` is gpt-5.6 and later. The default, `xhigh`, is gpt-5.2 and later, and a launch with it does not warn; the pro models take no `low` either. `/effort off` leaves effort to the model. | `/effort` |
 | `--verbosity` | `low` `medium` `high` | `low` | Text verbosity. | `/verbosity` |
 | `--summary` | `auto` `concise` `detailed` | `auto` | Reasoning-summary style. Requested only when an effort other than `none` is set and summaries are shown. | `/summary` |
 | `--reasoning` | flag | off | Requests reasoning summaries and shows them. | `/reasoning` |
@@ -50,7 +50,7 @@ no tool of the session runs in.
 | `--tool-choice` | `auto` `required` `none` | `auto` | Whether the model must call a tool. `required` binds a turn's first request only: after a tool round the next request goes without it, so the turn can end. | `/set tool_choice` |
 | `--no-parallel-tools` | flag | API default | Sends `parallel_tool_calls: false`. | `/set parallel` |
 | `--stall-notice` | seconds | `5.0` | Prints one notice per silence gap, counted from the moment a request goes out, so the wait for its first byte counts too. `0` disables. | `/set stall_notice` |
-| `--auto-compact` | fraction 0 to 1 | `0.8` | Compacts history past that fraction of the context window. `0` disables compaction and overflow recovery, a token bound included. | `/set auto_compact` |
+| `--auto-compact` | fraction 0 to 1 | `0.8` | Compacts history past that fraction of the context window, or at the most input the model takes (the window less its 128,000 output tokens) where that comes first. `0` disables compaction and overflow recovery, a token bound included. | `/set auto_compact` |
 | `--auto-compact-tokens` | whole number, at least 1 | unset | Compacts history once a response's total tokens reach this count, in place of the fraction's bound, so a model change leaves it where it was; a model without window data compacts too. | |
 
 ## Tools
@@ -60,7 +60,7 @@ no tool of the session runs in.
 | `--tool` | `GROUP` or `GROUP=on\|off`, repeatable | see below | Turns a tool group on (bare) or off. The line reads left to right and the last spec for a group decides. `shell` and `code_interpreter` are API rivals, so turning one on displaces the other. | `/tool <name> [on\|off]` |
 | `--function` | `NAME` or `NAME=on\|off`, repeatable | all four on | Offers (bare) or withholds one tool of the `functions` group: `get_local_time`, `read_file`, `list_dir`, `calc`. The last spec for a tool decides; `--tool functions=off` still withholds all four. | |
 | `--client-tools` | JSON array | none | Needs `--bridge`. The client's own tools, sent with minx's and answered by the client over the protocol; [their format](#client-tools). For a file, pass `"$(cat path)"`. | |
-| `--mcp` | `LABEL=URL[;auth=TOKEN][;approve=always\|never]`, repeatable | none | Adds a remote MCP server and turns on the `mcp` group. A `;` inside the URL stays part of the URL. A label given twice keeps the later server, with a warning. | `/mcp add` |
+| `--mcp` | `LABEL=URL[;auth=TOKEN][;approve=always\|never]`, repeatable | none | Adds a remote MCP server and turns on the `mcp` group. A `;` inside the URL stays part of the URL. A label already in use, by an earlier `--mcp` or a saved server, keeps the later server, with a warning. | `/mcp add` |
 | `--vector-store` | store id, repeatable | none | Attaches a vector store and turns on `file_search`. | `/files store` |
 | `--web-context` | `low` `medium` `high` | unset | Web-search context size. | `/set web_context` |
 | `--allow-domain` | domain, repeatable | empty | Web-search allowlist. Replaces the list rather than adding to it. | |
@@ -100,9 +100,13 @@ takes it, plus two optional flags that are never sent:
 - `name`: the API's rule, `[a-zA-Z0-9_-]+` up to 128 characters, held by no
   built-in tool (the functions, memory's, `fetch_news`, `check_job`,
   `create_tool`, `run_python`) and declared once.
-- `strict` is `true` and `parameters` is already in strict form: every object
-  closed with `additionalProperties: false`, every property in `required`,
-  every number finite.
+- `description` is a string.
+- `strict` is `true` and `parameters` is an object schema already in strict
+  form: every object closed with `additionalProperties: false`, every property
+  in `required`, every number finite, no `anyOf` at its root, and none of the
+  keywords strict mode refuses (`allOf`, `not`, `if`, `then`, `else`,
+  `dependentRequired`, `dependentSchemas`) anywhere in it.
+- No text in it holds an unpaired surrogate.
 - `terminal` (default `false`): when a response says something and every call
   in it is to a terminal tool, their outputs join the history and the turn ends
   without another request; memory's extraction still runs on the turn's reply.
@@ -172,7 +176,9 @@ then the switches. A switch is never written back, so `--model` tries a model
 without replacing the saved one. Tool groups, MCP servers and vector stores are
 saved one entry each rather than as whole lists, so a live change to one of
 them never carries along what `--tool`, `--mcp` or `--vector-store` added for
-that launch.
+that launch. A server or store added live saves its group as on, and `shell` or
+`code_interpreter` turned on live saves the other as off. A command that
+changes nothing, such as `/effort low` under `--effort low`, saves nothing.
 
 An entry that fails its check (an unknown key, a value outside the vocabulary,
 a number out of range, a `max_output_tokens` under 16) is skipped with a
@@ -180,8 +186,9 @@ warning, and the next save drops it. A file that cannot be read as a JSON
 object starts the session from the defaults, with a warning, and the next save
 replaces it. A saved model the API does not serve stops startup (exit 1) with
 the file named: `--model` gets past it for one launch, and in that session
-`/set reset` clears it or `/model` with a model the API serves saves over it.
-A saved `auto: true` is announced at every start, since it answers every gate.
+`/set reset` clears it, or `/model` with a model other than the one `--model`
+named saves over it. A saved `auto: true` is announced at every start without
+`--auto`, since it answers every gate.
 
 `/set reset`, or Reset All Settings at the bottom of either window's sidebar,
 deletes the file first, then puts every setting a slash command changes back to

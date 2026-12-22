@@ -44,7 +44,3 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(1) from None
 
     raise SystemExit(window(args))
-
-
-if __name__ == "__main__":
-    main()

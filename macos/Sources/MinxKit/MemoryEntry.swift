@@ -45,8 +45,13 @@ public struct MemoryEntry: Equatable, Sendable {
         return (entries, "Results for “\(query)”, best match first")
     }
 
+    /// The digest page's text for a memory_digest answer.
+    public static func digest(ok: Bool, data: JSONValue) -> String {
+        ok ? data.string ?? "The digest is empty: no core facts yet." : MinxEvent.failure(data)
+    }
+
     /// A lookup that failed: its error alone, with no caption that would call it empty or a result.
     private static func failed(_ data: JSONValue) -> (entries: [MemoryEntry], status: String) {
-        ([MemoryEntry(id: "", meta: "", text: "error: \(data.string ?? "failed")")], "")
+        ([MemoryEntry(id: "", meta: "", text: MinxEvent.failure(data))], "")
     }
 }

@@ -11,15 +11,34 @@ enum Sheet: String, Identifiable {
 final class MemoryModel: ObservableObject {
     @Published var entries: [MemoryEntry] = []
     @Published var status = ""
+    @Published var digest = ""
     @Published var query = ""
-    @Published var searching = false
+    @Published private(set) var searched = ""  // the search whose results are shown; empty while the listing is
     @Published var fact = ""
     @Published var core = false
     @Published var forgetting: MemoryEntry?
     private var newest = Latest()
+    private var newestDigest = Latest()
 
+    /// Asks again for everything shown.
     func refresh(_ session: Session) {
-        guard !searching else { return search(session) }
+        refreshStored(session)
+        guard !searched.isEmpty else { return }
+        let number = newest.next()
+        session.query("memory_search", arg: .string(searched)) { [weak self] ok, data in
+            guard let self, newest.isCurrent(number) else { return }
+            (entries, status) = MemoryEntry.found(ok: ok, data: data, query: searched)
+        }
+    }
+
+    /// Asks again for what the store answers alone, the digest and the listing; a search shown stays, since each one is a call at OpenAI.
+    func refreshStored(_ session: Session) {
+        let asked = newestDigest.next()
+        session.query("memory_digest") { [weak self] ok, data in
+            guard let self, newestDigest.isCurrent(asked) else { return }
+            digest = MemoryEntry.digest(ok: ok, data: data)
+        }
+        guard searched.isEmpty else { return }
         let number = newest.next()
         session.query("memory_list") { [weak self] ok, data in
             guard let self, newest.isCurrent(number) else { return }
@@ -27,19 +46,11 @@ final class MemoryModel: ObservableObject {
         }
     }
 
-    func search(_ session: Session) {
-        let text = query.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty else {
-            searching = false
-            return refresh(session)
-        }
-        searching = true
-        status = "Searching..."
-        let number = newest.next()
-        session.query("memory_search", arg: .string(text)) { [weak self] ok, data in
-            guard let self, newest.isCurrent(number) else { return }
-            (entries, status) = MemoryEntry.found(ok: ok, data: data, query: text)
-        }
+    /// Shows the results of the search in the field, or the listing when it is empty.
+    func submit(_ session: Session) {
+        searched = query.trimmingCharacters(in: .whitespaces)
+        if !searched.isEmpty { status = "Searching..." }
+        refresh(session)
     }
 }
 
@@ -51,7 +62,7 @@ struct MemoryDialog: View {
     @StateObject private var model = MemoryModel()
 
     var body: some View {
-        // a command's own idle refreshes the dialog, so none of them asks again when done
+        // a command's idle refreshes the dialog, and so does the status line of a save that lands after it, so none asks again when done
         DialogFrame(title: "Memory", dismiss: { dismiss() }) {
             Button {
                 session.run(Command.memoryReload)
@@ -70,6 +81,7 @@ struct MemoryDialog: View {
         }
         .onAppear { model.refresh(session) }
         .onChange(of: session.idles) { _, _ in model.refresh(session) }
+        .onChange(of: session.statusLines) { _, _ in model.refreshStored(session) }
         .alert("Forget this memory?", isPresented: Binding(
             get: { model.forgetting != nil },
             set: { shown in if !shown { model.forgetting = nil } }
@@ -91,12 +103,11 @@ struct MemoryDialog: View {
             HStack {
                 TextField("Search the archive (Return runs it)", text: $model.query)
                     .textFieldStyle(.roundedBorder)
-                    .onSubmit { model.search(session) }
-                if model.searching {
+                    .onSubmit { model.submit(session) }
+                if !model.searched.isEmpty {
                     Button("Clear") {
                         model.query = ""
-                        model.searching = false
-                        model.refresh(session)
+                        model.submit(session)
                     }
                 }
             }
@@ -129,7 +140,7 @@ struct MemoryDialog: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Core facts ride every request as the digest.")
                     .font(fonts.caption).foregroundStyle(.secondary)
-                Text(session.state.memoryDigest ?? "The digest is empty: no core facts yet.")
+                Text(model.digest)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -141,7 +152,7 @@ struct MemoryDialog: View {
         Form {
             TextField("Fact", text: $model.fact)
             Toggle("Core Fact", isOn: $model.core)
-            Text("Explicit saves are stored verbatim. A core fact joins the digest at once.")
+            Text("Explicit saves are stored verbatim. A core fact joins the digest as soon as it is written.")
                 .font(fonts.caption).foregroundStyle(.secondary)
             Button("Save") {
                 let text = model.fact.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -186,7 +197,7 @@ final class JobsModel: ObservableObject {
         session.query("job_log", arg: .number(Double(id))) { [weak self] ok, data in
             guard let self, newestLog.isCurrent(number) else { return }
             // a log is whatever the commands printed, escapes included
-            log = TermText(ok ? (data.string ?? "") : "error: \(data.string ?? "failed")").text
+            log = TermText(ok ? data.string ?? "" : MinxEvent.failure(data)).text
         }
     }
 }

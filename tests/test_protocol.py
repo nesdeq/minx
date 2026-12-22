@@ -203,7 +203,7 @@ def test_both_windows_ask_exactly_the_queries_the_bridge_answers():
         and node.args and isinstance(node.args[0], ast.Constant)
     }
     asked_swift = set(re.findall(r'session\.query\("([a-z_]+)"', SWIFT_DIALOGS.read_text(encoding="utf-8")))
-    assert answered == {"memory_list", "memory_search", "jobs", "job_log"}  # the walk sees the dispatch
+    assert answered == {"memory_list", "memory_search", "memory_digest", "jobs", "job_log"}  # the walk sees the dispatch
     assert asked_gtk == answered
     assert asked_swift == answered
 

@@ -47,7 +47,9 @@ _last_digest: str | None = None
 # tool_search's two empty answers, which executors shows as zero hits
 NO_MEMORIES = "no memories stored yet"
 NO_MATCHES = "no matching memories"
-DIGEST_CHANGED = " (digest changed; prompt prefix and cache reset next call)"
+DIGEST_CHANGED = " (digest changed; the next request carries it)"
+# what every entry point answers before configure opens the store and after flush closes it
+_NOT_OPEN = "error: the memory store is not open"
 
 
 def configure(settings) -> None:
@@ -139,7 +141,7 @@ def _notify_digest() -> None:
 
 def tool_search(query: str, max_results: int | None) -> str:
     if _backend is None:
-        return "error: memory is disabled"
+        return _NOT_OPEN
     try:
         with _lock:
             if not query.strip():
@@ -157,10 +159,10 @@ def tool_search(query: str, max_results: int | None) -> str:
 
 
 def _mutate(verb: str, change: Callable[[Mem0Memory], str]) -> str:
-    """Runs one store change under the lock, refreshes the digest even when the change fails, then hands it to the listener."""
+    """Runs one store change under the lock, then refreshes the digest and hands it to the listener, even when the change fails."""
     backend = _backend
     if backend is None:
-        return "error: memory is disabled"
+        return _NOT_OPEN
     try:
         with _lock:
             try:
@@ -169,14 +171,15 @@ def _mutate(verb: str, change: Callable[[Mem0Memory], str]) -> str:
                 _refresh_digest_locked()  # a failure midway may still have changed the store
     except Exception as exc:
         result = f"error: memory {verb} failed: {type(exc).__name__}: {exc}"
-    _notify_digest()
+    finally:
+        _notify_digest()  # after a Ctrl+C too, which the except lets through
     return result
 
 
 def save(content: str, core: bool, replaces: str | None) -> str:
     """Queues a save behind every write before it and returns at once, so no turn or prompt waits on mem0; its result is reported when it lands."""
     if _backend is None:
-        return "error: memory is disabled"
+        return _NOT_OPEN
     _write_later(lambda: _save_now(content, core, replaces))
     where = "the core digest" if core else "the archive"
     return f"saving to {where}" + (f", replacing entries that contain {replaces!r}" if replaces else "")
@@ -193,7 +196,7 @@ def _save_now(content: str, core: bool, replaces: str | None) -> None:
 
 def list_entries() -> list[str]:
     if _backend is None:
-        return []
+        return [_NOT_OPEN]
     try:
         with _lock:
             return _backend.entries()

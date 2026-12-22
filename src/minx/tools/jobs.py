@@ -37,6 +37,16 @@ def shell_status(returncode: int) -> int:
     return 128 - returncode if returncode < 0 else returncode
 
 
+def kill_group(proc: subprocess.Popen) -> None:
+    """Ends a child started in a session of its own, with everything it started there, and reaps it."""
+    try:
+        # its own session made it a group leader, so the pid names the group even after the leader was reaped
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    proc.wait()
+
+
 def start(commands: list[str], out_dir: Path) -> Job:
     """Launches the commands in order as one detached job, each in its own shell as the foreground runs them."""
     global _next_id

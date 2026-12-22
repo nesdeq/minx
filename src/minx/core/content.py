@@ -1,4 +1,4 @@
-"""Files: attachments in and generated images out across the API boundary, and the safe-name and write primitives every module shares."""
+"""What crosses the API boundary, text it can encode, attachments in and generated images out, and the safe-name and write primitives every module shares."""
 
 from __future__ import annotations
 
@@ -56,7 +56,7 @@ def name_max(directory: Path) -> int | None:
         probe = probe.parent
     try:
         return int(os.pathconf(probe, "PC_NAME_MAX"))
-    except (OSError, ValueError, AttributeError):
+    except OSError:
         return None
 
 
@@ -123,6 +123,17 @@ def write_atomic(path: Path, text: str, mode: int | None = None) -> None:
         raise
 
 
+def encodable(value):
+    """Text, or a JSON value holding some, with each lone surrogate as ?: UTF-8 has no form for one, and the SDK raises on a request that carries it."""
+    if isinstance(value, str):
+        return value if value.isascii() else value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, list):
+        return [encodable(entry) for entry in value]
+    if isinstance(value, dict):
+        return {key: encodable(entry) for key, entry in value.items()}
+    return value
+
+
 def encode_attachment(path: str | Path) -> dict:
     """Builds an input_image or input_file content part with inline base64 data."""
     p = Path(path).expanduser()
@@ -140,7 +151,7 @@ def encode_attachment(path: str | Path) -> dict:
         return {"type": "input_image", "image_url": f"data:{mime};base64,{data}"}
     return {
         "type": "input_file",
-        "filename": p.name,
+        "filename": encodable(p.name),
         "file_data": f"data:{mime};base64,{data}",
     }
 

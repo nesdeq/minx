@@ -85,6 +85,14 @@ def test_signatures_see_a_paragraph_turn_into_a_table():
     assert markup.signature(before[0]) != markup.signature(after[0])
 
 
+def test_a_grown_block_keeps_its_kind_and_a_list_that_turns_loose_its_items():
+    [short], [grown] = (markup.parse(text) for text in ("3. a\n4. b", "3. a\n4. b\n\n5. c"))
+    before, after = markup.signature(short), markup.signature(grown)
+    assert before.kind == after.kind
+    assert after.children[:2] == before.children
+    assert markup.signature(*markup.parse("4. a")).kind != before.kind  # it would number its items otherwise
+
+
 def test_ordered_list_numbering():
     [plain] = markup.parse("1. a\n1. b")
     [started] = markup.parse("7) a\n8) b")

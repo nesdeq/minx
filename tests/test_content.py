@@ -30,6 +30,23 @@ def test_encode_attachment_unknown_type_falls_back_to_octet_stream(tmp_path):
     assert part["file_data"].startswith("data:application/octet-stream;base64,")
 
 
+def test_text_utf8_has_no_form_for_is_marked_and_the_rest_is_left_as_it_is():
+    whole = {"text": "é 日本 👍", "list": ["a", None, 3], "flag": True}
+    assert content.encodable(whole) == whole
+    assert content.encodable({"output": [{"text": "half \ud83d"}, "caf\udce9"]}) == {"output": [{"text": "half ?"}, "caf?"]}
+
+
+def test_a_file_name_that_is_not_utf8_still_attaches(tmp_path):
+    import pytest
+
+    path = os.fsencode(tmp_path) + b"/caf\xe9.pdf"
+    try:
+        os.close(os.open(path, os.O_CREAT | os.O_WRONLY))
+    except OSError:
+        pytest.skip("this filesystem takes UTF-8 names alone")
+    assert content.encode_attachment(os.fsdecode(path))["filename"] == "caf?.pdf"
+
+
 def test_image_and_file_inputs_have_their_own_limits(tmp_path, monkeypatch):
     # the API caps documents at 50 MB and image payload at 512 MB; one blanket limit would refuse images it takes
     monkeypatch.setattr(content, "ATTACHMENT_LIMIT_BYTES", 4)

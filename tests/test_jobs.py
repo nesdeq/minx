@@ -2,6 +2,8 @@
 
 import os
 import signal
+import subprocess
+import sys
 import time
 
 from minx import ui
@@ -209,6 +211,12 @@ def test_stop_ends_a_running_job_and_not_a_finished_one(tmp_path, monkeypatch):
         assert jobs.stop(job) is False
     finally:
         _kill_group(job)
+
+
+def test_killing_a_group_that_already_ended_raises_nothing():
+    proc = subprocess.Popen([sys.executable, "-c", ""], stdin=subprocess.DEVNULL, start_new_session=True)
+    proc.wait()
+    jobs.kill_group(proc)  # there is nothing left to signal
 
 
 def test_a_job_runs_every_command_and_exits_with_the_first_failure(tmp_path, monkeypatch):

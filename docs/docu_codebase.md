@@ -27,9 +27,11 @@ Five decisions define the architecture; every module serves at least one:
    deterministically, in a fixed order, byte-identical across turns. The
    prefix changes mid-session only on a deliberate event: a command that
    changes the instructions or the tools (a tool toggle, `/system`,
-   `/image`, `/mcp`, `/files`), a newly registered user tool, a core-memory
-   change, a compaction, or the eviction of an ephemeral output when a turn
-   finishes cleanly. From gpt-6.2 on, the
+   `/image`, `/mcp`, `/files`, `/set web_context`) or a setting the API keys
+   its cache on (`/model`, `/effort`, `/verbosity`, `/set parallel`,
+   `/set service_tier`; docu_openai.md section 5), a newly registered user
+   tool, a core-memory change, a compaction, or the eviction of an ephemeral
+   output when a turn finishes cleanly. From gpt-6.2 on, the
    API renders top-level `instructions` after the input and bills them
    uncached on every request; minx keeps them there, so a core-memory change
    or `/system` never edits the history, which on gpt-6.2 would also drop
@@ -78,10 +80,10 @@ src/minx/
 │   ├── markdown.py      incremental markdown -> ANSI renderer (streaming-safe)
 │   ├── toolkit.py       tools[] and include[] assembly (fixed order, stable bytes), the family each call comes from
 │   ├── stores.py        vector-store upload, container artifact download
-│   └── content.py       attachments in, generated images out, safe names, exclusive and atomic writes
+│   └── content.py       text a request can carry, attachments in, generated images out, safe names, exclusive and atomic writes
 ├── tools/
 │   ├── executors.py     dispatch of every local work item; the approval boundary
-│   ├── builtin_tools.py simple function tools, run_python, their approvals, the dispatch table
+│   ├── builtin_tools.py simple function tools, run_python, the isolated Python child, approvals, the dispatch table
 │   ├── arith.py         calc's evaluator, a leaf the calc child runs as its script
 │   ├── usertools.py     model-authored tools: create_tool, ast-loaded tool files, the strict-form check
 │   ├── clienttools.py   tools a --bridge client declares and answers: checks, flags, outputs
@@ -100,7 +102,7 @@ src/minx/
     ├── settings.py      the sidebar; every control that changes minx runs one slash command
     ├── dialogs.py       memory, jobs, system prompt, stderr, save, shortcuts, about
     ├── widgets.py       shared labels, rows, code and terminal views
-    ├── markdown.py      markdown blocks as widgets, rebuilt block by block while streaming
+    ├── markdown.py      markdown blocks as widgets, grown in place while streaming
     ├── markup.py        markdown parsing (incremental), Pango markup, block signatures (pure)
     ├── memorylines.py   memory listing and search lines split into id, stamp and text (pure)
     ├── termtext.py      command output in a text view: a carriage return rewriting the line (pure)
@@ -108,7 +110,7 @@ src/minx/
     └── layout.py        the sizes chosen for the window
 
 macos/                   the SwiftUI window: a SwiftPM package with no dependencies
-├── Sources/MinxKit/     no UI: the protocol, the minx process, the transcript its events grow, markdown blocks, the terminal filter, the commands
+├── Sources/MinxKit/     no UI: the protocol, the minx process, the transcript its events grow, markdown blocks, the terminal filter, the commands, the walk through past input, the toast a chain of quiet commands shares
 ├── Sources/Minx/        the app: session and event routing, chat, composer, settings, dialogs
 ├── Sources/MinxIcon/    the app icon, drawn rather than shipped
 ├── Sources/MinxSelfTest/ the checks, as an executable (XCTest ships with Xcode, which minx does not need)
@@ -121,10 +123,12 @@ everything else, so all terminal output funnels through one module.
 `controls.py`, `core/content.py`, `tools/apply_patch.py`, `tools/arith.py`,
 `tools/news.py` and `memory/backends.py` are leaves with no minx imports at
 all, and `saved.py`
-imports settings and `core/content.py` alone. Every file minx creates new goes
+imports settings and `core/content.py` alone. Images, downloads, saved replies
+and transcripts, job logs and the wire log each take a name nothing holds yet,
 through `content.claim` (the first free numbered name, taken in one exclusive
-open) or `content.created` (the same, removed again if the write fails), and
-every file it replaces whole through `content.write_atomic`. `core/engine.py` is the hub: it reaches events,
+open) or `content.created` (the same, removed again if the write fails); a
+patch, a user tool and `settings.json` are written whole in their place, through
+`content.write_atomic`. `core/engine.py` is the hub: it reaches events,
 conversation, toolkit, stores, executors, memory, usertools and clienttools,
 and none of them reach back. `tools/clienttools.py` sits above usertools,
 whose strict-form check and built-in names it reuses; usertools learns the
@@ -175,8 +179,8 @@ and gates (`_raw` and `_line` among them), `events.render_stream`,
 `executors._run_live`, `executors._execute`, `engine.build_request`,
 `engine.run_turn`, `engine.maybe_auto_compact`, `clienttools.ask`,
 `cli.parse_args`, `cli.banner`,
-`cli._init_readline`, `cli.input`, and `commands._COMMANDS` (it wraps
-`attach` and adds `ui-detach`). `tests/test_bridge.py` pins
+`cli._init_readline`, `cli._repl_loop`, `cli.input`, and `commands._COMMANDS`
+(it wraps `attach` and adds `ui-detach`). `tests/test_bridge.py` pins
 every one of them, and `tests/test_protocol.py` pins the protocol itself: the
 events the bridge emits, less `bridge.MACHINE_EVENTS` (`tool` and `call`,
 which only a program reads), are exactly the ones both windows handle, neither
@@ -234,14 +238,18 @@ everything else becomes a user message item and enters
    enabled), tool progress as status lines, images to disk as their item
    completes, citations collected. The final Response object arrives on the
    terminal event; a stream that ends without one says so, and a renderer cut
-   off mid-message still flushes its held tail. The watchdog prints one dry
-   line per silence gap. Each response's reply text joins the transcript, its
-   messages a blank line apart.
-3. **Commit.** Only `status == "completed"` commits: the sent items plus
+   off mid-message still flushes its held tail. A stream cut off before its
+   response, by Ctrl+C or by an error, is closed and counts as a call of
+   unknown cost. The watchdog prints one dry line per silence gap.
+3. **Book and commit.** The usage and the context's token count are taken
+   first. Only `status == "completed"` commits: the sent items plus
    every output item but `image_generation_call` (which `store: false` cannot
    round-trip; the saved file and the reply carry it) append to
-   `StatelessState.history`, dumped by alias so the wire's field names come
-   back as the API spelled them. Anything else returns without advancing.
+   `StatelessState.history` in one step, dumped by alias so the wire's field
+   names come back as the API spelled them. Anything else does not advance.
+   The reply text joins the transcript, its messages a blank line apart, and
+   the sources, the download of cited container files and the usage line come
+   last, so a Ctrl+C in a download costs nothing the response brought.
 4. **Execute.** `executors.collect_work` filters the output for local work
    (`function_call`, `custom_tool_call`, `shell_call`, `apply_patch_call`,
    `mcp_approval_request`); `execute_all` runs each behind its gate and
@@ -258,25 +266,36 @@ everything else becomes a user message item and enters
    final response's reply), and ephemeral tool outputs (fetch_news, and client
    tools flagged `ephemeral`) are
    stubbed out of history, those of an aborted turn too, whose call ids wait in
-   `Repl.ephemeral_ids` for the next clean exit.
-6. **Recover.** `finally`: an aborted turn is preserved: uncommitted
-   pending items (the user message or executed tool outputs) join history
+   `Repl.ephemeral_ids` for the next clean exit. The context's token count then
+   goes back to what stood before the turn's first ephemeral output, a floor
+   under what is left, so a thread that evicts every turn still reaches the
+   compaction bound.
+6. **Recover.** `finally`: an aborted turn is preserved: pending items the
+   history lacks (the user message or executed tool outputs) join it
    and `executors.interrupted_outputs` answers any dangling calls, so the
-   model keeps the context next turn. One exception: a 400 on the turn's
-   first request whose `param` names an input item past the history, or the
-   whole `input` (how the API names an attachment it cannot read), blames the
-   new message, so that message is dropped, not kept, or it would fail every
-   later request the same way. A context overflow before anything
-   committed compacts (`responses.compact`) and retries once; mid-turn
-   overflow preserves the turn and arms a forced compaction between turns
-   (`maybe_auto_compact`, also triggered at 80% of the window). A message that
-   overflows an empty history, or is still over the window after that retry, is
-   named as too large on its own and dropped, not kept.
+   model keeps the context next turn. Before that, `engine._after_refusal`
+   rules on what the API refused, the same whether a 400 says it or an error
+   inside the stream, which arrives under a 200:
+   - An error whose `param` names an input item past the history or the whole
+     `input` (how the API names an attachment it cannot read), or whose code
+     alone blames the input (`_INPUT_CODES`), blames what the request added. A
+     new message is dropped, not kept, or it would fail every later request the
+     same way; a tool's output is replaced by `executors.WITHHELD` and the turn
+     goes on.
+   - A context overflow on the turn's first request compacts
+     (`responses.compact`) and retries once. In a tool round, or once an output
+     item arrived, it preserves the turn and arms a forced compaction between
+     turns (`maybe_auto_compact`, whose own bound is in section 7). A message
+     that overflows an empty history, or is still over the window after that
+     retry, is named as too large on its own and dropped, not kept.
+   - A history too large for its own compaction is compacted with the outputs
+     of its last tool round withheld (`compact_history`, for `/compact` too).
 
 Ctrl+C mid-stream closes the SSE connection and ends the turn, which is then
-preserved like any other aborted turn; Ctrl+C mid-shell kills only that
-command, reports the interrupt to the model, and skips the call's remaining
-commands. A bridge client's `interrupt` op ends the turn the same way and,
+preserved like any other aborted turn; in `calc`, `run_python` or a user tool
+it also ends the child, with everything the child started; mid-shell it kills
+only that command, reports the interrupt to the model, and skips the call's
+remaining commands. A bridge client's `interrupt` op ends the turn the same way and,
 since the turn's next guard refuses to run, a shell command it kills ends the
 turn too.
 
@@ -313,19 +332,23 @@ Read these before changing tool wiring; do not work from memory.
 2. **Simple builtin** (`builtin_tools.py`: `get_local_time`, `read_file`,
    `list_dir`, `calc`): trivial implementations whose home is the shared
    module; definition in `FUNCTION_DEFINITIONS`, handler beside it. `calc`
-   evaluates in a child process running the leaf `tools/arith.py` isolated
-   (`-I`), so Ctrl+C can end a runaway power; the child lifts the interpreter's
-   cap on integer digits, so integers stay exact.
+   evaluates in a child process, `builtin_tools.isolated` running the leaf
+   `tools/arith.py`, so Ctrl+C can end a runaway power; the child lifts the
+   interpreter's cap on integer digits, so integers stay exact.
 3. **Subsystem tool** (`memory/__init__.py`: `search_memory`,
    `save_memory`): the implementation is a package, so the package owns
-   `TOOL_DEFINITIONS` and `HANDLERS` beside `tool_search`/`tool_save`;
+   `TOOL_DEFINITIONS` and `HANDLERS` beside `tool_search`/`save`;
    `builtin_tools` merges the handlers, `toolkit` appends the definitions.
 4. **Custom (freeform) tool** (`run_python`): type `custom`, input is raw
    text, dispatched by item type and approval-gated in executors. Its source
    passes through `builtin_tools.python_source` (CR and CRLF to LF, as the
-   interpreter reads them) before it is shown and before it runs, and it runs
-   isolated (`python -I`) as calc and user tools do, so a module in the output
-   folder cannot stand in for what the reviewed script imports.
+   interpreter reads them) before it is shown and before it runs. It runs as
+   calc and user tools do, through `builtin_tools.isolated`: `python -I -X
+   utf8`, so a module in the output folder cannot stand in for what the
+   reviewed script imports and the locale decides nothing; in a session of its
+   own, which Ctrl+C ends whole; and with its streams in temporary files, since
+   a process the script leaves behind would hold a pipe open, and the call with
+   it.
 5. **API-native / hosted tool** (`web_search`, `image_generation`, `shell`,
    `apply_patch`, `code_interpreter`, `file_search`, `mcp`,
    `programmatic_tool_calling`): no local handler; either the API runs it or
@@ -461,22 +484,22 @@ the name (`[a-z][a-z0-9_]*` up to `API_FUNCTION_NAME_MAX`, 128 characters,
 or fewer where the filesystem's `NAME_MAX` is tighter; no builtin
 collision, and none with a tool the bridge's client declared), `_strictify`s the
 schema (closed objects, all-required, recursing structurally so a property
-literally named "properties" is not mistaken for a keyword, and refusing what
-it cannot close, or a number that is not finite, rather than shipping it),
+literally named "properties" is not mistaken for a keyword, and refusing a
+keyword strict mode does not take, or what it cannot close, rather than
+shipping it), holds the definition to `strict_problem` (the schema in that
+form with no `anyOf` at its root, every number finite, all text encodable),
 normalizes the code's line endings as `run_python` does, parses it with `ast`
 requiring a module-level `run` (never executing at load), compiles the file it
 will write, `TOOL` first, refusing code that parses alone but does not compile
 there (a leading `__future__` import), prompts unless auto stands in, persists
 to `~/.minx/tools/<name>.py`, and registers. At startup every file there passes
-the same checks (its name the file's stem, its schema already in the strict
-form `_strictify` writes with every number finite, which `strict_problem`
-holds client tools to as well, and it compiles) or is
+the same checks (its name the file's stem, `strict_problem`, which holds
+client tools as well, a module-level `run`, and it compiles) or is
 skipped with a warning.
-Calling a user tool runs the file in a fresh isolated subprocess (`python -I`,
-so a module the model left in the output folder cannot shadow the runner's
-imports) with the arguments as JSON on stdin; a spawn failure comes back as an
-error string, and a non-zero exit as one that tells the model to fix and
-resubmit. There is no execution deadline: the tool runs to completion, and
+Calling a user tool runs the file in a fresh subprocess
+(`builtin_tools.isolated`) with the arguments as JSON on stdin; a spawn failure
+comes back as an error string, and a non-zero exit as one that tells the model
+to fix and resubmit. There is no execution deadline: the tool runs to completion, and
 Ctrl+C ends it.
 
 ## 5. Memory
@@ -508,7 +531,9 @@ mid-session), and hides `OPENROUTER_API_KEY` while mem0 builds its clients,
 since mem0 routes its LLM to OpenRouter whenever that variable is set. A
 warmup search loads spaCy, fastembed and the collection eagerly, and the
 capability check that follows requires both spaCy pipelines and BM25 keyword
-search to be live, since mem0 drops any of them with a log line. Every
+search to be live, since mem0 drops any of them with a log line. Last comes
+`_zero_deleted_text` (Privacy, below), which also opens mem0's entity store,
+since mem0 clears a deleted memory's entities only once that is open. Every
 failure there, and a first digest that cannot be read, is a
 `MemoryBackendError` that stops startup (exit 2), the store it opened closed
 first.
@@ -550,9 +575,13 @@ matches as a needle does).
 
 **Privacy.** mem0's history table keeps a row per change, and a delete's row
 holds the deleted text; minx purges the history rows of every memory it
-deletes, through mem0's own connection and lock, with SQLite's
-`secure_delete` on so the text is zeroed rather than freed. mem0's messages
-table in the same database keeps the last ten raw messages of the user's
+deletes, through mem0's own connection and lock, after a Ctrl+C mid-delete too.
+Each purge also takes the rows of every memory mem0 has marked deleted, so one
+that failed is made up for by the next. SQLite's `secure_delete` is on for
+that database and for the two Qdrant keeps (the memories and their entities),
+so a deleted text is zeroed rather than freed; text freed by a version that
+left it off stays in the file until SQLite reuses the page or the file is
+vacuumed. mem0's messages table keeps the last ten raw messages of the user's
 scope (each extraction adds the user message and the reply), which minx
 leaves as mem0 manages it.
 
@@ -571,8 +600,11 @@ runs on the caller's thread, once the writes queued before it have landed, so
 a fact saved a moment ago is in the store when the forget looks for it.
 `memory.save`, behind `save_memory`, `/memory add`, `/memory core` and
 `/remember`, queues an explicit save, stored verbatim (`infer=False`), and
-returns at once (`saving to the archive`); the result, or the failure, arrives
-as its own status line once the write lands. After each completed turn with
+returns at once (`saving to the archive`); once the write lands, a status line
+of its own gives the result, or a warning the failure. Both windows' memory
+dialogs read the digest and the listing again on a status line as on an idle; a
+search they show instead is repeated on an idle alone, since each one is a call
+at OpenAI. After each completed turn with
 user text and a reply, an extraction joins the same queue: mem0 gets the
 turn's first user message text (attachments not included) and the final
 response's reply (text written before a tool round is not included), tagged
@@ -648,7 +680,9 @@ tiers were saved on purpose and which were extracted.
 All output funnels through `ui._raw`/`_line`, which track whether the
 cursor sits at column 0 so status lines never tear a streamed paragraph; a
 re-entrant lock keeps background threads (retention, stall watchdog, job
-reaper) from interleaving mid-line. A line printed while the REPL prompt is
+reaper) from interleaving mid-line, and a line from one of them that comes
+while the main thread is midway through its own waits in `ui._held` until that
+one ends. A line printed while the REPL prompt or a gate is
 open erases the prompt's row, prints above it, and redraws the prompt with
 what was typed so far. Untrusted text (model output, tool results, web titles)
 is stripped of control bytes before it reaches the terminal: C0 apart from tab
@@ -665,19 +699,29 @@ markdown incrementally (bold/italic/code/links and images as their labels, which
 bullets/ordered items/quotes/fences/tables, hanging-indent word wrap measured
 in terminal cells, OpenAI citation-token stripping) with one hard invariant:
 **output is chunk-invariant**, the same text renders identically however the
-deltas split it. Emphasis has two spellings and they never cross: only the
+deltas split it. A line wraps at a space or before a letter two cells wide,
+since Chinese and Japanese put no space between words. The first row counts the
+reply prefix, and a table or a code block that opens a reply starts on the row
+below it, since its rows must line up. A tab at a line's start counts to the
+next multiple of four columns, as in both windows. Emphasis has two spellings
+and they never cross: only the
 delimiter that opened a span may close it. A star, single or double, opens
-only where a closer follows on the line, outside code spans, and a star closes
+only where a closer follows on the line, outside code spans, link labels and
+destinations, and a star closes
 only where CommonMark's flanking rules let it, as both windows read it, so
-`rm *.tmp` and `f(*args) and g(*args)` keep their stars. `_` is read under
+`rm *.tmp` and `f(*args) and g(*args)` keep their stars. The lookahead and the
+render ask one function (`_closes`), so an opener is never taken without its
+closer. `_` is read under
 stricter rules than `*`, since identifiers carry underscores and losing one
 renames the thing in front of the user: a lone `_` opens only where
 CommonMark's flanking rules allow AND the rest of the line already holds a
 closer; an underscore still inside the opener's own word settles it as a name
 outright, so `_leading_underscore` keeps its marker whatever follows on the
-line; and a run of two or more (`__init__`) is never a marker at all. That
-closer lookahead, for `*` and `_` alike, is the one place the renderer may
-hold a whole line.
+line; and a run of two or more (`__init__`) is never a marker at all. The
+renderer holds back only what later text decides: an emphasis opener until its
+closer or the line's end, a bracket until its label and destination close or
+the line ends, a fence's marker line until its newline, and a table until a line
+that is not a row.
 A marker is markup and never reaches the terminal: a fence's backticks or
 tildes and its info string are consumed like an inline span's, and the block
 renders under a dim `│` gutter at the opener's indent, verbatim and unwrapped,
@@ -703,15 +747,17 @@ turns color off for exactly that, so the windows get raw markdown to render.
 The windows render replies themselves, from the raw markdown the bridge sends.
 GTK parses with markdown-it-py into native widgets, re-parsing only from the
 last block that later text can still change (`markup.IncrementalParse`, equal
-to a full parse at every length), and rebuilds only the blocks whose signature
-changed; the macOS window does the same with its own CommonMark block reader
-(`MarkdownStream` in MinxKit). That reader counts a tab to the next multiple of
-four columns, the whitespace after a quote or list marker in columns too,
-starts a new list when the bullet or delimiter changes, shows an
-image as a link to its source, and nests quotes and lists `Markdown.maxNesting`
-deep (20, markdown-it's commonmark preset), past which deeper markers read as
-text where GTK drops them. Reference-style links (`[a][1]` under a `[1]: url`
-line) are the one construct it leaves unresolved, which GTK resolves. Both send command output through a terminal
+to a full parse at every length). A widget whose block's signature held is kept,
+and the last one grows in place, inside a list, a quote or a table too. The
+macOS window parses the same way with its own CommonMark block reader
+(`MarkdownStream` in MinxKit) and leaves the views to SwiftUI. That reader
+counts a tab to the next multiple of four columns, the whitespace after a quote
+or list marker in columns too, starts a new list when the bullet or delimiter
+changes, shows an image as a link to its source, and nests quotes and lists
+`Markdown.maxNesting` deep (20, markdown-it's commonmark preset), past which
+deeper markers read as text where GTK drops them. Reference-style links
+(`[a][1]` under a `[1]: url` line) are the one construct it leaves unresolved,
+which GTK resolves. Both send command output through a terminal
 filter: escapes dropped, a carriage return rewriting the line, and a string
 command left unterminated at a line break released as text rather than
 swallowing everything after it. The same filter cleans what either window
@@ -730,13 +776,15 @@ untouched on bad input). Price and context-window tables carry a
 (cost estimation off, auto-compact disarmed, both announced). The price tables
 hold the standard tier's rates, so a response served on another tier gets no
 estimate either and marks the session estimate partial, its tokens still
-counted. `SessionUsage.unpriced` counts those calls, so `cost_complete` is
+counted. `SessionUsage.unpriced` counts those calls and the ones cut off
+before their response, whose tokens nothing reports, so `cost_complete` is
 `unpriced == 0` and a bridge client tells a fully priced turn by an
 unchanged count across it. `/usage` counts a compaction call as it counts a turn.
-Auto-compaction arms at `auto_compact_threshold` of the window, or at
-`auto_compact_tokens` (`--auto-compact-tokens`) in its place, which holds
-across a model change and needs no window data; a threshold of 0 still
-disarms both. The
+Auto-compaction arms at `auto_compact_threshold` of the window, or at the most
+input the model takes (the window less `MAX_OUTPUT_TOKENS`) where that comes
+first, as it does on the 400,000-token models; or at `auto_compact_tokens`
+(`--auto-compact-tokens`) in place of both, which holds across a model change
+and needs no window data; a threshold of 0 still disarms all of it. The
 shell/code_interpreter API rivalry is enforced in one place
 (`Settings.enable_tool`). Every numeric limit is a named constant beside the
 code it bounds, and one that refuses a value states the limit in its message.
@@ -768,7 +816,7 @@ no key in saved.py, so neither the file nor a reset touches them.
 
 ## 8. Testing
 
-`pytest tests/ -q`: offline, about 12 seconds, no network, no API key. The
+`pytest tests/ -q`: offline, about 14 seconds, no network, no API key. The
 checks come from the `dev` extra, which install.sh leaves out and its rebuild
 drops: `uv pip install --python .venv/bin/python -e '.[dev]'` after every
 install.sh run. The
@@ -786,8 +834,11 @@ enforces and any change must keep:
 - **Exit paths** (`test_run_turn.py`, `test_autocompact.py`): every way a
   turn dies leaves history free of unanswered tool calls (interrupt stubs
   answer them) while keeping the turn's context and every output that
-  finished; a new message the API refused is dropped; overflow recovery
-  compacts-and-retries pre-commit, preserves-and-arms mid-turn; a clean finish
+  finished; a new message the API refused is dropped and a refused tool output
+  withheld, a 400 and an error inside the stream alike; overflow recovery
+  compacts-and-retries on the first request, preserves-and-arms after it, and
+  compacts without the last outputs a history too large to compact whole; a
+  call cut off counts as unpriced; a clean finish
   hands memory the first user text and the final reply, shows the sources,
   fetches cited container files and counts searches and images.
 - **Security boundaries** (`test_executors.py`, `test_builtin_tools.py`,
@@ -798,38 +849,47 @@ enforces and any change must keep:
   gate, a feed body is parsed as data, job logs are unique and owner-only,
   capture caps hold with a note inside the budget.
 - **Renderer chunk-invariance** (`test_markdown.py`): every feature is
-  tested split across arbitrary delta boundaries; tables fit the width and
-  hold their styles across a cell wrap.
+  tested split across arbitrary delta boundaries; an emphasis opener is taken
+  only with its closer; tables fit the width and hold their styles across a
+  cell wrap.
+- **The terminal's rows** (`test_ui.py`, `test_events.py`): the first row
+  leaves room for the reply prefix, a background line waits for the open line,
+  and an interrupted gate leaves its own row.
 - **The patch engine** (`test_apply_patch.py`): anchors, end-of-file hunks,
   whitespace fuzz, the line-ending rules for LF, CRLF and mixed files, each
   refusal by name, and generative fuzz round-trips.
 - **Memory honesty** (`test_memory_facade.py`, `test_mem0_backend.py`,
-  executors tests): errors never render as zero hits, the digest listener
-  fires on save/forget and never on search, a save returns before its write,
+  executors tests): errors never render as zero hits nor a store not open as an
+  empty one, the digest listener fires on save/forget, an interrupted one too,
+  and never on search, a save returns before its write,
   writes land in the order asked and a forget after them, backend access is
   serialized,
-  replaces deletes across tiers and purges the history it leaves, a failing
+  replaces deletes across tiers and purges the history it leaves, an
+  interrupted or failed purge leaves nothing for good, a deleted text is gone
+  from the files, a failing
   delete is named, and Ctrl+C at exit abandons rather than hangs.
 - **Startup and the loop** (`test_startup.py`): the eager failures keep their
   exit codes; the memory-dir lock comes before the settings file and the
   store, the settings before the client, memory before the output link; Ctrl+C
   during startup exits 130 without a traceback; both exit paths flush
-  retention; and nothing typed at the prompt (a bad command, a dying turn,
-  Ctrl+C) ends the session.
+  retention; and nothing typed at the prompt (a bad command, a byte that is not
+  UTF-8, a dying turn, Ctrl+C) ends the session.
 - **The wire log** (`test_wire_log.py`): an MCP bearer token is redacted from
   the log and never from the live request, and the file is owner-only.
 - **Saved settings** (`test_saved.py`, `test_startup.py`): switches never
-  reach the file, a default leaves it, bad entries warn and are dropped at the
+  reach the file, a live change saves the group or the rival it switches along,
+  a default leaves the file, bad entries warn and are dropped at the
   next save, the file is owner-only, argv outranks it at startup, and `/auto`
   and `/set reset` reach `create_tool`'s gate too.
 - **The windows** (`test_bridge.py`, `test_protocol.py`, `test_backend.py`,
   `test_widgets.py`, `test_zoom.py`, `test_markup.py`, `test_termtext.py`,
   `test_memorylines.py`, `test_launch.py`, `test_macos.py`): the bridge's
   rebinding of minx internals and its protocol, the event set both windows
-  handle, the spawn and its failure modes, the widgets on a real display, the
-  incremental parse against a full one, the memory dialog's parse of the lines
-  the backend writes, and which variant a given argv and platform picks. The
-  display-bound files skip where there is none.
+  handle, the spawn and its failure modes, the widgets on a real display (a
+  streamed document showing what its whole text does at every step, a closed
+  dialog freed with its content), the incremental parse against a full one, the
+  memory dialog's parse of the lines the backend writes, and which variant a
+  given argv and platform picks. The display-bound files skip where there is none.
 - **The machine interface** (`test_bridge_stdio.py`, `test_clienttools.py`,
   `test_bridge.py`, `test_run_turn.py`): `minx --bridge` runs as a real child
   (`tests/bridge_child.py` scripts its OpenAI client and makes a library print
@@ -839,9 +899,14 @@ enforces and any change must keep:
   stderr and one `idle` per request; a declaration or an output the API would
   refuse is refused, and an interrupt lands only inside its own turn step.
 - **The spawns** (`test_spawns.py`): the modules that start processes are
-  exactly the known five, and every spawn in them chooses its stdin and
+  exactly the known four, and every spawn in them chooses its stdin and
   redirects its output, so no child reads the user's keystrokes or writes past
   minx.
+- **The installer** (`test_install.py`): install.sh with a stub for every
+  outside tool. A run killed while it builds or commits the venv leaves the last
+  whole one to the next, the launcher names an app minx does not look for by its
+  whole path, and a desktop tool that fails does not end the install. Nothing
+  past the launcher on macOS, and no `--uninstall`, is reached.
 
 Known gaps, so nobody reads the suite as wider than it is: `Mem0Memory`'s
 construction is tested against a stand-in mem0 module (the environment set
@@ -849,7 +914,8 @@ before the import, the private folders, the hidden OpenRouter key, the
 capability checks), and mem0's own classes are built offline where they need
 no network: `OpenAILLM`, for what the extraction call carries,
 `SQLiteManager`, which the history purge runs against, and the Qdrant store,
-whose point count and BM25 probe minx reads. What stays live-only is the config
+whose point count and BM25 probe minx reads and whose files a deleted text must
+leave. What stays live-only is the config
 dict mem0 parses, the warmup against real embeddings, spaCy and fastembed's
 BM25 data, and `close()`.
 
@@ -863,8 +929,9 @@ The macOS window carries its own checks, since none of it is Python:
 checkout, covers the protocol (every field of the idle snapshot), the markdown
 blocks (a streamed reply parses as the whole text does, at every length), the
 terminal filter, the UTF-8 carry of the stderr reader, the memory dialog's
-reading of listing and search lines, review cards, the command quoting, the
-reason a refused request gives, the transcript's rows as minx's events grow
+reading of the digest, of listing and of search lines, review cards, the command
+quoting, the walk through past input, the toast a chain of quiet commands
+shares, the reason a refused request gives, the transcript's rows as minx's events grow
 them (lines merged, a gate under its block, a command's output in its own row,
 held text landing at a flush), the page for a start that failed, and the
 bundled font; then, with an interpreter named, it boots the real bridge
@@ -929,6 +996,13 @@ XCTest ships with Xcode, and the Command Line Tools are all minx asks for.
   transport's own error or wrapped in `APIConnectionError` depends on the SDK
   release, and `test_run_turn` pins the `httpx2` family: a test built on the
   legacy one passes against a handler that catches nothing.
+- The SDK encodes a request as strict UTF-8, so one lone surrogate in the
+  history fails it and every request after it. A program's JSON can carry one,
+  and Python makes one of an argv or file-name byte that is not UTF-8, so
+  `content.encodable` writes each as `?` where text enters a request: the
+  message (`cli`), an attachment's name, the instructions
+  (`engine.instructions`) and every tool output (`executors.execute_all`). A
+  tool definition that holds one is refused instead.
 - shell and code_interpreter are mutually exclusive per request (API 400,
   undocumented); `enable_tool` displaces the rival.
 - `max_output_length` on shell calls is a combined stdout+stderr character
@@ -963,13 +1037,16 @@ XCTest ships with Xcode, and the Command Line Tools are all minx asks for.
   signal, so a blocked wait never returns to run it, and it ignores the mask
   under which `Channel.emit` writes a line whole. The signal goes out only
   while the main thread is inside `engine.run_turn` or the compaction after it
-  (`Session.interruptible`), the two steps `cli._repl_loop` catches Ctrl+C
-  around; between them, where a KeyboardInterrupt would end minx, the
-  request is only marked stopped, and the turn's next `guard` raises instead.
+  (`Session.interruptible`); outside them the request is only marked stopped,
+  and the turn's next `guard` raises instead. No compaction follows an
+  interrupted turn (`Session.unless_ended`).
   `Session.on_sigint` drops a protocol SIGINT that lands after its step ended,
   so it can never reach `input()` and make a second `idle`; any other SIGINT
   raises as Ctrl+C always has. Request start and end take `Session._lock`,
-  so an interrupt never names the request after the one it meant.
+  so an interrupt never names the request after the one it meant. A closing
+  client (`Session.close`) signals the main thread only while a request runs,
+  the last one ending with `cli._repl_loop`: what follows it is the flush of
+  memory's writes, which a signal would abandon.
 - The GTK window needs the venv to see the system PyGObject, so on Linux it is
   built with `--system-site-packages` on the system's own 3.14, whatever patch
   the distribution ships; a venv without it makes `import gi` fail. The macOS
@@ -980,6 +1057,11 @@ XCTest ships with Xcode, and the Command Line Tools are all minx asks for.
   survives. The old venv waits in `.venv.previous` until the new one has passed
   the install's checks (on macOS, the window's selftest, just before the app
   swap), and is put back if the run fails or is interrupted.
+- A GTK child widget's signal handler that holds the dialog or view around it is
+  a cycle Python's collector cannot see, so what was closed or removed is never
+  freed. A handler holds the buffer alone, as `CodeView`'s Copy does, or reaches
+  its dialog through `dialogs._weakly`; libadwaita keeps the sheet a dialog was
+  shown on, so `_Dialog.do_unroot` takes the content off it.
 - SwiftUI's `@State` is a macro in the current SDK and its plugin ships only
   with Xcode, so the window holds view state in `@StateObject` over the small
   `Local` box instead; everything else builds with the Command Line Tools.
@@ -995,10 +1077,10 @@ XCTest ships with Xcode, and the Command Line Tools are all minx asks for.
   memory digest out of the file. The windows' text zoom is theirs alone, so
   `/set reset` leaves it.
 - Saving is a diff against the post-argv snapshot, so it records changes, not
-  intent. `/mcp add` under a launch whose `--mcp` already turned the `mcp`
-  group on changes nothing about the group, and the next plain start lists the
-  saved server with the group off. `/files store` under `--vector-store` does
-  the same to the `file_search` group.
+  intent: `/effort low` under `--effort low` saves nothing. A command that
+  switches a second key along (a server's or a store's group on, an API rival
+  off) would lose it the same way wherever a launch switch had done so
+  already, so `saved._written` names those keys and `sync` writes them too.
 
 ## 11. API coverage
 
@@ -1041,14 +1123,15 @@ Which OpenAI capabilities minx wires; the API itself is documented in
 
 What both windows and `minx --bridge` speak: one JSON object per line, UTF-8,
 each way. A window runs `python -I -c "from minx.bridge import main; main()"
-<request fd> <event fd> <switches>` over two pipes of its own; a program runs
-`minx --bridge <switches>` and writes requests to its stdin and reads events
-from its stdout, while stderr carries everything else minx and its libraries
-print, `--help` and a switch the parser refuses included. Every switch works
-under both (`--client-tools` needs `--bridge`); a startup check that fails
-arrives as an `out` error, then the exit. A line that is not a JSON object, or an op the bridge
-does not know, is skipped. Closing stdin ends the session: a running turn
-ends as on Ctrl+C, memory is flushed, and minx exits.
+<request fd> <event fd> <switches>` over two pipes of its own (the GTK window's
+boot line first puts the package's source root, passed ahead of the descriptors,
+on `sys.path`); a program runs `minx --bridge <switches>` and writes requests to
+its stdin and reads events from its stdout, while stderr carries everything else
+minx and its libraries print, `--help` and a switch the parser refuses included.
+Every switch works under both (`--client-tools` needs `--bridge`); a startup
+check that fails arrives as an `out` error, then the exit. A line that is not a
+JSON object, or an op the bridge does not know, is skipped. Closing stdin ends
+the session: a running turn ends as on Ctrl+C, memory is flushed, and minx exits.
 
 ### Requests
 
@@ -1057,8 +1140,8 @@ ends as on Ctrl+C, memory is flushed, and minx exits.
 | `line` | `id`, `text`, `history` | One REPL line, a message or a slash command. Lines queue; `busy` starts each, its one `idle` ends it. `history: true` keeps a one-line text in readline's history. |
 | `answer` | `id`, `value` | Answers the `confirm` gate `id` with one of its `choices`; another id or value is ignored. |
 | `result` | `id`, `output` | Answers the `call` `id`. `output` is a string, or a non-empty list of `{"type": "input_text", "text": ...}` and `{"type": "input_image", "image_url": "data:image/<png\|jpeg\|webp\|gif>;base64,...", "detail": "low\|high\|auto\|original"}` items, `detail` optional. Any other output reaches the model as an `error:` string and a `warn` line. A result for a call no longer waited on is dropped. |
-| `interrupt` | `id` | Ends the turn of request `id` while that request runs, as Ctrl+C would: the stream, gate or call it waits on breaks, an unanswered call is stubbed as interrupted, the turn is kept in context, and the request ends with its one `idle`. For another id, or a request that runs no turn, it does nothing. |
-| `query` | `id`, `name`, `arg` | A read-only lookup served even mid-turn, answered by `result`: `memory_list`, `memory_search` (`arg` the query), `jobs`, `job_log` (`arg` the job id). |
+| `interrupt` | `id` | Ends the turn of request `id` while that request runs, as Ctrl+C would: the stream, gate or call it waits on breaks, an unanswered call is stubbed as interrupted, the turn is kept in context, and the request ends with its one `idle`. For another id, or a request that runs no turn, it does nothing. The turn of a launch's `--prompt` has a null `id`, so no `interrupt` can name it: a SIGINT to the process ends it. |
+| `query` | `id`, `name`, `arg` | A read-only lookup served even mid-turn, answered by `result`: `memory_list`, `memory_search` (`arg` the query), `memory_digest`, `jobs`, `job_log` (`arg` the job id). |
 
 ### Events
 
@@ -1067,16 +1150,16 @@ ends as on Ctrl+C, memory is flushed, and minx exits.
 | `hello` | `minx_version`, `default_model`, `default_instructions`, `models`, `model_data_verified`, `tool_notes`, `vocab` | First, before minx starts. |
 | `history` | `items` | readline's saved lines. |
 | `busy` | `id`, `text` | Request `id` started; a `--prompt` from the launch arrives with a null `id` and its `text`. |
-| `idle` | `id`, `state` | Request `id` finished (null before the first request); `state` is the session snapshot. |
+| `idle` | `id`, `state` | Request `id` finished (null before the first request); `state` is the session snapshot, its keys in `bridge.Session.snapshot`. |
 | `out` | `kind`, `text` | A line: `status`, `info`, `plain`, `warn`, `error`, `line` or `raw`, control characters stripped. |
 | `reply`, `delta`, `break` | `delta`: `text` | The reply starts, streams as raw markdown, and a line ends. |
 | `dim` | `kind`, `text` | Side text: `reasoning`, `code`, `shell` or `dim`. |
 | `block` | `title`, `body` | What a gate asks about, hidden characters written as escapes. |
 | `confirm`, `confirm_end` | `id`, `prompt`, `choices`; `id`, `value` | A gate opens; it closes with the answer, `interrupted` on Ctrl+C. |
-| `citations` | `urls`, `files` | The reply's sources. |
+| `citations` | `urls`, `files` | The reply's sources: `urls` a list of `{"url": ..., "title": ...}`, `files` a list of file names. |
 | `image` | `path` | An image saved in the output folder. |
-| `shell_start`, `shell_end` | `command`; `outcome`, `interrupted` | One approved shell command runs. |
-| `result` | `id`, `ok`, `data` | A query's answer. |
+| `shell_start`, `shell_end` | `command`; `outcome`, `interrupted` | One approved shell command runs. `outcome` is `{"type": "exit", "exit_code": ...}`, `{"type": "timeout"}`, or `{"type": "error"}` for a command that gave no result; `interrupted` is true when Ctrl+C ended it. |
+| `result` | `id`, `ok`, `data` | A query's answer; `ok` false makes `data` the reason. `memory_list`: a list of entries, each a line of text. `memory_search`: text, a hit a line. `memory_digest`: text, or null with no core facts. `jobs`: a list of `{"id", "status", "running", "commands", "log"}` objects, `log` the path. `job_log`: the log as the commands printed it, escapes included. |
 | `tool` | `name`, `kind` | A tool call starts, the moment the model emits it. `kind`: `builtin` (minx's functions, `run_python`, `shell`, `apply_patch`), `hosted` (`web_search`, `file_search`, `image_generation`, `code_interpreter`, `programmatic_tool_calling`, or an MCP call by its tool's name), `client`, `user` or `memory`. |
 | `call` | `id`, `name`, `arguments` | A client tool's call, `arguments` parsed; the turn waits for the `result` with this `id`. |
 
@@ -1088,7 +1171,7 @@ Both windows skip `tool` and `call` (`bridge.MACHINE_EVENTS`).
 |---|---|
 | `summary` | The text both windows show. |
 | `cost` | The session's USD estimate, every digit. |
-| `unpriced` | Calls whose cost is unknown so far: a response with no usage block, or a model or service tier the price tables lack. A turn was priced whole when it did not change across it. |
+| `unpriced` | Calls whose cost is unknown so far: a response with no usage block, a stream cut off before its response, or a model or service tier the price tables lack. A turn was priced whole when it did not change across it. |
 | `memory` | mem0's own OpenAI calls since start, by operation: `searches` (the startup warmup among them), `saves`, `extractions`, with `llm_model` and `embedding_model`. A search embeds its query, a save what it stores; an extraction is one LLM call plus the embeddings of the exchange, the facts and their entities (docu_mem0.md section 1). None of it is in `cost`. |
 
 A turn with a terminal client tool, as a program sees it: the reply's words,
@@ -1106,5 +1189,5 @@ out  {"ev": "out", "kind": "status", "text": "perform({\"move\": \"wave\"})"}
 out  {"ev": "call", "id": 1, "name": "perform", "arguments": {"move": "wave"}}
 in   {"op": "result", "id": 1, "output": [{"type": "input_text", "text": "waved"}]}
 out  {"ev": "break"}
-out  {"ev": "idle", "id": 7, "state": {"usage": {"summary": "...", "cost": 0.000125, "unpriced": 0, "memory": {"searches": 0, "saves": 0, "extractions": 0, "llm_model": "gpt-6-luna", "embedding_model": "text-embedding-3-small"}}, ...}}
+out  {"ev": "idle", "id": 7, "state": {"usage": {"summary": "...", "cost": 0.000125, "unpriced": 0, "memory": {"searches": 1, "saves": 0, "extractions": 0, "llm_model": "gpt-6-luna", "embedding_model": "text-embedding-3-small"}}, ...}}
 ```

@@ -136,8 +136,10 @@ def _check_image(item: dict) -> None:
     if not sep or head.removeprefix("data:") not in _IMAGE_MEDIA_TYPES or not head.startswith("data:"):
         raise ValueError(f"input_image needs image_url as a base64 data URL of {', '.join(_IMAGE_MEDIA_TYPES)}")
     try:
-        base64.b64decode(data, validate=True)
+        image = base64.b64decode(data, validate=True)
     except binascii.Error as exc:
         raise ValueError(f"input_image's data URL holds invalid base64: {exc}") from None
+    if not image:
+        raise ValueError("input_image's data URL holds no image")
     if "detail" in item and item["detail"] not in _IMAGE_DETAILS:
         raise ValueError(f"detail must be one of {', '.join(_IMAGE_DETAILS)}")

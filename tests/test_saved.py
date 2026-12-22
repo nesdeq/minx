@@ -115,7 +115,33 @@ def test_switches_are_never_saved(tmp_path):
         "effort": "low",
         "tool.web_search": False,
         "mcp.live": {"url": "https://y", "authorization": None, "require_approval": "always"},
+        "tool.mcp": True,
     }
+
+
+def test_a_live_change_holds_at_the_next_start_whatever_this_launchs_switches_hid(tmp_path):
+    # the switch had already set the group or the rival, so the command's own change to it never shows as one
+    for name, saved_first, argv, line, on, off in (
+        ("server", {}, ["--mcp", "lab=https://x"], "/mcp add live https://y", "mcp", None),
+        ("store", {}, ["--vector-store", "vs_9"], "/files store vs_1", "file_search", None),
+        ("shell", {"tool.shell": False, "tool.code_interpreter": True}, ["--tool", "code_interpreter=off"],
+         "/tool shell on", "shell", "code_interpreter"),
+        ("container", {}, ["--tool", "shell=off"], "/tool code_interpreter on", "code_interpreter", "shell"),
+    ):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / "settings.json").write_text(json.dumps(saved_first))
+        commands.handle(_repl(folder, argv), line)
+        _, restarted, problems = _started(folder)
+        assert problems == [] and on in restarted.enabled_tools and off not in restarted.enabled_tools, name
+
+
+def test_a_group_turned_off_stays_off_with_its_server_saved(tmp_path):
+    repl = _repl(tmp_path)
+    commands.handle(repl, "/mcp add lab https://x")
+    commands.handle(repl, "/tool mcp off")
+    _, restarted, _ = _started(tmp_path)
+    assert [server.label for server in restarted.mcp_servers] == ["lab"] and "mcp" not in restarted.enabled_tools
 
 
 def test_a_saved_value_survives_a_launch_that_overrides_it(tmp_path):
@@ -168,9 +194,13 @@ def test_bad_entries_warn_and_are_skipped(tmp_path):
         "temperature": 9,
         "top_p": float("nan"),
         "stats": "yes",
+        "image.model": " ",
         "tool.warp": True,
         "mcp.lab": {"url": ""},
+        "mcp.docs": {"url": " ", "authorization": None, "require_approval": "always"},
+        "mcp. ": {"url": "https://x", "authorization": None, "require_approval": "always"},
         "vector_store.vs_1": "yes",
+        "vector_store. ": True,
         "nonsense": 1,
     }))
     store, settings, problems = _started(tmp_path)
@@ -180,7 +210,7 @@ def test_bad_entries_warn_and_are_skipped(tmp_path):
     assert settings.temperature is None and settings.top_p is None and settings.stats is False
     assert settings.enabled_tools == defaults.enabled_tools
     assert settings.mcp_servers == [] and settings.vector_store_ids == []
-    assert len(problems) == 8 and all("skipped" in problem for problem in problems)
+    assert len(problems) == 12 and all("skipped" in problem for problem in problems)
     settings.stats = True
     store.sync(settings)
     assert _file(store) == {"model": "gpt-5.4", "stats": True}  # the next save drops what was skipped

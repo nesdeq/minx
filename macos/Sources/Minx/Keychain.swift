@@ -26,7 +26,6 @@ enum Keychain {
         return key
     }
 
-    @discardableResult
     static func write(_ key: String) -> Bool {
         let data = Data(key.utf8)
         let update: [String: Any] = [kSecValueData as String: data]

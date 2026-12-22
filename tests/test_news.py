@@ -63,6 +63,16 @@ def test_clean_html_unescapes_before_stripping():
     assert "<script>" not in cleaned
 
 
+def test_a_less_than_sign_in_the_text_is_not_a_tag():
+    for given, text in (
+        ("<p>Shares &lt; $5 were hit</p><p>Next</p>", "Shares < $5 were hit Next"),
+        ("<p>Growth &lt;2% this year, inflation down</p><p>More</p>", "Growth <2% this year, inflation down More"),
+        ("<p>if a &lt; b and c &gt; d</p>", "if a < b and c > d"),
+        ("one<!-- note --><br/>two<?php x ?></P >three", "one two three"),
+    ):
+        assert news._clean_html(given) == text
+
+
 def test_feed_domain_drops_credentials_and_folds_case():
     assert news._feed_domain("https://user:pass@example.com/feed") == "example.com"
     assert news._feed_domain("https://WWW.Wired.COM/feed/rss") == "wired.com"

@@ -5,7 +5,7 @@ import json
 from types import SimpleNamespace
 
 import httpx2
-from openai import APIConnectionError
+from openai import APIConnectionError, APIError
 
 from minx import memory
 from minx.core import content, engine, stores
@@ -390,6 +390,124 @@ def test_a_rejection_that_is_not_the_new_message_keeps_it():
         assert repl.state.history == ORIGINAL + PENDING, error.param
 
 
+def _stream_error(code, param=None):
+    """What the SDK raises for an error event inside a stream, whose HTTP status was 200."""
+    request = httpx2.Request("POST", "https://api.openai.com/v1/responses")
+    return APIError("bad", request, body={"message": "bad", "code": code, "param": param})
+
+
+def _failed_events(code, param=None):
+    error = SimpleNamespace(code=code, param=param, message="bad")
+    return [SimpleNamespace(type="response.failed", response=_final(status="failed", error=error))]
+
+
+def test_a_message_refused_inside_the_stream_is_not_kept(capsys):
+    for stream in (
+        _Stream(raises=_stream_error("invalid_image", "input")),
+        _Stream([SimpleNamespace(type="error", code="invalid_image", param="input", message="bad")]),
+        _Stream(_failed_events("invalid_image", "input")),
+        _Stream(_failed_events("invalid_prompt")),  # named by its code alone
+    ):
+        repl = _repl(script=[stream])
+        assert engine.run_turn(repl, list(PENDING)) is False
+        assert repl.state.history == ORIGINAL
+        assert "refused this message" in capsys.readouterr().out
+
+
+def test_a_stream_that_fails_for_another_reason_or_once_it_answered_keeps_the_message():
+    began = SimpleNamespace(type="response.output_item.added", item=SimpleNamespace(type="message"))
+    for stream in (
+        _Stream(_failed_events("server_error")),
+        _Stream(raises=_stream_error("rate_limit_exceeded")),
+        _Stream([began], raises=_stream_error("invalid_image", "input")),  # the API had taken the input
+    ):
+        repl = _repl(script=[stream])
+        assert engine.run_turn(repl, list(PENDING)) is False
+        assert repl.state.history == ORIGINAL + PENDING
+
+
+def test_an_interrupt_during_the_commit_keeps_the_message_once():
+    class _Interrupted(_Item):
+        def model_dump(self, **kwargs):
+            raise KeyboardInterrupt
+
+    reply = _Interrupted({"type": "message", "id": "m1", "content": []})
+    repl = _repl(script=[_Stream(_completed_events(output=[reply]))])
+    assert engine.run_turn(repl, list(PENDING)) is False
+    assert repl.state.history == ORIGINAL + PENDING
+
+
+def test_an_interrupt_during_a_file_download_loses_nothing_the_response_brought(monkeypatch):
+    def interrupted(client, out_dir, refs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(stores, "download_container_files", interrupted)
+    usage = SimpleNamespace(
+        input_tokens=100, output_tokens=10, total_tokens=110,
+        input_tokens_details=SimpleNamespace(cached_tokens=0),
+        output_tokens_details=SimpleNamespace(reasoning_tokens=0),
+    )
+    repl = _repl(script=[_Stream([
+        SimpleNamespace(type="response.output_text.annotation.added",
+                        annotation={"type": "container_file_citation", "container_id": "cntr", "file_id": "f1", "filename": "a.csv"}),
+        SimpleNamespace(type="response.completed", response=_final(output=[_message("done")], usage=usage)),
+    ])])
+    assert engine.run_turn(repl, list(PENDING)) is False
+    assert repl.transcript == [("minx", "done")]
+    assert (repl.usage.calls, repl.usage.input_tokens, repl.last_context_tokens) == (1, 100, 110)
+    assert [i.get("type") or i["role"] for i in repl.state.history] == ["user", "user", "message"]
+
+
+def test_a_response_cut_off_counts_as_a_call_of_unknown_cost():
+    half = SimpleNamespace(type="response.output_text.delta", delta="half")
+    for stream in (
+        _Stream([half], raises=KeyboardInterrupt()),
+        _Stream([half], raises=httpx2.ReadError("net down")),
+        _Stream([half, SimpleNamespace(type="error", code="x", message="boom")]),
+        _Stream([half]),
+    ):
+        repl = _repl(script=[stream])
+        engine.run_turn(repl, list(PENDING))
+        assert (repl.usage.calls, repl.usage.unpriced) == (1, 1)
+        assert stream.closed
+    refused = _repl(script=[_status_error(400, "temperature")])
+    engine.run_turn(refused, list(PENDING))
+    assert refused.usage.calls == 0  # no response began, so there is nothing to bill
+
+
+def test_a_refused_tool_output_is_withheld_and_the_turn_goes_on(monkeypatch, capsys):
+    from minx.tools import clienttools, executors
+
+    # kept as it was, the output would fail this request and every later one
+    monkeypatch.setattr(clienttools, "ask", lambda name, args: f"{name} output")
+    for param, withheld in (("input", {"l1", "w1"}), ("input[5].output[0].image_url", {"w1"})):
+        repl = _repl(client_tools=[_client_tool("look"), _client_tool("wave")])
+        repl.client.responses = _Snapshotting([
+            _Stream(_completed_events(output=[_client_call("look", "l1"), _client_call("wave", "w1")])),
+            _status_error(400, param),
+            _Stream(_completed_events(output=[_message("done")])),
+        ])
+        assert engine.run_turn(repl, list(PENDING)) is True
+        sent = {i["call_id"]: i["output"] for i in repl.client.responses.calls[2]["input"]
+                if i.get("type") == "function_call_output"}
+        assert {call_id for call_id, output in sent.items() if output == executors.WITHHELD} == withheld, param
+        assert "refused a tool's output" in capsys.readouterr().out
+
+
+def test_a_turn_refused_without_its_outputs_too_ends_with_none_of_them_kept(monkeypatch):
+    from minx.tools import clienttools, executors
+
+    monkeypatch.setattr(clienttools, "ask", lambda name, args: "bad frame")
+    repl = _repl(script=[
+        _Stream(_completed_events(output=[_client_call("look", "l1")])),
+        _status_error(400, "input"),
+        _status_error(400, "input"),
+    ], client_tools=[_client_tool("look")])
+    assert engine.run_turn(repl, list(PENDING)) is False
+    assert len(repl.client.responses.calls) == 3
+    assert repl.state.history[-1] == {"type": "function_call_output", "call_id": "l1", "output": executors.WITHHELD}
+
+
 def test_a_stream_without_a_terminal_event_says_so(capsys):
     repl = _repl(script=[_Stream([SimpleNamespace(type="response.output_text.delta", delta="half")])])
     assert engine.run_turn(repl, list(PENDING)) is False
@@ -497,8 +615,7 @@ class _Snapshotting(_FakeResponses):
     """Keeps each request as it went out: the history's own dicts change later, an eviction among them."""
 
     def create(self, **kwargs):
-        self.calls.append(json.loads(json.dumps(kwargs)))
-        return self.script.pop(0)
+        return super().create(**json.loads(json.dumps(kwargs)))
 
 
 def test_a_round_of_terminal_client_calls_ends_the_turn_on_their_outputs(monkeypatch):

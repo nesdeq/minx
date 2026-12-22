@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import io
 import os
 import sys
 from http import HTTPStatus
@@ -63,7 +64,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="minx",
         allow_abbrev=False,  # a flag means itself; no prefix stands in for another
-        description="Chat harness exercising the full OpenAI Responses API surface: "
+        description="Chat harness on the OpenAI Responses API: "
         "streaming, prompt caching, function/custom tools, web search, image "
         "generation, local shell, apply_patch, code interpreter, file search, "
         "remote MCP, and stateless (store=false) threading with mem0 memory.",
@@ -86,7 +87,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--reasoning-context", choices=REASONING_CONTEXTS,
                    help="which reasoning items replay on later turns")
     p.add_argument("--stall-notice", type=float, metavar="SECONDS",
-                   help="notice after this much mid-stream silence (0 disables)")
+                   help="notice after this much silence, the wait for a request's first byte included (0 disables)")
     p.add_argument("--auto-compact", type=float, metavar="FRACTION",
                    help="compact history past this fraction of the "
                         f"context window (default {Settings.auto_compact_threshold:g}; 0 disables)")
@@ -149,10 +150,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def _toggle(spec: str, flag: str, keys: tuple[str, ...]) -> tuple[str, bool]:
     """One --tool or --function spec: "shell" turns it on, "shell=off" turns it off."""
-    key, _, state = spec.partition("=")
+    key, sep, state = spec.partition("=")
     if key not in keys:
         raise ValueError(f"{flag} expects one of {', '.join(keys)}, got {key!r}")
-    if state and state not in ("on", "off"):
+    if sep and state not in ("on", "off"):
         raise ValueError(f"{flag} {key} expects on or off, got {state!r}")
     return key, state != "off"
 
@@ -162,13 +163,13 @@ def _parse_mcp(spec: str) -> McpServer:
     # a ";" inside the url is part of the url; only a known option key separates
     while rest and not rest[0].startswith(("auth=", "approve=")):
         head += ";" + rest.pop(0)
-    label, sep, url = head.partition("=")
-    if not sep or not label or not url:
+    label, _, url = head.partition("=")
+    if not label.strip() or not url.strip():
         raise ValueError(f"--mcp expects LABEL=URL, got {spec!r}")
     server = McpServer(label=label, url=url)
     for token in rest:
         key, _, value = token.partition("=")
-        if key == "auth" and value:
+        if key == "auth" and value.strip():
             server.authorization = value
         elif key == "approve" and value in MCP_APPROVALS:
             server.require_approval = value
@@ -254,7 +255,7 @@ def build_settings(args: argparse.Namespace, base: Settings | None = None) -> Se
     for spec in args.mcp or []:
         server = _parse_mcp(spec)
         if s.add_mcp_server(server):
-            ui.warn(f"MCP server {server.label} given again; the later one stands, as labels are unique")
+            ui.warn(f"MCP server {server.label} replaced: labels are unique")
         s.enable_tool("mcp")
     for store_id in _entries(args.vector_store, "--vector-store"):
         if store_id not in s.vector_store_ids:
@@ -307,8 +308,9 @@ def _warn_settings(settings: Settings) -> None:
         if note:
             ui.warn(note)
     for field in ("temperature", "top_p"):
-        if getattr(settings, field) is not None and not settings.sampling_allowed():
-            ui.warn(f"{field} is sent only at reasoning effort none; --effort none or /effort none sends it")
+        note = settings.sampling_note(field)
+        if note:
+            ui.warn(note)
 
 
 def _warn_model_data(settings: Settings) -> None:
@@ -378,6 +380,9 @@ def main(argv: list[str] | None = None) -> None:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     if args.no_color:
         ui.set_color(False)
+    if isinstance(sys.stdin, io.TextIOWrapper):
+        # an undecodable byte raises out of input() otherwise, and every line read in the same chunk goes with it
+        sys.stdin.reconfigure(errors="replace")
     try:
         _given(args.prompt, "--prompt")
         memory_dir = _memory_dir(args)
@@ -444,10 +449,11 @@ def _session(args: argparse.Namespace, memory_dir: Path) -> None:
         )
 
         if args.prompt is not None:
+            prompt = content.encodable(args.prompt)
             finished = False
             try:
-                repl.transcript.append(("you", args.prompt))
-                finished = engine.run_turn(repl, [content.user_message(args.prompt, [])])
+                repl.transcript.append(("you", prompt))
+                finished = engine.run_turn(repl, [content.user_message(prompt, [])])
             except KeyboardInterrupt:
                 ui.ensure_line_start()
                 ui.warn("turn interrupted")
@@ -553,6 +559,10 @@ def _repl_loop(repl: engine.Repl) -> None:
             try:
                 if not commands.handle(repl, line):
                     break
+            except KeyboardInterrupt:
+                # a second one, in what handle does after the first
+                ui.ensure_line_start()
+                ui.warn("command interrupted")
             except Exception as exc:
                 # last resort: no command may take the session down
                 ui.ensure_line_start()
@@ -560,6 +570,7 @@ def _repl_loop(repl: engine.Repl) -> None:
             continue
         try:
             # from the line read to the turn's end: a Ctrl+C anywhere here interrupts the turn, never minx
+            line = content.encodable(line)
             repl.transcript.append(("you", line))
             items = [content.user_message(line, repl.attachments)]
             repl.attachments = []
@@ -572,7 +583,3 @@ def _repl_loop(repl: engine.Repl) -> None:
             # last resort: the REPL must survive any turn
             ui.ensure_line_start()
             ui.error(f"unexpected error: {type(exc).__name__}: {exc}")
-
-
-if __name__ == "__main__":
-    main()

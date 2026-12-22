@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import re
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from markdown_it import MarkdownIt
@@ -55,10 +56,10 @@ class IncrementalParse:
 
     def _reset(self) -> None:
         self._closed = ""  # the text whose blocks no later text can change
-        self._blocks: list[tuple[SyntaxTreeNode, tuple]] = []
+        self._blocks: list[tuple[SyntaxTreeNode, Signature]] = []
         self._references: dict = {}  # the link reference definitions in that text
 
-    def blocks(self, text: str) -> list[tuple[SyntaxTreeNode, tuple]]:
+    def blocks(self, text: str) -> list[tuple[SyntaxTreeNode, Signature]]:
         """Every top-level block of text with its signature; a text that does not extend the last one starts over."""
         if not text.startswith(self._closed):
             self._reset()
@@ -75,7 +76,7 @@ class IncrementalParse:
         self._close(tail, nodes, fresh, new)
         return found
 
-    def _close(self, tail: str, nodes: list[SyntaxTreeNode], fresh: list[tuple[SyntaxTreeNode, tuple]], new: dict) -> None:
+    def _close(self, tail: str, nodes: list[SyntaxTreeNode], fresh: list[tuple[SyntaxTreeNode, Signature]], new: dict) -> None:
         """Makes final the blocks before the latest one that starts on a complete line after a blank one, where no later text can reach back."""
         lines = _LINE_BREAK.split(tail)
         for k in range(len(nodes) - 1, 0, -1):
@@ -134,16 +135,19 @@ def _inline(node: SyntaxTreeNode, monospace: str) -> str:
     return escape(node.content)
 
 
-def signature(node: SyntaxTreeNode) -> tuple:
+class Signature(NamedTuple):
     """Everything about a block that shapes its widget; equal signatures render alike."""
-    return (
-        node.type,
-        node.tag,
-        node.info,
-        node.markup,
+
+    kind: tuple  # stays the same while a block only grows
+    content: str
+    children: tuple[Signature, ...]
+
+
+def signature(node: SyntaxTreeNode) -> Signature:
+    attrs = sorted((str(key), str(value)) for key, value in node.attrs.items())
+    return Signature(
+        (node.type, node.tag, node.info, node.markup, *attrs),
         node.content,
-        node.hidden,
-        tuple(sorted((str(key), str(value)) for key, value in node.attrs.items())),
         tuple(signature(child) for child in node.children),
     )
 

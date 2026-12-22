@@ -102,7 +102,8 @@ CATEGORY_FEEDS: dict[str, tuple[str, ...]] = {
 
 _CATEGORIES = ", ".join(CATEGORY_FEEDS)
 
-_TAG_RE = re.compile(r"<[^>]+>")
+# a "<" opens a tag only before what can start one, so a less-than sign keeps the words after it
+_TAG_RE = re.compile(r"<[a-zA-Z/!?][^>]*>")
 
 
 def _clean_html(text: str) -> str:

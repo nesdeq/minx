@@ -22,6 +22,11 @@ SYMBOLIC_ICON="$ICON_DIR/symbolic/apps/$APP_ID-symbolic.svg"
 # macOS: the SwiftUI window is its own binary and runs minx from the venv
 SWIFT_DIR="$PROJECT_DIR/macos"
 APP_DIR="${MINX_APP_DIR:-/Applications}"
+case "$APP_DIR" in
+    /*) ;;
+    *) APP_DIR="$PWD/$APP_DIR" ;;  # the launcher names the app from any folder
+esac
+APP_DIR="${APP_DIR%/}"
 BUNDLE="$APP_DIR/$APP_NAME.app"
 if [ "$APP_DIR" = "/Applications" ]; then
     OTHER_BUNDLE="$HOME/Applications/$APP_NAME.app"
@@ -41,7 +46,7 @@ refresh_icons() {
     [ -f "$ICON_DIR/icon-theme.cache" ] || return 0
     for tool in gtk4-update-icon-cache gtk-update-icon-cache; do
         if command -v "$tool" >/dev/null 2>&1; then
-            "$tool" -q -t -f "$ICON_DIR"
+            "$tool" -q -t -f "$ICON_DIR" || true
             return 0
         fi
     done
@@ -60,11 +65,12 @@ base_python() {
 PREVIOUS="$VENV.previous"
 
 set_aside_venv() {
-    if [ -d "$PREVIOUS" ]; then
+    if [ -f "$PREVIOUS/pyvenv.cfg" ]; then
         # left by a run killed outright before it committed: the last venv known to work
         rm -rf "$VENV"
         mv "$PREVIOUS" "$VENV"
     fi
+    rm -rf "$PREVIOUS"
     [ -d "$VENV" ] || return 0
     mv "$VENV" "$PREVIOUS"
     trap 'status=$?; rm -rf "$VENV"; mv "$PREVIOUS" "$VENV"; echo "install stopped; the previous venv is back at $VENV" >&2; exit "$status"' EXIT
@@ -75,6 +81,7 @@ set_aside_venv() {
 
 commit_venv() {
     trap - EXIT INT TERM HUP
+    rm -f "$PREVIOUS/pyvenv.cfg"  # the commit itself: without it the next run drops the old venv, however much is still there
     rm -rf "$PREVIOUS"
 }
 
@@ -219,10 +226,10 @@ StartupNotify=true
 StartupWMClass=$APP_ID
 EOF
         if command -v desktop-file-validate >/dev/null 2>&1; then
-            desktop-file-validate "$DESKTOP"
+            desktop-file-validate "$DESKTOP" || true
         fi
         if command -v update-desktop-database >/dev/null 2>&1; then
-            update-desktop-database "$APPS_DIR"
+            update-desktop-database "$APPS_DIR" || true
         fi
         echo "installed: $LAUNCHER, $DESKTOP and the icons (minx runs from $VENV)"
         ;;
@@ -274,7 +281,9 @@ EOF
         # Launch Services caches icons per bundle, so the new one is registered outright
         LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks"
         LSREGISTER="$LSREGISTER/LaunchServices.framework/Support/lsregister"
-        [ -x "$LSREGISTER" ] && "$LSREGISTER" -f "$BUNDLE"
+        if [ -x "$LSREGISTER" ]; then
+            "$LSREGISTER" -f "$BUNDLE" || true
+        fi
         touch "$BUNDLE"
 
         # a window opened from the Dock inherits no shell, so record the interpreter

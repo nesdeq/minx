@@ -1,5 +1,6 @@
 """The terminal's streamed markdown renderer: every construct, chunk invariance, wrapping and fitted tables."""
 
+import itertools
 import re
 
 from minx import ui
@@ -443,6 +444,26 @@ _HELD_DECISIONS = {
     "a [b*](c) d*": "a b* d*",
     "  | x\nnext\n": "  | x\nnext\n",
     "| a \\| b | c |\n|---|---|\n| 1 | 2 |\n": "a | b │ c\n──────┼──\n1     │ 2\n",
+    # only spaces and tabs may follow a closer
+    "```\nx\n```\t\ndone": "│ x\ndone",
+    "```\nx\n```\ty\n```\ndone": "│ x\n│ ```\ty\ndone",
+    # a mark inside a link's label or destination closes nothing outside it
+    "a _total, see [x](u/A_(b)) c\n": "a _total, see x c\n",
+    "rm *.tmp, see [x](u/a*b) c\n": "rm *.tmp, see x c\n",
+    "f(**kw), see [x](u/a**b)": "f(**kw), see x",
+    "*a [b* c](u) d": "*a b* c d",
+    "*a [b* c] d": "*a [b* c] d",
+    "*a [b c* d": "a [b c d",
+    # a closer is judged by the source before it, whatever of that shows
+    "*a [b ](u)* c": "a b  c",
+    "**a `b `** c": "a b  c",
+    "_a **_ b** c": "a  b c",
+    # a tab counts to the next multiple of four
+    "1. a\n\t```py\n\tb[c](d)\n\t```\n": "1. a\n    │ b[c](d)\n",
+    "- a\n\t- b\n": "• a\n    • b\n",
+    "  ```\n\tx\n\t```\n": "  │   x\n",
+    "-\ta\n2.\tb\n#\tc\n>\td\n": "• a\n2. b\nc\n│ d\n",
+    "\t| x\nnext\n": "    | x\nnext\n",
 }
 
 
@@ -461,6 +482,18 @@ def test_held_star_and_fence_decisions_survive_two_cuts():
         for first in range(len(s) + 1):
             for second in range(first, len(s) + 1):
                 assert render(s[:first], s[first:second], s[second:]) == ref, (s, first, second)
+
+
+def test_an_opener_is_taken_only_with_its_closer():
+    # a style still on at the last word is an opener whose closer one rule found and another refused
+    parts = ("a", " ", ".", "*", "**", "_", "`b `", "[c ](*)")
+    for line in map("".join, itertools.product(parts, repeat=4)):
+        before_last_word = render(line + " z").rsplit("z", 1)[0]
+        assert "\033[" not in before_last_word.rsplit(ui.RESET, 1)[-1], line
+
+
+def test_brackets_that_never_close_are_text_however_many():
+    assert visible(render("[" * 2000)) == "[" * 2000
 
 
 def _wrap(s, width, *cuts):
@@ -545,6 +578,26 @@ def test_wide_characters_wrap_by_the_cells_they_take():
     lines = visible(_wrap("日本語 日本語 日本語 日本語\n", 14)).split("\n")
     assert all(ui.cell_width(line) <= 14 for line in lines)
     assert [line.rstrip() for line in lines[:2]] == ["日本語 日本語", "日本語 日本語"]
+
+
+def test_a_script_without_spaces_streams_and_wraps():
+    text = "これは長い日本語の段落です。" * 3
+    md = MarkdownStream(color=True, width=14)
+    assert visible(md.feed(text[:8])) == text[:7]  # written as it comes, not held to the paragraph's end
+    lines = visible(_wrap(text, 14)).split("\n")
+    assert "".join(lines) == text and len(lines) > 1
+    assert all(ui.cell_width(line) <= 14 for line in lines)
+    assert not any(line.startswith("。") for line in lines)  # punctuation stays with the word before it
+    assert all(_wrap(text, 14, cut) == _wrap(text, 14) for cut in range(len(text) + 1))
+
+
+def test_a_line_never_breaks_inside_a_joined_emoji():
+    family = "👨" + chr(0x200D) + "👩" + chr(0x200D) + "👧"
+    assert family in visible(_wrap(f"one two three {family} four\n", 16)).split("\n")[1]
+
+
+def test_code_keeps_its_own_tabs():
+    assert visible(render("```\n\tx\n```\n")) == "│ \tx\n"
 
 
 def test_table_columns_align_by_cells_not_code_points():
@@ -644,6 +697,18 @@ def test_style_spanning_a_cell_wrap_reopens_on_the_next_line():
     wrapped = [line for line in out.split("\n") if "bold" in line or "wrap" in line]
     assert len(wrapped) > 1  # the cell really did wrap
     assert all(ui.BOLD in line for line in wrapped)
+
+
+def test_a_style_open_where_the_last_column_wraps_ends_with_its_line():
+    # no border follows the last column, so the open style would run into the next line's first cell
+    out = _wrap("| a | b |\n|---|---|\n| plain words that wrap here | **bold text that must wrap** |\n", 30)
+    for line in out.split("\n"):
+        assert not re.search(r"\033\[(?!0m)[0-9;]*m(?!.*\033\[0m)", line), line
+
+
+def test_a_header_cell_stays_bold_past_a_code_span():
+    before = render("| `x` y | b |\n|---|---|\n| 1 | 2 |\n").split(" y")[0]
+    assert before.rindex(ui.BOLD) > before.rindex(ui.RESET)
 
 
 def test_a_fitted_table_hands_the_caps_leftover_to_the_widest_cut_column():

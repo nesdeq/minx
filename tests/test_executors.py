@@ -2,8 +2,6 @@
 
 import os
 import signal
-import subprocess
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -109,6 +107,17 @@ def test_a_crashed_executor_answers_in_its_call_types_shape(monkeypatch, capsys)
     assert capsys.readouterr().out.count("failed: RuntimeError: bug") == 5
 
 
+def test_an_output_holding_half_a_character_joins_the_turn_with_it_marked(monkeypatch):
+    # the SDK encodes each request as UTF-8, so one kept as it is would fail this request and every later one
+    from minx.tools import clienttools
+
+    monkeypatch.setattr(clienttools, "ask", lambda name, args: [{"type": "input_text", "text": "half \ud83d"}])
+    done: list[dict] = []
+    call = SimpleNamespace(type="function_call", call_id="c1", name="look", arguments="{}")
+    executors.execute_all([call], Settings(client_tools=[{"name": "look"}]), done)
+    assert done == [{"type": "function_call_output", "call_id": "c1", "output": [{"type": "input_text", "text": "half ?"}]}]
+
+
 def test_function_call_output_shape():
     item = SimpleNamespace(
         type="function_call", call_id="c9", name="get_local_time",
@@ -210,6 +219,28 @@ def test_interrupted_outputs_empty_when_nothing_dangles():
         {"role": "assistant", "content": "text"},
     ]
     assert executors.interrupted_outputs(items) == []
+
+
+def test_a_withheld_output_keeps_its_call_its_caller_and_how_it_ended():
+    caller = {"type": "program", "caller_id": "prog_1"}
+    exit_3 = {"type": "exit", "exit_code": 3}
+    note = executors.WITHHELD
+    for item, left in (
+        ({"type": "function_call_output", "call_id": "f1", "output": [{"type": "input_image"}], "caller": caller},
+         {"type": "function_call_output", "call_id": "f1", "output": note, "caller": caller}),
+        ({"type": "custom_tool_call_output", "call_id": "k1", "output": "big"},
+         {"type": "custom_tool_call_output", "call_id": "k1", "output": note}),
+        ({"type": "shell_call_output", "call_id": "s1", "output": [{"stdout": "big", "stderr": "big", "outcome": exit_3}]},
+         {"type": "shell_call_output", "call_id": "s1", "output": [{"stdout": note, "stderr": "", "outcome": exit_3}]}),
+    ):
+        given = dict(item)
+        assert executors.withheld(item) == left
+        assert item == given  # the history's own item is not written to
+    # a patch that was applied must not read as anything else, and a message holds no tool's output
+    for item in ({"type": "apply_patch_call_output", "call_id": "a1", "status": "completed", "output": "applied"},
+                 {"type": "mcp_approval_response", "approval_request_id": "m1", "approve": True},
+                 {"role": "user", "content": "hi"}):
+        assert executors.withheld(item) == item
 
 
 # -- truncation budget ------------------------------------------------------
@@ -408,10 +439,14 @@ def test_a_watch_that_breaks_still_kills_its_command(monkeypatch):
         _kill_all(started)
 
 
-def test_killing_a_command_that_already_ended_raises_nothing():
-    proc = subprocess.Popen([sys.executable, "-c", ""], stdin=subprocess.DEVNULL, start_new_session=True)
-    proc.wait()
-    executors._kill(proc)  # its group is gone; there is nothing to signal
+def test_a_command_that_cannot_start_leaves_the_others_their_output(monkeypatch, tmp_path):
+    # one answer for the whole call would hide that the first command ran, and the model would run it again
+    monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
+    result = executors._shell_call(_shell_item(["echo ran", "bad\0command", "echo third"]), _settings(tmp_path))
+    first, second, third = result["output"]
+    assert first["stdout"] == "ran\n" and third["stdout"] == "third\n"
+    assert second == {"stdout": "", "stderr": "error: the command could not be run: ValueError: embedded null byte",
+                      "outcome": {"type": "exit", "exit_code": 1}}
 
 
 def test_interrupted_command_skips_followers(monkeypatch, tmp_path):
@@ -858,8 +893,9 @@ def test_a_command_killed_by_a_signal_reports_as_the_shell_does(monkeypatch, tmp
 
 def test_an_absurd_timeout_is_no_deadline_rather_than_a_crash(monkeypatch, tmp_path):
     monkeypatch.setattr(ui, "confirm_shell", lambda *a, **k: "yes")
-    result = executors._shell_call(_shell_item(["echo ok"], timeout_ms=10**400), _settings(tmp_path))
-    assert result["output"][0] == {"stdout": "ok\n", "stderr": "", "outcome": {"type": "exit", "exit_code": 0}}
+    for timeout_ms in (2**31 - 1, 2**31, 10**15, 10**400):  # the longest wait Linux's epoll takes, and past it
+        result = executors._shell_call(_shell_item(["echo ok"], timeout_ms=timeout_ms), _settings(tmp_path))
+        assert result["output"][0] == {"stdout": "ok\n", "stderr": "", "outcome": {"type": "exit", "exit_code": 0}}
 
 
 def test_the_background_note_names_the_job_without_claiming_who_chose_it(monkeypatch, tmp_path):

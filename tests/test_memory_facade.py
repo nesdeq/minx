@@ -221,11 +221,12 @@ def test_digest_hands_back_the_last_read_without_touching_the_store(monkeypatch,
 
 def test_unconfigured_backend_guards(monkeypatch):
     monkeypatch.setattr(memory, "_backend", None)
-    assert memory.tool_search("q", None) == "error: memory is disabled"
-    assert memory.save("x", False, None) == "error: memory is disabled"
+    error = "error: the memory store is not open"
+    assert memory.tool_search("q", None) == error
+    assert memory.save("x", False, None) == error
     assert memory._writes == []  # nothing queued for a store that is not there
-    assert memory.forget("x") == "error: memory is disabled"
-    assert memory.list_entries() == []
+    assert memory.forget("x") == error
+    assert memory.list_entries() == [error]  # an empty list would read as an empty archive
     assert memory.digest() is None
     memory.auto_add("u", "a")  # must be a silent no-op, not a crash
 
@@ -403,11 +404,11 @@ def test_flush_survives_close_failure(monkeypatch, capsys):
 
 
 def test_a_flushed_backend_is_gone(monkeypatch):
-    # closed, it would answer later calls with errors instead of the plain disabled guard
+    # closed, it would answer later calls with SQLite's errors instead of the plain guard
     monkeypatch.setattr(memory, "_backend", _FakeBackend())
     memory.flush()
     assert memory.get() is None
-    assert memory.tool_search("q", None) == "error: memory is disabled"
+    assert memory.tool_search("q", None) == "error: the memory store is not open"
 
 
 class _Stuck:
@@ -469,6 +470,20 @@ def test_a_save_that_fails_midway_still_refreshes_and_pushes_the_digest(monkeypa
     fake.forget = forget_midway
     assert memory.forget("x").startswith("error: memory forget failed")
     assert seen == ["- fake", "- fake"]
+
+
+def test_ctrl_c_in_a_forget_still_pushes_the_digest(monkeypatch):
+    # what it deleted before the interrupt would otherwise ride the instructions of every later request
+    class _Interrupted(_FakeBackend):
+        def forget(self, target):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(memory, "_backend", _Interrupted())
+    seen = []
+    memory.set_digest_listener(seen.append)
+    with pytest.raises(KeyboardInterrupt):
+        memory.forget("x")
+    assert seen == ["- fake"]
 
 
 def test_backend_access_is_serialized(monkeypatch):

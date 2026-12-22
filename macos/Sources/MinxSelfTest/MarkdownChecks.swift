@@ -195,6 +195,37 @@ func markdownChecks(_ t: Tester) {
                 [.quote([.paragraph("quoted")]), .list(ordered: false, start: 1, items: [[.paragraph("item")]])])
     }
 
+    t.test("items and quotes end where markdown-it ends them, and take no unmarked line but one their open paragraph runs on into") {
+        func bullets(_ items: [MDBlock]...) -> MDBlock { .list(ordered: false, start: 1, items: items) }
+        let cases: [(document: String, blocks: [MDBlock])] = [
+            ("1. Write it:\n   ```py\n   def a():\n       pass\n\n\n   def b():\n       pass\n   ```\n2. Run it.\n\nDone.\n",
+             [.list(ordered: true, start: 1, items: [
+                 [.paragraph("Write it:"), .code(language: "python", code: "def a():\n    pass\n\n\ndef b():\n    pass")],
+                 [.paragraph("Run it.")],
+             ]), .paragraph("Done.")]),
+            ("- a\n\n\n  b\n", [bullets([.paragraph("a"), .paragraph("b")])]),
+            ("-\n\n  a\n", [bullets([]), .paragraph("a")]),
+            ("1. Run it:\n   ```sh\n   ls\n   ```\nThen read it.\n",
+             [.list(ordered: true, start: 1, items: [[.paragraph("Run it:"), .code(language: "shell", code: "ls")]]),
+              .paragraph("Then read it.")]),
+            ("- | a | b |\n  |---|---|\n  | 1 | 2 |\nafter\n",
+             [bullets([.table(header: ["a", "b"], rows: [["1", "2"]], alignment: [.left, .left])]), .paragraph("after")]),
+            ("- a\n  - b\n    ```\n    c\n    ```\n  d\n",
+             [bullets([.paragraph("a"), bullets([.paragraph("b"), .code(language: "", code: "c")]), .paragraph("d")])]),
+            ("- a\n| x\n", [bullets([.paragraph("a\n| x")])]),
+            ("* Foo\n* * *\n* Bar\n", [bullets([.paragraph("Foo")]), .rule, bullets([.paragraph("Bar")])]),
+            ("> - a\nb\n", [.quote([bullets([.paragraph("a\nb")])])]),
+            ("> > a\nb\n", [.quote([.quote([.paragraph("a\nb")])])]),
+            ("> foo\n===\n", [.quote([.paragraph("foo\n===")])]),
+            ("> quoted\n2. second\n",
+             [.quote([.paragraph("quoted")]), .list(ordered: true, start: 2, items: [[.paragraph("second")]])]),
+        ]
+        for (document, blocks) in cases {
+            t.equal(Markdown.blocks(document), blocks, document)
+            streamsLikeWhole(t, document, document) { _ in 1 }
+        }
+    }
+
     t.test("a streamed reply parses as the whole text does, at every length") {
         let sample = "# Title\n\nSome *text*, then a list:\n\n- one\n- two\n\n  still two\n\n"
             + "```py\nprint(1)\n```\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n\nSetext\n===\n\n"
@@ -212,7 +243,7 @@ func markdownChecks(_ t: Tester) {
             "lazy", "```", "```py", "    indented", "| a | b |", "|---|--:|", "| 1 | 2 |", "===", "---",
             "***", "# heading", "## closed ##", "", "", "",
             "\t- tabbed", "\tcode", "-\titem", "* star", "+ plus", "-", "1)", "```\t",
-            ">\tquoted", "-   spaced", "  b",
+            ">\tquoted", "-   spaced", "  b", "  - nested", "   ```sh", "  ```", "> - a", "> > b", "> ```", "* * *",
         ]
         var walk = Walk(seed: 20_260_930)
         for round in 0..<60 {
@@ -262,7 +293,7 @@ func markdownChecks(_ t: Tester) {
                  .list(ordered: false, start: 1, items: [[.paragraph("c")]])])
         t.equal(Markdown.blocks("1. a\n2) b\n"),
                 [.list(ordered: true, start: 1, items: [[.paragraph("a")]]),
-                 .list(ordered: true, start: 2, items: [[.paragraph("b")]])])
+                 .list(ordered: true, start: 2, delimiter: ")", items: [[.paragraph("b")]])])
         t.equal(Markdown.blocks("-\n- b\n"),
                 [.list(ordered: false, start: 1, items: [[], [.paragraph("b")]])])
         t.equal(Markdown.blocks("-\titem\n"), [.list(ordered: false, start: 1, items: [[.paragraph("item")]])])
@@ -293,7 +324,7 @@ func markdownChecks(_ t: Tester) {
         for level in 0..<(limit + 5) { list += String(repeating: "  ", count: level) + "- item\n" }
         var items = Markdown.blocks(list)
         var depth = 0
-        while case let .list(_, _, entries)? = items.first, let item = entries.first {
+        while case let .list(_, _, _, entries)? = items.first, let item = entries.first {
             items = item.count > 1 ? Array(item.dropFirst()) : []
             depth += 1
         }

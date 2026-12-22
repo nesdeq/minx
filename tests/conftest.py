@@ -1,6 +1,7 @@
 """Test isolation: every test leaves the module singletons as it found them, and mem0 never writes into the real home."""
 
 import copy
+import threading
 
 import pytest
 
@@ -21,6 +22,7 @@ _BINDINGS = (
 )
 _CONTAINERS = (
     (memory, "_writes"),
+    (ui, "_held"),
     (usertools, "_registry"),
     (jobs, "_jobs"),
 )
@@ -48,10 +50,15 @@ def drain():
 
 @pytest.fixture(autouse=True)
 def _isolated_singletons(monkeypatch):
-    """Rebinds each singleton so teardown restores it, hands containers over as copies so in-place edits stay local, and starts color off."""
+    """Rebinds each singleton so teardown restores it, hands containers over as copies so in-place edits stay local, starts color off, and lets no job's reaper outlive its test."""
     for module, name in _BINDINGS:
         monkeypatch.setattr(module, name, getattr(module, name))
     for module, name in _CONTAINERS:
         monkeypatch.setattr(module, name, copy.copy(getattr(module, name)))
     # ui reads the terminal at import, so pytest -s on a tty would otherwise paint every line; a test wanting color sets it
     monkeypatch.setattr(ui, "_color", False)
+    yield
+    # a reaper's last act is a status line, which the next test would take for its own job's
+    for thread in threading.enumerate():
+        if thread.name.endswith(f"({jobs._reap.__name__})"):
+            thread.join()

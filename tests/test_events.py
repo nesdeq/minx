@@ -1,6 +1,7 @@
 """Stream rendering: each event's line, controls stripped from model text, one stall notice per silence and never inside a line, and a stream's ends accounted for."""
 
 import base64
+import re
 import time
 from types import SimpleNamespace
 
@@ -17,6 +18,14 @@ def test_one_silence_gets_one_notice_however_long_it_lasts(capsys):
     time.sleep(0.3)
     wd.stop()
     assert capsys.readouterr().out.count("·") == 1
+
+
+def test_a_threshold_past_the_longest_wait_leaves_the_watchdog_running():
+    wd = events._StallWatchdog(1e10, events.StreamContext(Settings())).start()
+    time.sleep(0.05)
+    alive = wd._thread.is_alive()
+    wd.stop()
+    assert alive
 
 
 def test_output_rearms_the_notice_for_the_next_silence(capsys):
@@ -144,6 +153,38 @@ def test_a_finished_message_prints_its_held_tail_and_ends_its_line(monkeypatch, 
     out = capsys.readouterr().out
     assert "waiting *" in out and out.endswith("\n")  # the tail came out with its message, before the status lines that follow
     assert ctx.text_open is False
+
+
+def _rows(monkeypatch, capsys, width, *messages):
+    """The visible rows a response's messages take on a color terminal of that width."""
+    monkeypatch.setattr(ui, "_color", True)
+    monkeypatch.setattr(ui, "wrap_width", lambda: width)
+    stream = []
+    for text in messages:
+        stream += [SimpleNamespace(type="response.output_text.delta", delta=text),
+                   SimpleNamespace(type="response.output_text.done")]
+    events.render_stream([*stream, _completed()], _ctx())
+    return re.sub(r"\033\[[0-9;]*m", "", capsys.readouterr().out).splitlines()
+
+
+def test_the_first_row_leaves_room_for_the_reply_prefix(monkeypatch, capsys):
+    words = "aaaa bbbb cccc dddd eeee"
+    rows = [row.rstrip() for row in _rows(monkeypatch, capsys, 20, words, words)]
+    # the second message prints no prefix, so its first row is a whole one
+    assert rows == ["❮ aaaa bbbb cccc", "dddd eeee", "aaaa bbbb cccc dddd", "eeee"]
+
+
+def test_a_marker_behind_the_reply_prefix_drops_its_extra_spaces(monkeypatch, capsys):
+    assert _rows(monkeypatch, capsys, 20, "-   one\n-   two") == ["❮ • one", "• two"]
+
+
+@pytest.mark.parametrize("text, below", [
+    ("| a | b |\n|---|---|\n| 1 | 2 |\n", ["a │ b", "──┼──", "1 │ 2"]),
+    ("```py\nif a:\n    b\n```\n", ["│ if a:", "│     b"]),
+])
+def test_rows_that_must_line_up_start_below_the_prefix(monkeypatch, capsys, text, below):
+    rows = _rows(monkeypatch, capsys, 20, text)
+    assert rows[:1 + len(below)] == ["❮ ", *below]
 
 
 def test_a_container_file_cited_twice_is_fetched_once():

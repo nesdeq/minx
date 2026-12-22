@@ -76,7 +76,7 @@ state is `~/.minx/`. everything minx produces lands in `~/.minx/output/<yyyymmdd
 
 ## how it works
 
-- **one thread.** talk at length about one thing, ask for the weather, go back to the hard thing twenty messages up. history compacts itself at 80% of the context window.
+- **one thread.** talk at length about one thing, ask for the weather, go back to the hard thing twenty messages up. history compacts itself at 80% of the context window, sooner on a model that takes less input.
 - **shaped for the prompt cache.** instructions, tools and history are byte-identical from one turn to the next, so the prefix reads back from the cache at a tenth of the price.
 - **memory that rides the prompt.** [mem0](https://github.com/mem0ai/mem0) on an embedded qdrant store, always on. core facts about you sit in the instructions of every request; the rest is an archive the model searches when a message touches it. a correction deletes what it replaces.
 - **a real shell, asked first.** shell, python and `apply_patch` run on your machine, each call shown in full before it runs. `b` at the shell gate sends the command to the background as a job.

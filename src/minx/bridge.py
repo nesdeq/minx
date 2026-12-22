@@ -80,14 +80,10 @@ class Inbox:
                         # one bad request must not end the reading, or the session would never learn the client closed
                         print(f"minx bridge: request skipped ({type(exc).__name__}: {exc})", file=sys.stderr)
         finally:
-            self._session.closing = True  # no further request or tool run from here on
+            self._session.close()
             self.lines.put(_EOF)
             self.answers.put(_EOF)
             self.results.put(_EOF)
-            main = threading.main_thread().ident
-            if self._session.busy and main is not None:
-                # at the main thread, whose blocking wait only a signal delivered to it breaks; the closing guards end the rest
-                signal.pthread_kill(main, signal.SIGINT)
 
     def _route(self, raw: bytes) -> None:
         try:
@@ -178,9 +174,9 @@ class Session:
         """Asks the client and waits; Ctrl+C raises through the wait as it does through input()."""
         assert self.inbox is not None
         gate_id = next(self._gate_ids)
-        self.channel.emit("confirm", id=gate_id, prompt=ui.strip_controls(prompt), choices=list(choices))
         value = "interrupted"
         try:
+            self.channel.emit("confirm", id=gate_id, prompt=ui.strip_controls(prompt), choices=list(choices))
             while True:
                 answer = take(self.inbox.answers)
                 if answer is _EOF:
@@ -217,8 +213,7 @@ class Session:
     def input(self, prompt: object = "") -> str:
         """The REPL's input(): reports the finished request, then waits for the next line."""
         assert self.inbox is not None
-        with self._lock:
-            self.busy = False  # from here on no interrupt names the request
+        self._end()
         self.channel.emit("idle", id=self.request_id, state=self.snapshot())
         self.request_id = None
         if self.pending_prompts:
@@ -236,7 +231,10 @@ class Session:
         entry = text.strip()
         # readline's history file holds one line per entry, so a multi-line message would come back as several
         if message.get("history") and history is not None and entry and "\n" not in entry:
-            history.add_history(entry)
+            try:
+                history.add_history(entry)
+            except ValueError:
+                pass  # a NUL or a lone surrogate, which readline refuses, only keeps the line out of the history
         return text
 
     def _begin(self, request_id) -> None:
@@ -245,6 +243,20 @@ class Session:
             self.request_id = request_id
             self.busy = True
             self._stopped = False
+
+    def _end(self) -> None:
+        """The running request is over: from here on no interrupt names it, and a closing client signals nothing."""
+        with self._lock:
+            self.busy = False
+
+    def close(self) -> None:
+        """The client is gone: no request or tool run starts from here on, and a running request ends as on Ctrl+C."""
+        with self._lock:
+            self.closing = True
+            main = threading.main_thread().ident
+            if self.busy and main is not None:
+                # at the main thread, whose blocking wait only a signal delivered to it breaks; the closing guards end the rest
+                signal.pthread_kill(main, signal.SIGINT)
 
     def interrupt(self, message: dict) -> None:
         """Ends the turn of the request the client names, only while that request runs; a SIGINT to the main thread breaks the wait the turn is in."""
@@ -319,8 +331,7 @@ class Session:
             "auto_compact_threshold": s.auto_compact_threshold,
             "memory_dir": str(s.memory_dir),
             "memory_user": backend.user_id if backend is not None else s.memory_user,
-            # model-written core facts; only this copy is stripped, the request carries the digest's own bytes
-            "memory_digest": ui.strip_controls(s.memory_digest) if s.memory_digest is not None else None,
+            "memory_digest": self.digest(),
             "usertools": s.usertools,
             "user_tools": [definition["name"] for definition in usertools.definitions()],
             "history_items": len(repl.state.history),
@@ -336,6 +347,13 @@ class Session:
             },
             "jobs": self.job_list(),
         }
+
+    def digest(self) -> str | None:
+        """The core digest as the next request carries it; its facts are model-written, so this copy is stripped and the request's own bytes stay."""
+        if self.repl is None:
+            raise ValueError("minx is still starting")
+        text = self.repl.settings.memory_digest
+        return ui.strip_controls(text) if text is not None else None
 
     @staticmethod
     def job_list() -> list[dict]:
@@ -367,6 +385,8 @@ class Session:
                     self._failed(message, found)
                     return
                 data = ui.strip_controls(found)
+            elif name == "memory_digest":
+                data = self.digest()
             elif name == "jobs":
                 data = self.job_list()
             elif name == "job_log":
@@ -422,10 +442,10 @@ class Session:
         """Frames one approved shell command so its output gets a block of its own."""
 
         def run(cmd, timeout_s, capture_limit=None, cwd=None):
-            self.channel.emit("shell_start", command=ui.strip_controls(cmd))
-            self.shell_open = True
             result = None
             try:
+                self.channel.emit("shell_start", command=ui.strip_controls(cmd))
+                self.shell_open = True
                 result = original(cmd, timeout_s, capture_limit, cwd)
             finally:
                 self.shell_open = False
@@ -461,12 +481,23 @@ class Session:
 
         return run
 
-    def unless_closing(self, original):
-        """A step between turns, skipped once the client has closed."""
+    def unless_ended(self, original):
+        """A step between turns, skipped once the client has closed or interrupted the request it belongs to."""
 
         def run(*args, **kwargs):
-            if not self.closing:
+            if not (self.closing or self._stopped):
                 original(*args, **kwargs)
+
+        return run
+
+    def repl_loop(self, original):
+        """The REPL, whose end is the last request's: what runs after it is the flush of memory's writes, which no closing client may break."""
+
+        def run(repl):
+            try:
+                original(repl)
+            finally:
+                self._end()
 
         return run
 
@@ -561,11 +592,12 @@ class Session:
         engine.build_request = self.guard(engine.build_request)
         executors._execute = self.guard(executors._execute)
         engine.run_turn = self.interruptible(engine.run_turn)
-        engine.maybe_auto_compact = self.interruptible(self.unless_closing(engine.maybe_auto_compact))
+        engine.maybe_auto_compact = self.interruptible(self.unless_ended(engine.maybe_auto_compact))
         clienttools.ask = self.ask
         cli.parse_args = self.parse_args(cli.parse_args)
         cli.banner = self.banner(cli.banner)
         cli._init_readline = self.init_readline(cli._init_readline)
+        cli._repl_loop = self.repl_loop(cli._repl_loop)
         cli.input = self.input  # type: ignore[attr-defined]
         commands._COMMANDS["attach"] = self.attach(commands._COMMANDS["attach"])
         commands._COMMANDS["ui-detach"] = self.detach

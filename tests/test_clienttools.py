@@ -54,6 +54,10 @@ def test_a_declaration_is_a_json_array_of_strict_function_tools_with_their_flags
         "type": "object", "properties": {"x": {"type": "number", "maximum": float("inf")}},
         "required": ["x"], "additionalProperties": False,
     }}]), "numbers must be finite"),  # json.dumps writes Infinity, and json.loads takes it back
+    (json.dumps([{**_tool(), "description": "half \ud83d"}]), "'perform': the text holds a lone surrogate"),
+    (json.dumps([{**_tool(), "parameters": {**_tool()["parameters"], "allOf": []}}]),
+     "'allOf' is not a supported strict-mode keyword"),
+    (json.dumps([{**_tool(), "parameters": {**_tool()["parameters"], "anyOf": []}}]), "with no anyOf at its root"),
 ])
 def test_a_declaration_the_api_would_refuse_stops_the_launch(declared, why):
     with pytest.raises(ValueError) as refused:
@@ -109,6 +113,7 @@ def test_the_clients_output_reaches_the_model_as_given_when_the_api_takes_it(mon
     ([{"type": "input_image", "image_url": "image/png;base64,AAAA"}], "input_image needs image_url as a base64 data URL"),
     ([{"type": "input_image"}], "input_image needs image_url as a base64 data URL"),
     ([{"type": "input_image", "image_url": "data:image/png;base64,not*base64"}], "holds invalid base64"),
+    ([{"type": "input_image", "image_url": "data:image/png;base64,"}], "holds no image"),
     ([{"type": "input_image", "image_url": PNG, "detail": "huge"}], "detail must be one of low, high, auto, original"),
 ])
 def test_an_output_the_api_would_refuse_reaches_the_model_as_an_error(monkeypatch, capsys, output, why):

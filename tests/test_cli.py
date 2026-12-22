@@ -114,7 +114,7 @@ def test_version_prints_and_exits(capsys):
 def test_a_repeated_mcp_label_keeps_the_later_server(capsys):
     s = _settings(["--mcp", "lab=https://a", "--mcp", "lab=https://b"])
     assert [(m.label, m.url) for m in s.mcp_servers] == [("lab", "https://b")]
-    assert "given again" in capsys.readouterr().out
+    assert "MCP server lab replaced: labels are unique" in capsys.readouterr().out
     assert _settings(["--vector-store", "vs_1", "--vector-store", "vs_1"]).vector_store_ids == ["vs_1"]
 
 
@@ -214,11 +214,12 @@ def test_the_gpt_6_2_models_narrow_flex_and_effort_none(capsys):
     cli._warn_settings(_settings(["--service-tier", "flex", "--effort", "none"]))
     out = capsys.readouterr().out
     assert "service_tier=flex is unavailable on gpt-6.2-astra and gpt-6.2-sol" in out
-    assert "effort=none is rejected by gpt-6-astra, gpt-6.1-sol, gpt-6.2-astra and gpt-6.2-sol" in out
+    assert "effort=none is rejected by gpt-6-astra, gpt-6.1-sol, gpt-6.2-astra, gpt-6.2-sol and the pro models" in out
 
 
 def test_tool_spec_rejects_malformed():
-    for argv in (["--tool", "bogus"], ["--tool", "shell=maybe"], ["--tool", "=off"]):
+    # "shell=" is what --tool shell=$STATE becomes with STATE unset; read as bare, it would open the group
+    for argv in (["--tool", "bogus"], ["--tool", "shell=maybe"], ["--tool", "=off"], ["--tool", "shell="], ["--function", "calc="]):
         with pytest.raises(ValueError):
             _settings(argv)
 
@@ -240,10 +241,9 @@ def test_mcp_spec_parsing():
 
 
 def test_mcp_spec_rejects_malformed():
-    with pytest.raises(ValueError):
-        _settings(["--mcp", "no-url-here"])
-    with pytest.raises(ValueError):
-        _settings(["--mcp", "lab=https://x;auth=t;bogus=1"])
+    for spec in ("no-url-here", "lab=https://x;auth=t;bogus=1", " =https://x", "lab= "):
+        with pytest.raises(ValueError):
+            _settings(["--mcp", spec])
 
 
 def test_mcp_spec_keeps_semicolons_that_belong_to_the_url():

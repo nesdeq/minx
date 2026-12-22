@@ -45,6 +45,5 @@ def evaluate_expression(expression: str) -> str:
 
 if __name__ == "__main__":
     # the digit cap is the interpreter's default, not calc's: arithmetic has no bound of its own
-    if hasattr(sys, "set_int_max_str_digits"):
-        sys.set_int_max_str_digits(0)
+    sys.set_int_max_str_digits(0)
     print(evaluate_expression(sys.argv[1]), end="")

@@ -30,5 +30,8 @@ func memoryChecks(_ t: Tester) {
         let missed = MemoryEntry.found(ok: false, data: .string("minx exited"), query: "tea")
         t.equal(missed.entries, [MemoryEntry(id: "", meta: "", text: "error: minx exited")])
         t.equal(missed.status, "")
+        t.equal(MemoryEntry.digest(ok: true, data: .string("- likes tea")), "- likes tea")
+        t.equal(MemoryEntry.digest(ok: true, data: .null), "The digest is empty: no core facts yet.")
+        t.equal(MemoryEntry.digest(ok: false, data: .string("minx exited")), "error: minx exited")
     }
 }

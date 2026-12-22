@@ -30,11 +30,16 @@ _CALL_TYPES = ("function_call", "custom_tool_call", "shell_call", "apply_patch_c
 LOCAL_TYPES = (*_CALL_TYPES, "mcp_approval_request")
 
 _INTERRUPT_NOTE = "interrupted by the user before this call finished"
+# what the model reads in place of an output the API refused, as unreadable or as too much
+WITHHELD = "error: the API could not take this tool's output, so it was withheld"
 
 # 128 + SIGINT, the shell's convention for a process killed by an interrupt; the bridge exits with it too
 SIGINT_EXIT = 128 + int(signal.SIGINT)
 # the conventional generic failure, for a command that never ran: declined, skipped, or its executor raised
 _FAILURE_EXIT = 1
+
+# epoll, which waits for a command on Linux, takes its timeout as a C int of milliseconds
+_LONGEST_WAIT_MS = 2**31 - 1
 
 # every permission bit and no elevation bit
 _PERMISSION_BITS = stat.S_IRWXU | stat.S_IRWXG | stat.S_IRWXO
@@ -90,6 +95,22 @@ def interrupted_outputs(items: list[dict]) -> list[dict]:
     return stubs
 
 
+def withheld(item: dict) -> dict:
+    """An item with WITHHELD for what its tool returned, how a command ended kept; an item holding no such output comes back as it is."""
+    itype = item.get("type")
+    if itype in ("function_call_output", "custom_tool_call_output"):
+        return {**item, "output": WITHHELD}
+    if itype == "shell_call_output":
+        return {**item, "output": [{**entry, "stdout": WITHHELD, "stderr": ""} for entry in item["output"]]}
+    return item
+
+
+def without_last_outputs(items: list[dict]) -> list[dict]:
+    """A history with what its last tool round returned withheld, every call still answered."""
+    last_call = max((i for i, item in enumerate(items) if item.get("type") in _CALL_TYPES), default=-1)
+    return [*items[: last_call + 1], *map(withheld, items[last_call + 1 :])]
+
+
 def _answer(itype: str, ident: str, note: str, exit_code: int) -> dict:
     """The output answering a call of itype that produced none of its own; ident is the call id, or an MCP request's own id."""
     if itype == "shell_call":
@@ -137,7 +158,7 @@ def execute_all(work: list, settings: Settings, done: list[dict]) -> None:
             ui.ensure_line_start()
             ui.warn(f"{item.type} failed: {type(exc).__name__}: {exc}")
             output = _failed(item, f"error: {type(exc).__name__}: {exc}")
-        done.append(output)
+        done.append(content.encodable(output))
 
 
 def _execute(item, settings: Settings) -> dict:
@@ -246,12 +267,10 @@ def _shell_call(item, settings: Settings) -> dict:
         )
         entries.extend(_exited("", 0, note if i == 0 else "") for i in range(len(commands)))
     else:
-        # timeout_ms is a real bound at 0, not "unset": only None means no deadline; one past float range is none either
-        try:
-            budget = timeout_ms / 1000 if timeout_ms is not None else None
-        except OverflowError:
-            budget = None
-        deadline = time.monotonic() + budget if budget is not None else None
+        # timeout_ms is a real bound at 0, not "unset": no deadline is None, or one past the longest wait there is
+        deadline = None
+        if timeout_ms is not None and timeout_ms <= _LONGEST_WAIT_MS:
+            deadline = time.monotonic() + timeout_ms / 1000
         interrupted = False
         settings.out_dir.mkdir(parents=True, exist_ok=True)  # the commands run in it
         for cmd in commands:
@@ -263,9 +282,15 @@ def _shell_call(item, settings: Settings) -> dict:
                 entries.append({"stdout": "", "stderr": "", "outcome": {"type": "timeout"}})
                 continue
             # the API defines max_output_length per command, not as a shared pool
-            stdout, stderr, outcome, interrupted = _run_live(
-                cmd, remaining, max_len, settings.out_dir
-            )
+            try:
+                stdout, stderr, outcome, interrupted = _run_live(
+                    cmd, remaining, max_len, settings.out_dir
+                )
+            except (OSError, ValueError) as exc:
+                # answered in its place: an error for the whole call would hide what the commands before it did
+                note = f"error: the command could not be run: {type(exc).__name__}: {exc}"
+                entries.append(_exited(note, _FAILURE_EXIT))
+                continue
             stdout, stderr = _truncate_pair(stdout, stderr, max_len)
             entries.append({"stdout": stdout, "stderr": stderr, "outcome": outcome})
     return result
@@ -301,7 +326,7 @@ class _Stream:
         while read < want:
             try:
                 chunk = os.read(self.fd, min(want - read, io.DEFAULT_BUFFER_SIZE))
-            except (BlockingIOError, OSError):
+            except OSError:
                 break
             if not chunk:
                 self.eof = True
@@ -350,13 +375,13 @@ def _run_live(
         stdin=subprocess.DEVNULL,  # the terminal's input is the user's; a command reading it would steal keystrokes
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        start_new_session=True,  # its own process group, so _kill reaps children too
+        start_new_session=True,  # its own process group, so kill_group ends its children too
         cwd=cwd,
     )
     try:
         return _watch(proc, timeout_s, capture_limit)
     except BaseException:
-        _kill(proc)  # whatever broke the watch, the command does not outlive it
+        jobs.kill_group(proc)  # whatever broke the watch, the command does not outlive it
         raise
     finally:
         for pipe in (proc.stdout, proc.stderr):
@@ -409,11 +434,11 @@ def _watch(
                     break
                 # checked every pass, not only on a quiet one: a command that never stops printing still meets its deadline
                 if deadline is not None and time.monotonic() >= deadline:
-                    _kill(proc)
+                    jobs.kill_group(proc)
                     outcome = {"type": "timeout"}
                     break
         except KeyboardInterrupt:
-            _kill(proc)
+            jobs.kill_group(proc)
             interrupted = True
             err.note("[interrupted by user]\n")
             outcome = {"type": "exit", "exit_code": SIGINT_EXIT}
@@ -426,15 +451,6 @@ def _watch(
         os.close(exited_r)
     ui.ensure_line_start()
     return out.finish(), err.finish(), outcome, interrupted
-
-
-def _kill(proc: subprocess.Popen) -> None:
-    try:
-        # its own session made it a group leader, so the pid names the group even after the leader was reaped
-        os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
-    proc.wait()
 
 
 def _truncate_pair(stdout: str, stderr: str, max_len: int | None) -> tuple[str, str]:

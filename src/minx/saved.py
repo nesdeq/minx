@@ -25,6 +25,7 @@ from minx.settings import (
     TEMPERATURE_RANGE,
     TOOL_CHOICES,
     TOOL_KEYS,
+    TOOL_RIVALS,
     TOP_P_RANGE,
     VERBOSITIES,
     McpServer,
@@ -39,6 +40,8 @@ FILE_NAME = "settings.json"
 _TOOL = "tool."
 _MCP = "mcp."
 _STORE = "vector_store."
+# the group a server or a store is offered through, which the command that adds one turns on
+_GROUPS = {_MCP: _TOOL + "mcp", _STORE: _TOOL + "file_search"}
 
 _ABSENT = object()
 
@@ -53,7 +56,7 @@ def _one_of(values: tuple[str, ...], clearable: bool = False) -> Callable[[objec
 
 
 def _text(value: object) -> object:
-    if isinstance(value, str) and value:
+    if isinstance(value, str) and value.strip():
         return value
     raise ValueError("expected non-empty text")
 
@@ -138,7 +141,9 @@ def _server(label: str, value: object) -> McpServer:
         raise ValueError("expected an object with url, authorization and require_approval")
     url, token = value.get("url"), value.get("authorization")
     approval = value.get("require_approval")
-    if not isinstance(url, str) or not url:
+    if not label.strip():
+        raise ValueError("the label must be non-empty text")
+    if not isinstance(url, str) or not url.strip():
         raise ValueError("url must be non-empty text")
     if token is not None and not isinstance(token, str):
         raise ValueError("authorization must be text or null")
@@ -157,9 +162,9 @@ def _apply(settings: Settings, key: str, value: object) -> None:
             settings.enable_tool(key.removeprefix(_TOOL))
         else:
             settings.enabled_tools.discard(key.removeprefix(_TOOL))
-    elif key.startswith(_MCP) and key != _MCP:
+    elif key.startswith(_MCP):
         settings.mcp_servers.append(_server(key.removeprefix(_MCP), value))
-    elif key.startswith(_STORE) and key != _STORE:
+    elif key.startswith(_STORE) and key.removeprefix(_STORE).strip():
         if value is not True:
             raise ValueError("expected true")
         settings.vector_store_ids.append(key.removeprefix(_STORE))
@@ -184,6 +189,17 @@ def snapshot(settings: Settings) -> dict[str, object]:
     for store_id in settings.vector_store_ids:
         values[_STORE + store_id] = True
     return values
+
+
+def _written(key: str, now: dict[str, object]) -> list[str]:
+    """The keys a change to key writes: its own, and the group or rival its command switched along, which a launch switch already there hides from the diff."""
+    keys = [key]
+    if key in now:
+        keys += [group for prefix, group in _GROUPS.items() if key.startswith(prefix)]
+    rival = TOOL_RIVALS.get(key.removeprefix(_TOOL))
+    if rival is not None and now[key]:
+        keys.append(_TOOL + rival)
+    return keys
 
 
 def restore_defaults(settings: Settings) -> None:
@@ -243,7 +259,7 @@ class Saved:
         if not changed:
             return
         values = dict(self.values)
-        for key in changed:
+        for key in [written for change in changed for written in _written(change, now)]:
             value = now.get(key, _ABSENT)
             if value == defaults.get(key, _ABSENT):
                 values.pop(key, None)

@@ -292,6 +292,17 @@ def test_set_clears_only_where_off_does_and_takes_default_as_a_service_tier(caps
     assert len(_warnings(capsys.readouterr().out)) == 2
 
 
+def test_set_auto_compact_says_when_a_token_bound_rules(capsys):
+    # --auto-compact-tokens holds in the fraction's place, so a new fraction moves nothing in this launch; off still turns both off
+    repl = _repl()
+    repl.settings.auto_compact_tokens = 25_000
+    commands.handle(repl, "/set auto_compact 0.5")
+    assert repl.settings.auto_compact_threshold == 0.5
+    assert "! --auto-compact-tokens rules this launch: history compacts at 25,000 tokens" in capsys.readouterr().out
+    commands.handle(repl, "/set auto_compact off")
+    assert "--auto-compact-tokens" not in capsys.readouterr().out
+
+
 def test_set_warns_when_sampling_is_not_sent(capsys):
     repl = _repl()  # default effort xhigh: temperature will not be sent
     commands.handle(repl, "/set temperature 0.5")
@@ -404,6 +415,10 @@ def test_mcp_add_refuses_empty_parts_and_keeps_labels_unique(capsys):
     commands.handle(repl, '/mcp add lab ""')
     assert repl.settings.mcp_servers == []
     assert capsys.readouterr().out.count("usage: /mcp") == 2
+    commands.handle(repl, '/mcp add lab https://a auth ""')
+    assert repl.settings.mcp_servers[0].authorization is None  # an empty token kept would read as one that is set
+    assert "! ignored: auth" in capsys.readouterr().out
+    commands.handle(repl, "/mcp rm lab")
     commands.handle(repl, "/mcp add lab https://a")
     commands.handle(repl, "/mcp add lab https://b")
     assert [(s.label, s.url) for s in repl.settings.mcp_servers] == [("lab", "https://b")]

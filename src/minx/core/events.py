@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 
 from minx import ui
 from minx.core import content, markdown
+from minx.core.conversation import dump_item
 from minx.settings import Settings
 
 
@@ -21,6 +22,8 @@ class StreamContext:
     text_open: bool = False
     dim_open: bool = False
     prefix_printed: bool = False
+    began: bool = False  # an output item arrived: the API took the input, and hosted calls may have run
+    error: object = None  # what came in place of a completed response: an exception, an error event, a failed response's error
     # held while an event renders and while the watchdog checks and prints, so a notice never lands inside a line
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
     watchdog: _StallWatchdog | None = field(default=None, repr=False, compare=False)
@@ -44,7 +47,7 @@ def _annotation_dict(annotation) -> dict:
     if isinstance(annotation, dict):
         return annotation
     if hasattr(annotation, "model_dump"):
-        return annotation.model_dump(mode="json", exclude_none=True, warnings=False)
+        return dump_item(annotation)
     return {}
 
 
@@ -127,7 +130,7 @@ class _StallWatchdog:
                         ui.status(_stall_line())
                     self._notified = True  # a mid-line stall is consumed, not deferred
                 wait = self.threshold if self._notified else self.threshold - silent
-            if self._stop.wait(wait):
+            if self._stop.wait(min(wait, threading.TIMEOUT_MAX)):
                 return
 
 
@@ -192,6 +195,7 @@ def _render(event, ctx: StreamContext, md):
     if etype == "response.output_text.delta":
         if not ctx.prefix_printed:
             ui.write_reply_prefix()
+            md.start_at(ui.cell_width(ui.REPLY_PREFIX))
             ctx.prefix_printed = True
         ctx.text_open = True
         ui.write_delta(md.feed(event.delta))
@@ -212,6 +216,7 @@ def _render(event, ctx: StreamContext, md):
         _break_text(ctx)
 
     elif etype == "response.output_item.added":
+        ctx.began = True
         item = event.item
         label = _ITEM_ADDED_LABELS.get(item.type)
         if item.type == "function_call":
@@ -288,7 +293,7 @@ def _render(event, ctx: StreamContext, md):
     elif etype == "response.failed":
         response = event.response
         _end_text(ctx, md)
-        err = getattr(response, "error", None)
+        err = ctx.error = getattr(response, "error", None)
         ui.error(
             f"response failed: {getattr(err, 'code', '?')}: "
             f"{getattr(err, 'message', 'no message')}"
@@ -297,6 +302,7 @@ def _render(event, ctx: StreamContext, md):
 
     elif etype == "error":
         _end_text(ctx, md)
+        ctx.error = event
         ui.error(f"stream error {getattr(event, 'code', '')}: {event.message}")
         return _STREAM_ERROR
 

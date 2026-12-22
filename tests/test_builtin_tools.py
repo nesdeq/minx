@@ -1,6 +1,10 @@
-"""read_file bounds and gate, output-folder path resolution, argument shapes, and the calc evaluator's arithmetic-only sandbox."""
+"""read_file bounds and gate, output-folder path resolution, argument shapes, the isolated child, and the calc evaluator's arithmetic-only sandbox."""
 
 import os
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -223,25 +227,82 @@ def test_python_source_reads_line_endings_as_python_does():
     assert bt.python_source("a\r\nb\rc\n") == "a\nb\nc\n"
 
 
-def test_calc_runs_to_completion_with_no_deadline(monkeypatch):
-    # no timeout: arithmetic asked for is not cut off, and Ctrl+C reaches the child through subprocess.run
-    seen = {}
-    real = bt.subprocess.run
+def test_a_child_runs_to_its_end_with_no_deadline(monkeypatch):
+    # work asked for is not cut off: Ctrl+C is the bound
+    deadlines = []
 
-    def record(*args, **kwargs):
-        seen.update(kwargs)
-        return real(*args, **kwargs)
+    class _Recorded(subprocess.Popen):
+        def wait(self, timeout=None):
+            deadlines.append(timeout)
+            return super().wait(timeout)
 
-    monkeypatch.setattr(bt.subprocess, "run", record)
+    monkeypatch.setattr(bt.subprocess, "Popen", _Recorded)
     assert bt._calc({"expression": "2**2"}) == "4"
-    assert "timeout" not in seen
+    assert deadlines == [None]
+
+
+def _until(done, seconds=5.0):
+    deadline = time.monotonic() + seconds
+    while not done() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert done()
+
+
+def _ended(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+def test_a_script_that_leaves_a_process_running_returns_when_it_exits(tmp_path, monkeypatch):
+    # what it left behind holds its output open, so reading that to its end would wait the process out
+    monkeypatch.setattr(bt, "_workdir", tmp_path)
+    out = bt.run_python("import subprocess; print(subprocess.Popen(['sleep', '5']).pid)")
+    pid = int(out.removeprefix("exit_code: 0\nstdout:\n"))
+    assert not _ended(pid)  # it runs on, as one a shell command leaves behind does
+    os.kill(pid, signal.SIGKILL)
+
+
+def test_an_interrupt_ends_a_script_and_what_it_started(tmp_path, monkeypatch):
+    monkeypatch.setattr(bt, "_workdir", tmp_path)
+    started = tmp_path / "pid"
+
+    class _Interrupted(subprocess.Popen):
+        """A child whose first wait Ctrl+C breaks, once it has started a process of its own."""
+
+        broken = False
+
+        def wait(self, timeout=None):
+            if not self.broken:
+                self.broken = True
+                _until(lambda: started.exists() and started.read_text())
+                raise KeyboardInterrupt
+            return super().wait(timeout)
+
+    monkeypatch.setattr(bt.subprocess, "Popen", _Interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        bt.run_python(
+            "import subprocess; p = subprocess.Popen(['sh', '-c', 'sleep 5; touch finished']); open('pid', 'w').write(str(p.pid)); p.wait()"
+        )
+    pid = int(started.read_text())
+    _until(lambda: _ended(pid))
+    assert not (tmp_path / "finished").exists()  # killed, not waited out
+
+
+def test_a_script_prints_any_character_under_a_legacy_locale(tmp_path, monkeypatch):
+    monkeypatch.setattr(bt, "_workdir", tmp_path)
+    # macOS and Fedora spell it differently; where neither is installed the child falls back to C, which is UTF-8 already
+    monkeypatch.setenv("LC_ALL", "en_US.ISO8859-1" if sys.platform == "darwin" else "en_US.iso88591")
+    assert bt.run_python("print('\u00fc \u2713')") == "exit_code: 0\nstdout:\n\u00fc \u2713\n"
 
 
 def test_calc_reports_a_spawn_failure(monkeypatch):
     def boom(*args, **kwargs):
         raise OSError("Argument list too long")
 
-    monkeypatch.setattr(bt.subprocess, "run", boom)
+    monkeypatch.setattr(bt.subprocess, "Popen", boom)
     out = bt._calc({"expression": "1+1"})
     assert out.startswith("error:") and "could not be run" in out
 
@@ -254,20 +315,8 @@ def test_run_python_reports_a_script_that_cannot_start(monkeypatch, tmp_path):
     def boom(*args, **kwargs):
         raise OSError("Argument list too long")
 
-    monkeypatch.setattr(bt.subprocess, "run", boom)
+    monkeypatch.setattr(bt.subprocess, "Popen", boom)
     assert bt.run_python("print(1)") == "error: the script could not be run: OSError: Argument list too long"
-
-
-def test_run_python_passes_no_deadline(monkeypatch):
-    seen = {}
-
-    def record(*args, **kwargs):
-        seen.update(kwargs)
-        return __import__("types").SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr(bt.subprocess, "run", record)
-    bt.run_python("pass")
-    assert "timeout" not in seen
 
 
 def test_run_python_reports_streams_and_exit():

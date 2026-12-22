@@ -127,7 +127,8 @@ def test_a_program_drives_minx_over_stdin_and_stdout(tmp_path):
         assert client.expect("tool", name="perform") == {"ev": "tool", "name": "perform", "kind": "client"}
         call = client.expect("call")
         assert call == {"ev": "call", "id": 1, "name": "perform", "arguments": {"move": "wave"}}
-        client.send("result", id=1, output=[{"type": "input_text", "text": "waved"}, {"type": "input_image", "image_url": PNG}])
+        # cut in the middle of an emoji, as a program that counts UTF-16 units cuts
+        client.send("result", id=1, output=[{"type": "input_text", "text": "waved \ud83d"}, {"type": "input_image", "image_url": PNG}])
         usage = client.expect("idle", id=1)["state"]["usage"]
         assert usage["cost"] == pytest.approx((1_000 * 0.10 + 50 * 0.50) / 1e6) and usage["unpriced"] == 0
         assert usage["memory"] == {"searches": 0, "saves": 0, "extractions": 0,
@@ -146,9 +147,10 @@ def test_a_program_drives_minx_over_stdin_and_stdout(tmp_path):
         assert client.expect("call")["id"] == 2
         client.send("result", id=2, output=[{"type": "input_image", "image_url": PNG, "detail": "low"}])
         assert client.expect("idle", id=2)["state"]["usage"]["unpriced"] == 1  # the response with no usage block
-        client.send("line", id=3, text="again", history=True)
+        client.send("line", id=3, text="again \ud83d", history=True)
         client.expect("idle", id=3)
         _first, _round, answered, again = _requests(record)
+        assert _outputs(again)["p1"][0]["text"] == "waved ?" and again["input"][-1]["content"] == "again ?"
         assert _outputs(answered)["l1"] == [{"type": "input_image", "image_url": PNG, "detail": "low"}]
         assert "dropped from history" in _outputs(again)["l1"]
         assert _outputs(again)["t1"] == _outputs(answered)["t1"]  # the built-in's output stays

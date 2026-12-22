@@ -36,7 +36,7 @@ final class Session: ObservableObject {
     @Published private(set) var abandoned = false
     /// Counts idle events, which is when dialogs and typed values catch up with what minx reports.
     @Published private(set) var idles = 0
-    /// Counts status lines, since a background job announces its end with one.
+    /// Counts status lines, since a background job's end and a background save each arrive as one, with no idle after it.
     @Published private(set) var statusLines = 0
     /// Counts messages and menu commands sent, each of which brings the chat back to its end.
     @Published private(set) var sent = 0
@@ -61,7 +61,7 @@ final class Session: ObservableObject {
     private var completions: [Int: () -> Void] = [:]
     private var queries: [Int: (Bool, JSONValue) -> Void] = [:]
     private var current: Origin?
-    private var quietLines: [String] = []
+    private var quietLines = QuietLines()
     private var transcript = Transcript()
     private var flushing = false
     private var startupLines: [String] = []
@@ -189,7 +189,6 @@ final class Session: ObservableObject {
     // -- sending ------------------------------------------------------------
 
     /// Sends the composer's message when minx can take it; false leaves the text where it was.
-    @discardableResult
     func send(_ text: String) -> Bool {
         let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard idle, backend != nil, !line.isEmpty else { return false }
@@ -314,8 +313,7 @@ final class Session: ObservableObject {
         if !ready { startupLines.append(text) }
         if closing { closingNote = text }
         if current == .quiet {
-            quietLines.append(text)
-            toast = Toast(text: quietLines.joined(separator: "\n"))
+            toast = Toast(text: quietLines.add(text))
             return
         }
         if kind == "status" { statusLines += 1 }
@@ -333,7 +331,6 @@ final class Session: ObservableObject {
 
     private func becameBusy(id: Int?, text: String?) {
         current = id.flatMap { origins.removeValue(forKey: $0) } ?? .chat
-        quietLines = []
         if let text {  // a --prompt from the command line
             show { $0.append(.user(text: text, attachments: [], command: false)) }
             arguments = Switches.withoutPrompt(arguments)  // sent now, so a restart does not send it again
@@ -352,6 +349,7 @@ final class Session: ObservableObject {
         }
         idles += 1
         if let id, let onDone = completions.removeValue(forKey: id) { onDone() }
+        quietLines.idle(chained: busy)
     }
 
     private func diagnostic(_ text: String) {
@@ -367,7 +365,7 @@ final class Session: ObservableObject {
         origins.removeAll()
         completions.removeAll()
         current = nil  // nothing is in flight once minx is gone, so a restart starts clean
-        quietLines = []
+        quietLines = QuietLines()
         for callback in queries.values { callback(false, .string("minx exited")) }
         queries.removeAll()
         busy = false

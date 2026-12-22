@@ -1,6 +1,8 @@
 """Terminal output: wrapping, citations, control stripping and reveal, the gates, the usage line, the rule and the prompt redraw."""
 
 import sys
+import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -50,6 +52,12 @@ def test_titles_wrap_by_cells():
     lines = ui._wrapped_lines("日本語 日本語 日本語", 14, "  [1] ", "      ")
     assert lines == ["  [1] 日本語", "      日本語", "      日本語"]
     assert all(ui.cell_width(line) <= 14 for line in lines)
+
+
+def test_a_title_without_spaces_hangs_under_its_number():
+    title = "日本語の長い題名です。続き"
+    lines = ui._wrapped_lines(title, 14, "  [1] ", "      ")
+    assert lines == ["  [1] 日本語の", "      長い題名", "      です。続", "      き"]
 
 
 def test_a_wide_url_chunks_by_cells():
@@ -192,6 +200,62 @@ def test_a_background_line_moves_above_an_open_prompt(monkeypatch, capsys):
     assert out.startswith("\r\033[K")  # the prompt row is erased first
     assert out.endswith("> half typ")  # then prompt and typing come back, readline's markers dropped
     assert "job 1 finished\n" in out
+
+
+def _from_a_thread(job) -> None:
+    thread = threading.Thread(target=job)
+    thread.start()
+    thread.join()
+
+
+def test_a_background_line_waits_for_the_open_line_to_end(capsys):
+    ui._raw("I will rem")
+    _from_a_thread(lambda: ui.status("memory: saved"))
+    ui._raw("ember that\nand")
+    ui._raw(" this\n")
+    ui._raw("next")
+    assert capsys.readouterr().out == "I will remember that\nand this\n  · memory: saved\nnext"
+
+
+def test_the_main_threads_own_line_ends_the_open_one_and_brings_the_held_line_first(capsys):
+    ui._raw("open")
+    _from_a_thread(lambda: ui.status("held"))
+    ui.warn("now")
+    assert capsys.readouterr().out == "open\n  · held\n! now\n"
+
+
+def test_painted_output_that_ends_its_line_is_followed_by_no_blank_one(monkeypatch, capsys):
+    # the color reset comes after the newline, and the cursor is at column 0 all the same
+    monkeypatch.setattr(ui, "_color", True)
+    ui.write_dim("out\n")
+    ui.ensure_line_start()
+    ui.status("next")
+    assert "\n" + ui.RESET + "\n" not in capsys.readouterr().out
+
+
+def test_ctrl_c_at_a_gate_a_background_line_redrew_starts_a_new_row(monkeypatch, capsys):
+    monkeypatch.setattr(ui.sys.stdout, "isatty", lambda: True, raising=False)
+    monkeypatch.setitem(sys.modules, "readline", SimpleNamespace(get_line_buffer=lambda: ""))
+
+    def interrupted(prompt):
+        _from_a_thread(lambda: ui.status("job 1 finished"))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("builtins.input", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        ui.confirm("run it?")
+    ui.ensure_line_start()
+    ui.warn("interrupted")
+    assert capsys.readouterr().out.endswith("run it? [y/N] \n! interrupted\n")
+
+
+def test_a_piped_answer_is_echoed_behind_its_prompt_and_an_empty_one_ends_the_row(monkeypatch, capsys):
+    answers = iter(["y", ""])
+    monkeypatch.setattr("builtins.input", lambda prompt: print(prompt, end="") or next(answers))
+    assert ui.confirm("run it?") is True
+    assert ui.confirm("again?") is False
+    ui.status("next")
+    assert capsys.readouterr().out == "run it? [y/N] [stdin] y\nagain? [y/N] \n  · next\n"
 
 
 def test_line_helpers_strip_escape_sequences(capsys):

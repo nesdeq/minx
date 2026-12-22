@@ -30,7 +30,7 @@ def spawns() -> list[tuple[Path, ast.Call]]:
 def test_the_spawns_found_are_every_one_minx_has():
     # a new spawn site fails here first, so it gets the stream check below by name
     assert {path.relative_to(SOURCE).as_posix() for path, _ in spawns()} == {
-        "gtk/backend.py", "tools/builtin_tools.py", "tools/executors.py", "tools/jobs.py", "tools/usertools.py",
+        "gtk/backend.py", "tools/builtin_tools.py", "tools/executors.py", "tools/jobs.py",
     }
 
 
@@ -38,9 +38,8 @@ def test_the_spawns_found_are_every_one_minx_has():
 def test_every_spawn_chooses_its_standard_streams(path, call):
     named = {keyword.arg for keyword in call.keywords}
     where = f"{path.relative_to(SOURCE)}:{call.lineno}"
-    # input= is a pipe too: run() opens stdin as one to write it
-    assert named & {"stdin", "input"}, f"{where} would read the terminal minx reads its input from"
-    assert "capture_output" in named or {"stdout", "stderr"} <= named, f"{where} would write around minx's output"
+    assert "stdin" in named, f"{where} would read the terminal minx reads its input from"
+    assert {"stdout", "stderr"} <= named, f"{where} would write around minx's output"
 
 
 def test_nothing_starts_a_process_on_the_callers_streams():

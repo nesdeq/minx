@@ -44,20 +44,23 @@ class _FakeDb:
     def __init__(self):
         self._lock = threading.Lock()
         self.connection = sqlite3.connect(":memory:", check_same_thread=False)
-        self.connection.execute("CREATE TABLE history (id TEXT, memory_id TEXT, old_memory TEXT)")
+        self.connection.execute("CREATE TABLE history (id TEXT, memory_id TEXT, old_memory TEXT, is_deleted INTEGER)")
 
     def rows(self):
         return self.connection.execute("SELECT memory_id, old_memory FROM history ORDER BY id").fetchall()
 
 
 class _FakeStore:
-    """Stands in for mem0's vector store; _all() sizes its page from the count."""
+    """Stands in for mem0's vector store: _all() sizes its page from the count, and the purge asks which ids are gone."""
 
     def __init__(self, mem):
         self._mem = mem
 
     def col_info(self):
         return SimpleNamespace(points_count=len(self._mem.results))
+
+    def get(self, vector_id):
+        return next((m for m in self._mem.get_all()["results"] if m["id"] == vector_id), None)
 
 
 class _FakeMem:
@@ -375,19 +378,48 @@ def test_forgetting_purges_the_text_mem0_keeps_in_its_history():
     backend = _backend([_memory("a1", "lives in Berlin"), _memory("a2", "likes tea")])
     db = backend.mem.db
     db.connection.executemany(
-        "INSERT INTO history VALUES (?, ?, ?)",
-        [("h1", "a1", None), ("h2", "a1", "lives in Berlin"), ("h3", "a2", None)],
+        "INSERT INTO history VALUES (?, ?, ?, ?)",
+        [("h1", "a1", None, 0), ("h2", "a1", "lives in Berlin", 1), ("h3", "a2", None, 0)],
     )
     assert backend.forget("Berlin") == "deleted 1 memory"
     assert db.rows() == [("a2", None)]
-    assert db.connection.execute("PRAGMA secure_delete").fetchone() == (1,)  # zeroed on disk, not just unlinked
 
 
 def test_replacing_purges_the_history_of_what_it_replaced():
     backend = _backend([_memory("a1", "lives in Berlin", tier="core")])
-    backend.mem.db.connection.execute("INSERT INTO history VALUES ('h1', 'a1', 'lives in Berlin')")
+    backend.mem.db.connection.execute("INSERT INTO history VALUES ('h1', 'a1', 'lives in Berlin', 1)")
     backend.save("lives in Hamburg", core=True, replaces="Berlin")
     assert backend.mem.db.rows() == []
+
+
+def test_an_interrupted_forget_purges_what_it_had_taken_out():
+    # Ctrl+C can land after mem0 took a memory out and before it marked the history; no later forget would list that id again
+    backend = _backend([_memory("a1", "tea one"), _memory("a2", "tea two"), _memory("a3", "tea three")])
+    db = backend.mem.db
+    db.connection.executemany(
+        "INSERT INTO history VALUES (?, ?, ?, 0)", [("h1", "a1", "tea one"), ("h2", "a2", "tea two"), ("h3", "a3", "tea three")]
+    )
+
+    def delete(memory_id):
+        backend.mem.deleted.append(memory_id)
+        if memory_id == "a2":
+            raise KeyboardInterrupt
+
+    backend.mem.delete = delete
+    with pytest.raises(KeyboardInterrupt):
+        backend.forget("tea")
+    assert db.rows() == [("a3", "tea three")]  # still stored, so its history stays with it
+
+
+def test_a_forget_purges_what_an_earlier_purge_missed():
+    # a purge that failed, or a process that died before it, leaves rows no listed id leads to
+    backend = _backend([_memory("a1", "likes tea"), _memory("a2", "likes mate")])
+    db = backend.mem.db
+    db.connection.executemany(
+        "INSERT INTO history VALUES (?, ?, ?, ?)", [("h1", "a0", "lives in Berlin", 1), ("h2", "a0", None, 0), ("h3", "a2", None, 0)]
+    )
+    assert backend.forget("tea") == "deleted 1 memory"
+    assert db.rows() == [("a2", None)]
 
 
 def test_a_purge_that_fails_is_said_not_swallowed():
@@ -398,19 +430,48 @@ def test_a_purge_that_fails_is_said_not_swallowed():
 
 
 def test_the_purge_fits_mem0s_own_history_database():
-    # the purge reaches mem0's private lock, connection and history.memory_id; the installed release must still have them
+    # the purge reaches mem0's private lock and connection, and the two columns it reads; the installed release must still have them
     from mem0.memory.storage import SQLiteManager
 
-    backend = _backend()
+    backend = _backend([_memory("a2", "likes tea")])
     db = backend.mem.db = SQLiteManager(":memory:")
-    db.add_history("a1", None, "lives in Berlin", "ADD")
-    db.add_history("a1", "lives in Berlin", None, "DELETE", is_deleted=1)
+    db.add_history("a0", None, "lives in Berlin", "ADD")
+    db.add_history("a0", "lives in Berlin", None, "DELETE", is_deleted=1)
+    db.add_history("a1", None, "drinks mate", "ADD")
     db.add_history("a2", None, "likes tea", "ADD")
-    backend._purge_history(["a1"])
-    assert db.get_history("a1") == []
+    backend._purge_history(["a1", "a2"])
+    assert db.get_history("a0") == db.get_history("a1") == []
     assert [row["new_memory"] for row in db.get_history("a2")] == ["likes tea"]
-    assert db.connection.execute("PRAGMA secure_delete").fetchone() == (1,)
     db.close()
+
+
+@pytest.mark.filterwarnings("ignore:Payload indexes have no effect")
+def test_a_deleted_text_is_zeroed_in_mem0s_own_databases(tmp_path):
+    # SQLite frees a deleted row's page and leaves its bytes; the switch sits on qdrant-client's private connections, which the installed release must still have
+    from mem0.memory.storage import SQLiteManager
+    from mem0.vector_stores.qdrant import Qdrant
+    from qdrant_client import QdrantClient, models
+
+    client = QdrantClient(path=str(tmp_path / "qdrant"))
+    stores = [Qdrant(collection_name=name, embedding_model_dims=2, client=client) for name in ("minx", "minx_entities")]
+    backend = _backend()
+    backend.mem.vector_store, backend.mem.entity_store = stores
+    db = backend.mem.db = SQLiteManager(str(tmp_path / "history.db"))
+    backend._zero_deleted_text()
+    for store in stores:
+        points = [models.PointStruct(id=n, vector=[1.0, 0.0], payload={"data": text}) for n, text in enumerate(("likes tea", "lives in Berlin"))]
+        client.upsert(store.collection_name, points=points)
+        store.delete(1)
+    db.add_history("a1", None, "likes tea", "ADD")
+    db.add_history("a2", "lives in Berlin", None, "DELETE", is_deleted=1)
+    backend._purge_history([])
+    client.close()
+    db.close()
+    files = [tmp_path / "history.db", *(tmp_path / "qdrant").rglob("*.sqlite")]
+    assert len(files) == 3
+    for path in files:
+        raw = path.read_bytes()
+        assert b"likes tea" in raw and b"lives in Berlin" not in raw, path.name
 
 
 @pytest.mark.filterwarnings("ignore:Payload indexes have no effect")
@@ -486,6 +547,8 @@ def _fake_mem0(monkeypatch, seen, nlp=True, bm25=True, errors=None):
     mem0.__getattr__ = imported  # PEP 562: `from mem0 import Memory` fetches it here, so the snapshot is the import's
     monkeypatch.setitem(sys.modules, "mem0", mem0)
     monkeypatch.setitem(sys.modules, "mem0.utils", SimpleNamespace(spacy_models=spacy_models))
+    # it reaches into qdrant-client's own files, which test_a_deleted_text_is_zeroed_in_mem0s_own_databases opens for real
+    monkeypatch.setattr(Mem0Memory, "_zero_deleted_text", lambda self: seen.update(zeroing=True))
 
 
 def test_mem0s_own_folder_lives_in_the_memory_dir_and_the_store_is_private(monkeypatch, tmp_path):
@@ -496,6 +559,7 @@ def test_mem0s_own_folder_lives_in_the_memory_dir_and_the_store_is_private(monke
     for folder in ("mem0", "qdrant"):
         assert (tmp_path / folder).stat().st_mode & 0o777 == 0o700
     assert (tmp_path / "mem0-history.db").stat().st_mode & 0o777 == 0o600
+    assert seen["zeroing"]  # before anything can be deleted
 
 
 @pytest.mark.parametrize("xdg_cache", [None, "", "xdg"])

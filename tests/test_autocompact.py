@@ -1,13 +1,16 @@
 """Auto-compaction: window lookup, overflow detection, threshold and forced paths, and run_turn's overflow recovery."""
 
+import json
 from types import SimpleNamespace
 
 import httpx2
-from openai import APIConnectionError, APIStatusError
+import pytest
+from openai import APIConnectionError, APIError, APIStatusError
 
 from minx.core import engine
 from minx.core.conversation import SessionUsage, StatelessState
 from minx.settings import Settings, window_for
+from minx.tools import clienttools, executors
 
 
 class _Item:
@@ -174,11 +177,23 @@ def test_maybe_auto_compact_triggers_at_threshold():
 
 
 def test_maybe_auto_compact_noop_below_threshold():
-    repl = _repl(model="gpt-5.1")
+    repl = _repl(model="gpt-5.4")
     repl.state.history = [{"role": "user", "content": "old"}]
-    repl.last_context_tokens = 310_000  # < 0.8 * 400k
+    repl.last_context_tokens = 839_999  # < 0.8 * 1,050k
     engine.maybe_auto_compact(repl)
     assert repl.client.responses.compact_calls == []
+
+
+def test_the_fraction_never_waits_past_the_input_the_model_takes():
+    # gpt-5.4-mini takes 272,000 of its 400,000 as input: at 0.8 of the window the request would already have failed
+    repl = _repl(model="gpt-5.4-mini")
+    repl.state.history = [{"role": "user", "content": "old"}]
+    repl.last_context_tokens = 271_999
+    engine.maybe_auto_compact(repl)
+    assert repl.client.responses.compact_calls == []
+    repl.last_context_tokens = 272_000
+    engine.maybe_auto_compact(repl)
+    assert len(repl.client.responses.compact_calls) == 1
 
 
 def test_maybe_auto_compact_disabled_by_zero_threshold():
@@ -332,9 +347,102 @@ def test_a_compaction_that_fails_during_the_retry_keeps_the_turn(capsys):
     assert "compact failed" in capsys.readouterr().out
 
 
-def test_ctrl_c_during_auto_compaction_leaves_the_history(capsys):
-    import pytest
+def _overflow_streams(*before):
+    """The three ways a stream answered 200 reports the overflow: the SDK's exception, a bare error event, a failed response."""
+    said = {"code": "context_length_exceeded", "param": "input",
+            "message": "Your input exceeds the context window of this model."}
 
+    def raised():
+        yield from before
+        raise APIError(said["message"], httpx2.Request("POST", "https://api.openai.com/v1/responses"), body=said)
+
+    failed = SimpleNamespace(status="failed", output=[], usage=None, error=SimpleNamespace(**said))
+    return (
+        raised(),
+        [*before, SimpleNamespace(type="error", **said)],
+        [*before, SimpleNamespace(type="response.failed", response=failed)],
+    )
+
+
+def test_an_overflow_reported_inside_the_stream_compacts_and_retries():
+    for stream in _overflow_streams():
+        repl = _repl(script=[stream, _completed_stream()])
+        repl.state.history = [{"role": "user", "content": "old"}]
+        assert engine.run_turn(repl, [{"role": "user", "content": "hi"}]) is True
+        fake = repl.client.responses
+        assert len(fake.compact_calls) == 1
+        assert fake.calls[1]["input"] == [{"role": "user", "content": "compacted summary"}, {"role": "user", "content": "hi"}]
+
+
+def test_an_overflow_once_the_response_began_compacts_between_turns_instead():
+    # a retry would run the response's hosted calls a second time
+    began = SimpleNamespace(type="response.output_item.added", item=SimpleNamespace(type="mcp_call", name="send"))
+    for stream in _overflow_streams(began):
+        repl = _repl(script=[stream])
+        assert engine.run_turn(repl, [{"role": "user", "content": "hi"}]) is False
+        fake = repl.client.responses
+        assert (len(fake.calls), fake.compact_calls, repl.compact_pending) == (1, [], True)
+        assert repl.state.history == [{"role": "user", "content": "hi"}]  # not blamed for what a hosted tool returned
+
+
+def test_a_turn_that_drops_an_ephemeral_output_still_arms_compaction(monkeypatch):
+    # the response before the output counted all an eviction leaves; at 0 a client that looks every turn would never compact
+    look = {"type": "function", "name": "look", "description": "d", "strict": True, "ephemeral": True,
+            "parameters": {"type": "object", "properties": {}, "required": [], "additionalProperties": False}}
+    monkeypatch.setattr(clienttools, "ask", lambda name, args: "a frame")
+    calls = [_Item({"type": "function_call", "id": f"fc{n}", "call_id": f"l{n}", "name": "look", "arguments": "{}"}) for n in (1, 2)]
+    repl = _repl(script=[
+        _completed_stream([calls[0]], _usage(1_900, 100)),
+        _completed_stream([calls[1]], _usage(8_000, 100)),
+        _completed_stream(usage=_usage(15_000, 100)),
+    ], client_tools=[look], auto_compact_tokens=2_000)
+    assert engine.run_turn(repl, [{"role": "user", "content": "hi"}]) is True
+    assert repl.last_context_tokens == 2_000
+    engine.maybe_auto_compact(repl)
+    assert len(repl.client.responses.compact_calls) == 1
+
+
+class _Bounded(_FakeResponses):
+    """Compacts only what fits: a history still holding the huge output is refused as a request would be."""
+
+    def compact(self, **kwargs):
+        result = super().compact(**kwargs)
+        if "huge" in json.dumps(kwargs["input"]):
+            raise _overflow_error()
+        return result
+
+
+def test_a_history_too_large_to_compact_is_compacted_without_its_last_outputs(capsys):
+    # what overflowed the request overflows its compaction too, and the thread could never leave that state
+    def call(n):
+        return {"type": "function_call", "call_id": f"c{n}", "name": "read_file", "arguments": "{}"}
+
+    def output(n, text):
+        return {"type": "function_call_output", "call_id": f"c{n}", "output": text}
+
+    history = [call(1), output(1, "kept"), call(2), call(3), output(2, "small"), output(3, "huge"), {"role": "user", "content": "hi"}]
+    repl = _repl()
+    repl.client.responses = _Bounded()
+    repl.state.history = list(history)
+    assert engine.compact_history(repl) == (7, 1, 777)
+    assert repl.client.responses.compact_calls[1]["input"] == [
+        *history[:4], output(2, executors.WITHHELD), output(3, executors.WITHHELD), history[6],
+    ]
+    assert repl.state.history == [{"role": "user", "content": "compacted summary"}]
+    assert "without the last tool outputs" in capsys.readouterr().out
+
+
+def test_a_compaction_with_no_output_to_leave_out_fails_once():
+    repl = _repl()
+    repl.client.responses = _Bounded()
+    repl.state.history = [{"role": "user", "content": "huge"}]
+    with pytest.raises(APIStatusError):
+        engine.compact_history(repl)
+    assert len(repl.client.responses.compact_calls) == 1
+    assert repl.state.history == [{"role": "user", "content": "huge"}]
+
+
+def test_ctrl_c_during_auto_compaction_leaves_the_history(capsys):
     repl = _repl(model="gpt-5.1")
     repl.state.history = [{"role": "user", "content": "old"}]
     repl.last_context_tokens = 330_000  # >= 0.8 * 400k

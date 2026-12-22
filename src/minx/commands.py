@@ -348,7 +348,7 @@ def _mcp(repl, arg: str):
             server = McpServer(label=label, url=url)
             while options:
                 match options:
-                    case ["auth", token, *rest]:
+                    case ["auth", token, *rest] if token.strip():
                         server.authorization = token
                     case ["approve", policy, *rest] if policy in MCP_APPROVALS:
                         server.require_approval = policy
@@ -437,6 +437,9 @@ _SET_CHOICES: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {
     "web_context": ("web_context_size", SEARCH_CONTEXT_SIZES, ("off",)),
 }
 
+# the /set keys that take a number sent only at effort none, each under its attribute's own name, with its range
+_SET_SAMPLING = {"temperature": TEMPERATURE_RANGE, "top_p": TOP_P_RANGE}
+
 
 def _set(repl, arg: str):
     if arg == "reset":
@@ -449,14 +452,11 @@ def _set(repl, arg: str):
     key, value = words[0], words[1]
     s = repl.settings
     # a value that fails its check raises ValueError, which handle reports, leaving the setting as it was
-    if key == "temperature":
-        s.temperature = None if value == "off" else bounded_float(float(value), *TEMPERATURE_RANGE, key)
-        if s.temperature is not None and not s.sampling_allowed():
-            ui.warn("temperature is sent only at reasoning effort none; /effort none sends it")
-    elif key == "top_p":
-        s.top_p = None if value == "off" else bounded_float(float(value), *TOP_P_RANGE, key)
-        if s.top_p is not None and not s.sampling_allowed():
-            ui.warn("top_p is sent only at reasoning effort none; /effort none sends it")
+    if key in _SET_SAMPLING:
+        setattr(s, key, None if value == "off" else bounded_float(float(value), *_SET_SAMPLING[key], key))
+        note = s.sampling_note(key)
+        if note:
+            ui.warn(note)
     elif key == "max_output_tokens":
         s.max_output_tokens = None if value == "off" else output_tokens(int(value), key)
     elif key in _SET_CHOICES:
@@ -477,6 +477,8 @@ def _set(repl, arg: str):
         s.auto_compact_threshold = (
             0.0 if value == "off" else bounded_float(float(value), *AUTO_COMPACT_RANGE, key)
         )
+        if s.auto_compact_threshold > 0 and s.auto_compact_tokens is not None:
+            ui.warn(f"--auto-compact-tokens rules this launch: history compacts at {s.auto_compact_tokens:,} tokens")
     else:
         ui.warn(f"unknown key {key!r}")
         return
@@ -655,17 +657,12 @@ def _save(repl, arg: str):
     if reply is None:
         ui.warn("no reply to save yet")
         return
-    if arg:
-        named = Path(arg).expanduser()
-        if not named.is_absolute():
-            named = repl.settings.out_dir / named
-        target = named
-    else:
-        target = repl.settings.out_dir / f"{_name_reply(repl, reply)}.md"
+    # an absolute name replaces the folder it is joined to
+    target = repl.settings.out_dir / (Path(arg).expanduser() if arg else f"{_name_reply(repl, reply)}.md")
     target.parent.mkdir(parents=True, exist_ok=True)
     with content.created(target) as (path, fh):  # a name already taken keeps its file; the reply goes beside it
         fh.write((reply if reply.endswith("\n") else reply + "\n").encode("utf-8"))
-    taken = f" ({named.name} was taken)" if arg and path != named else ""
+    taken = f" ({target.name} was taken)" if arg and path != target else ""
     ui.status(f"last reply saved to {path}{taken}")
 
 

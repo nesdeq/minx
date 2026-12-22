@@ -52,7 +52,7 @@ class _Stream:
 
 
 class _Responses:
-    """responses.create, writing each request as it goes out to the record, one JSON line each."""
+    """responses.create, writing each request to the record as the SDK encodes it, in UTF-8 rather than escapes, one JSON line each."""
 
     def __init__(self, script: list[dict], record: str) -> None:
         self._script = script
@@ -60,7 +60,7 @@ class _Responses:
 
     def create(self, **request) -> _Stream:
         with open(self._record, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(request) + "\n")
+            fh.write(json.dumps(request, ensure_ascii=False) + "\n")
         return _Stream(self._script.pop(0))
 
 

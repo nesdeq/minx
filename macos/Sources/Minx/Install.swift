@@ -18,15 +18,14 @@ enum Install {
         UserDefaults.standard.set(path, forKey: pythonDefault)
     }
 
-    static func runnable(_ path: String?) -> Bool {
-        guard let path else { return false }
-        return FileManager.default.isExecutableFile(atPath: path)
+    static func runnable(_ path: String) -> Bool {
+        FileManager.default.isExecutableFile(atPath: path)
     }
 
     /// The child's environment: this one, plus the key minx reads from it.
-    static func environment(key: String?) -> [String: String] {
+    static func environment(key: String) -> [String: String] {
         var environment = ProcessInfo.processInfo.environment
-        if let key, !key.isEmpty { environment[keyEnv] = key }
+        environment[keyEnv] = key
         environment.removeValue(forKey: pythonEnv)
         return environment
     }

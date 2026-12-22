@@ -26,7 +26,7 @@ BOUND = {
     executors: ("_run_live", "_execute"),
     engine: ("build_request", "run_turn", "maybe_auto_compact"),
     clienttools: ("ask",),
-    cli: ("parse_args", "banner", "_init_readline", "input"),
+    cli: ("parse_args", "banner", "_init_readline", "_repl_loop", "input"),
 }
 RLO = chr(0x202E)
 # the bound test_jobs.py's waits use; every path waited on here finishes in milliseconds
@@ -229,6 +229,24 @@ def test_ctrl_c_at_a_gate_raises_and_closes_the_gate(session):
     assert session.channel.of("confirm_end") == [{"id": 1, "value": "interrupted"}]
 
 
+def test_an_interrupt_as_a_frame_opens_still_closes_it(session):
+    # Channel.emit holds SIGINT off while it writes, so one that lands then is raised with the event already out
+    record = session.channel.emit
+
+    def interrupted(event, **fields):
+        record(event, **fields)
+        if event in ("confirm", "shell_start"):
+            raise KeyboardInterrupt
+
+    session.channel.emit = interrupted
+    with pytest.raises(KeyboardInterrupt):
+        ui.confirm("a?")
+    with pytest.raises(KeyboardInterrupt):
+        session.run_live(lambda *_args: None)("ls", None)
+    assert session.channel.kinds() == ["confirm", "confirm_end", "shell_start", "shell_end"]
+    assert not session.shell_open
+
+
 def test_citations_are_deduplicated_and_stripped(session):
     ui.print_citations([
         {"type": "url_citation", "url": "https://a\x1b", "title": "A" + RLO},
@@ -269,6 +287,18 @@ def test_input_reports_idle_then_takes_a_line(session, monkeypatch):
     assert session.channel.of("busy") == [{"id": 7}, {"id": 8}, {"id": 9}]
     # readline's history file keeps one line per entry, so a multi-line message stays out of it
     assert added == ["hello"]
+
+
+@pytest.mark.parametrize("text", ["a\x00b", "half an emoji " + chr(0xD83D)])
+def test_a_line_readline_cannot_hold_still_runs(session, monkeypatch, text):
+    def add_history(entry):
+        entry.encode()
+        raise ValueError("embedded null character")
+
+    monkeypatch.setitem(sys.modules, "readline", types.SimpleNamespace(add_history=add_history))
+    session.repl = make_repl()
+    session.inbox.lines.put({"op": "line", "id": 1, "text": text, "history": True})
+    assert session.input() == text
 
 
 def test_eof_ends_the_repl_and_stays_queued(session):
@@ -319,8 +349,31 @@ def test_model_written_text_reaches_the_snapshot_stripped(session, tmp_path):
     assert state["memory_digest"] == "- likes tea[2J"
     assert state["jobs"][0]["commands"] == ["printf hi"]
     session.answer_query({"id": 1, "name": "jobs", "arg": None})
-    assert session.channel.of("result")[0]["data"][0]["commands"] == ["printf hi"]
+    session.answer_query({"id": 2, "name": "memory_digest", "arg": None})
+    listed, digest = session.channel.of("result")
+    assert listed["data"][0]["commands"] == ["printf hi"]
+    assert digest == {"id": 2, "ok": True, "data": "- likes tea[2J"}
     assert session.repl.settings.memory_digest == "- likes tea" + RLO + "\x1b[2J"  # the request keeps its bytes
+
+
+def test_a_core_fact_saved_in_the_background_is_in_the_digest_by_its_status_line(session, monkeypatch):
+    # no idle follows that line, so both windows ask for the digest again when it arrives
+    session.repl = make_repl()
+    monkeypatch.setattr(memory, "_backend", types.SimpleNamespace(
+        save=lambda content, core, replaces: "saved to core digest", digest=lambda: "- likes tea",
+    ))
+    memory.set_digest_listener(lambda text: setattr(session.repl.settings, "memory_digest", text))
+    record = session.channel.emit
+
+    def asking(event, **fields):
+        record(event, **fields)
+        if event == "out" and fields["text"].startswith("memory: "):
+            session.answer_query({"id": 1, "name": "memory_digest", "arg": None})
+
+    session.channel.emit = asking
+    memory.save("likes tea", True, None)
+    memory._writes[-1].join(WAIT_SECONDS)
+    assert session.channel.of("result") == [{"id": 1, "ok": True, "data": "- likes tea"}]
 
 
 def test_the_snapshot_is_asked_for_only_once_minx_has_started(session):
@@ -516,16 +569,20 @@ def test_readline_history_reaches_the_composer(session, tmp_path, monkeypatch):
 
 
 def test_queries_answer_with_data_or_an_error(session):
-    for n, (name, arg) in enumerate(
-        [("jobs", None), ("job_log", "999"), ("job_log", "x"), ("bogus", None), ("memory_list", None)], 1
-    ):
+    asked = [
+        ("jobs", None), ("job_log", "999"), ("job_log", "x"), ("bogus", None), ("memory_list", None),
+        ("memory_digest", None),
+    ]
+    for n, (name, arg) in enumerate(asked, 1):
         session.answer_query({"id": n, "name": name, "arg": arg})
     results = session.channel.of("result")
     assert results[0] == {"id": 1, "ok": True, "data": []}
     assert results[1] == {"id": 2, "ok": False, "data": "ValueError: no job '999'"}
     assert results[2]["ok"] is False
     assert results[3] == {"id": 4, "ok": False, "data": "ValueError: unknown query 'bogus'"}
-    assert results[4] == {"id": 5, "ok": True, "data": []}
+    # asked before startup opened the store, neither may read as an empty memory
+    assert results[4] == {"id": 5, "ok": False, "data": "the memory store is not open"}
+    assert results[5] == {"id": 6, "ok": False, "data": "ValueError: minx is still starting"}
 
 
 def test_memory_queries_strip_entries_and_answer_failures_as_failures(session, monkeypatch):
@@ -677,6 +734,18 @@ def test_the_interrupt_for_a_closed_gui_goes_to_the_main_thread(monkeypatch):
     assert sent == [(threading.main_thread().ident, signal.SIGINT)]
 
 
+def test_a_client_closing_after_exit_leaves_the_flush_alone(session, monkeypatch):
+    # a program sends /exit and closes at once; a SIGINT then lands in memory.flush and abandons the writes it waits for
+    sent: list[int] = []
+    monkeypatch.setattr(signal, "pthread_kill", lambda thread, sig: sent.append(sig))
+    session.repl = make_repl()
+    session.inbox.lines.put({"op": "line", "id": 1, "text": "/exit"})
+    cli._repl_loop(session.repl)
+    session.close()
+    assert session.closing
+    assert sent == []
+
+
 def test_a_request_that_breaks_its_reader_is_skipped_and_the_end_still_arrives(capsys):
     read_end, write_end = os.pipe()
     session = bridge.Session(Recorder())
@@ -703,7 +772,7 @@ def test_the_turn_guards_pass_through_until_the_gui_closes(session):
     assert engine.maybe_auto_compact.__qualname__ == "Session.interruptible.<locals>.run"
     seen: list = []
     guarded = session.guard(lambda *args, **kwargs: seen.append((args, kwargs)) or "built")
-    skipped = session.unless_closing(lambda *args: seen.append(args))
+    skipped = session.unless_ended(lambda *args: seen.append(args))
     assert guarded(1, x=2) == "built"
     session.closing = True
     with pytest.raises(KeyboardInterrupt):
@@ -712,6 +781,10 @@ def test_the_turn_guards_pass_through_until_the_gui_closes(session):
     assert seen == [((1,), {"x": 2})]
     session.closing = False
     skipped("idle")
+    assert seen[-1] == ("idle",)
+    session._begin(1)
+    session.interrupt({"op": "interrupt", "id": 1})
+    skipped("a compaction nobody could stop: the request's one interrupt is spent")
     assert seen[-1] == ("idle",)
 
 

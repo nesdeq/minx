@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import os
 import sys
 import threading
@@ -15,6 +16,7 @@ _color = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
 _line_start = True
 _dirty = False  # output printed since the last prompt rule
 _prompt: str | None = None  # the input prompt on screen, which a line printed meanwhile must move above and put back
+_held: list[str] = []  # lines from background threads, waiting for the line open on screen to end
 # Background threads print too; the RLock keeps whole lines from tearing.
 _write_lock = threading.RLock()
 
@@ -68,6 +70,17 @@ def cell_width(text: str) -> int:
     return sum(_char_width(ch) for ch in text)
 
 
+def breaks_before(ch: str) -> bool:
+    """Whether a line may break before ch with no space there: a letter two cells wide, since Chinese and Japanese put none between words."""
+    return _char_width(ch) == 2 and ch.isalpha()
+
+
+def _pieces(word: str) -> list[str]:
+    """A word cut wherever a line may break inside it."""
+    cuts = [0, *(i for i, ch in enumerate(word) if i and breaks_before(ch)), len(word)]
+    return [word[start:end] for start, end in itertools.pairwise(cuts)]
+
+
 def _wrapped_lines(text: str, width: int | None, initial: str, subsequent: str) -> list[str]:
     """Word-wraps text by terminal cells with a hanging indent, keeping unbreakable tokens (URLs) whole."""
     if width is None or width <= cell_width(subsequent) + 1:
@@ -75,13 +88,15 @@ def _wrapped_lines(text: str, width: int | None, initial: str, subsequent: str) 
     lines: list[str] = []
     line, used, bare = initial, cell_width(initial), True  # bare: nothing past the indent yet
     for word in text.split():
-        size = cell_width(word)
-        if not bare and used + 1 + size > width:
-            lines.append(line)
-            line, used, bare = subsequent, cell_width(subsequent), True
-        if not bare:
-            line, used = line + " ", used + 1
-        line, used, bare = line + word, used + size, False
+        gap = " "
+        for piece in _pieces(word):
+            size = cell_width(piece)
+            if not bare and used + len(gap) + size > width:
+                lines.append(line)
+                line, used, bare = subsequent, cell_width(subsequent), True
+            if not bare:
+                line, used = line + gap, used + len(gap)
+            line, used, bare, gap = line + piece, used + size, False, ""
     lines.append(line)
     return lines
 
@@ -122,9 +137,12 @@ def _raw(text: str) -> None:
     if not text:
         return
     with _write_lock:
-        sys.stdout.write(text)
+        ended = text.removesuffix(RESET).endswith("\n")
+        sys.stdout.write(text + "".join(_held) if ended else text)
         sys.stdout.flush()
-        _line_start = text.endswith("\n")
+        if ended:
+            _held.clear()
+        _line_start = ended
         _dirty = True
 
 
@@ -135,14 +153,20 @@ def ensure_line_start() -> None:
 
 
 def _line(text: str) -> None:
+    global _line_start
     with _write_lock:
         prompt = _prompt  # prompt_open on the main thread takes no lock, so it is read once
         if prompt is not None and sys.stdout.isatty():
             # a background line lands while the user types: erase the prompt row, print above it, then redraw prompt and typing
+            before = _line_start
             sys.stdout.write("\r\033[K")
             _raw(text + "\n")
             sys.stdout.write(prompt.replace("\001", "").replace("\002", "") + _typed())
             sys.stdout.flush()
+            _line_start = before  # the cursor is back where the prompt had left it
+            return
+        if not _line_start and threading.current_thread() is not threading.main_thread():
+            _held.append(text + "\n")  # the main thread is midway through a line, which this one would tear
             return
         ensure_line_start()
         _raw(text + "\n")
@@ -190,9 +214,12 @@ def prompt_string() -> str:
     return f"\001{BOLD}{GREEN}\002❯ \001{RESET}\002"
 
 
+REPLY_PREFIX = "❮ "
+
+
 def write_reply_prefix() -> None:
     ensure_line_start()
-    _raw(paint("❮ ", DIM, GREEN))
+    _raw(paint(REPLY_PREFIX, DIM, GREEN))
 
 
 def write_delta(text: str) -> None:
@@ -235,9 +262,11 @@ def _ask(prompt: str, suffix: str) -> str | None:
         return None
     finally:
         prompt_open(None)
-    _line_start = True
-    if not sys.stdin.isatty() and reply:
-        info(f"[stdin] {reply}")  # piped input is invisible; echo what was consumed
+    if sys.stdin.isatty():
+        with _write_lock:  # a background line still putting the prompt back sets the flag too
+            _line_start = True  # Enter ended the row
+    elif reply:
+        _raw(paint(f"[stdin] {strip_controls(reply)}", DIM) + "\n")  # piped input is invisible; echo what was consumed
     return reply
 
 

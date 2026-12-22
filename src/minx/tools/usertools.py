@@ -8,8 +8,6 @@ import datetime as dt
 import json
 import pprint
 import re
-import subprocess
-import sys
 from pathlib import Path
 
 from minx import ui
@@ -72,11 +70,9 @@ API_FUNCTION_NAME_MAX = 128
 # a user tool's name inside that rule; its file <name>.py makes NAME_MAX the other bound
 _NAME_CHARSET = re.compile(r"[a-z][a-z0-9_]*")
 
-# Feeds the tool file path as argv and the call arguments as JSON on stdin, every stream in UTF-8 as the parent reads and writes them.
+# Feeds the tool file path as argv and the call arguments as JSON on stdin.
 _RUNNER = (
     "import importlib.util, json, sys\n"
-    "for stream in (sys.stdin, sys.stdout, sys.stderr):\n"
-    "    stream.reconfigure(encoding='utf-8')\n"
     "spec = importlib.util.spec_from_file_location('minx_user_tool', sys.argv[1])\n"
     "mod = importlib.util.module_from_spec(spec)\n"
     "spec.loader.exec_module(mod)\n"
@@ -131,27 +127,28 @@ def strict_problem(definition: dict) -> str | None:
     if not isinstance(definition.get("description"), str):
         return "description must be a string"
     schema = definition.get("parameters")
-    if not isinstance(schema, dict) or schema.get("type") != "object":
-        return "parameters must be a JSON Schema of type object"
+    if not isinstance(schema, dict) or schema.get("type") != "object" or "anyOf" in schema:
+        return "parameters must be a JSON Schema of type object, with no anyOf at its root"
     try:
         fixed = copy.deepcopy(schema)
         _strictify(fixed)
-    except (ValueError, RecursionError) as exc:
+    except RecursionError:
+        return "parameters are nested too deeply"
+    except ValueError as exc:
         return f"invalid parameters: {exc}"
     if fixed != schema:
         return "parameters are not in strict form: every object closed, every property required"
-    problem = _json_problem(schema)
-    if problem is not None:
-        return f"invalid parameters: {problem}"
-    return None
+    return _json_problem(definition)
 
 
-def _json_problem(schema: dict) -> str | None:
-    """Why a schema fails the JSON the SDK sends every request as, which would fail each one carrying it, or None."""
+def _json_problem(definition: dict) -> str | None:
+    """Why a definition fails the JSON the SDK sends every request as, which would fail each one carrying it, or None."""
     try:
-        json.dumps(schema, allow_nan=False)
+        json.dumps(definition, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except UnicodeEncodeError:
+        return "the text holds a lone surrogate, which UTF-8 cannot encode"
     except ValueError:
-        return "numbers must be finite"
+        return "invalid parameters: numbers must be finite"
     except TypeError as exc:  # a hand-written file can hold what JSON has no form for, a set or bytes
         return str(exc)
     return None
@@ -188,8 +185,15 @@ def _read_definition(path: Path) -> dict:
             definition = ast.literal_eval(node.value)
             if not isinstance(definition, dict) or "name" not in definition:
                 raise ValueError("TOOL must be a dict with a name")
+            _require_run(tree)
             return definition
     raise ValueError("no TOOL definition found")
+
+
+def _require_run(tree: ast.Module) -> None:
+    """Raises ValueError unless a tool's source defines run where every call looks for it."""
+    if not any(isinstance(node, ast.FunctionDef) and node.name == "run" for node in tree.body):
+        raise ValueError("run(args) must be defined at module level")
 
 
 def definitions() -> list[dict]:
@@ -241,7 +245,7 @@ def _strictify(node) -> None:
     if not isinstance(node, dict):
         # every position here must hold a schema; a scalar cannot be closed
         raise ValueError("a schema must be a JSON object")
-    for keyword in ("not", "if", "then", "else"):
+    for keyword in ("allOf", "not", "dependentRequired", "dependentSchemas", "if", "then", "else"):
         if keyword in node:
             raise ValueError(f"{keyword!r} is not a supported strict-mode keyword")
     declared = node.get("type")
@@ -271,13 +275,13 @@ def _strictify(node) -> None:
         if not isinstance(node["prefixItems"], list):
             raise ValueError("'prefixItems' must be a list of schemas")
         _strictify(node["prefixItems"])
-    if "$defs" in node:
-        defs = node["$defs"]
-        if not isinstance(defs, dict):
-            raise ValueError("'$defs' must be a JSON object")
-        for value in defs.values():
-            _strictify(value)
-    for key in ("anyOf", "oneOf", "allOf"):
+    for key in ("$defs", "definitions"):
+        if key in node:
+            if not isinstance(node[key], dict):
+                raise ValueError(f"{key!r} must be a JSON object")
+            for value in node[key].values():
+                _strictify(value)
+    for key in ("anyOf", "oneOf"):
         if key in node:
             if not isinstance(node[key], list):
                 raise ValueError(f"{key!r} must be a list of schemas")
@@ -307,28 +311,12 @@ def handle_create(arguments: str, auto: bool = False) -> str:
         return f"error: parameters_json is not valid JSON: {exc}"
     except RecursionError:
         return "error: parameters_json is nested too deeply to parse"
-    if not isinstance(schema, dict) or schema.get("type") != "object":
-        return "error: parameters_json must be a JSON Schema of type object"
     try:
         _strictify(schema)
     except RecursionError:
         return "error: parameters_json is nested too deeply to process"
     except ValueError as exc:
         return f"error: invalid parameters_json: {exc}"
-    problem = _json_problem(schema)
-    if problem is not None:
-        return f"error: invalid parameters_json: {problem}"
-
-    # the reviewed text is the text that runs: a lone CR hides code in the approval block but ends a line for Python
-    code = builtin_tools.python_source(fields["python_code"])
-    try:
-        tree = ast.parse(code)
-    except (SyntaxError, RecursionError) as exc:
-        # RecursionError: nesting past the parser's stack
-        return f"error: python_code does not parse: {type(exc).__name__}: {exc}"
-    if not any(isinstance(n, ast.FunctionDef) and n.name == "run" for n in tree.body):
-        return "error: python_code must define run(args) at module level"
-
     definition = {
         "type": "function",
         "name": name,
@@ -336,6 +324,20 @@ def handle_create(arguments: str, auto: bool = False) -> str:
         "strict": True,
         "parameters": schema,
     }
+    problem = strict_problem(definition)  # the loader's own check, so a tool registered now is one the next start takes
+    if problem is not None:
+        return f"error: {problem}"
+
+    # the reviewed text is the text that runs: a lone CR hides code in the approval block but ends a line for Python
+    code = builtin_tools.python_source(fields["python_code"])
+    try:
+        _require_run(ast.parse(code))
+    except (SyntaxError, RecursionError) as exc:
+        # RecursionError: nesting past the parser's stack
+        return f"error: python_code does not parse: {type(exc).__name__}: {exc}"
+    except ValueError as exc:
+        return f"error: python_code: {exc}"
+
     path = _dir / f"{name}.py"
     # a file the startup checks skipped is replaced as surely as a registered tool's, and the gate says so
     action = "update" if name in _registry or path.exists() else "create"
@@ -378,16 +380,7 @@ def run(name: str, arguments: str) -> str:
         return f"error: unknown user tool {name!r}"
     _, path = _registry[name]
     try:
-        proc = subprocess.run(
-            # isolated (-I): a json.py the model left in the output folder must not shadow the runner's imports
-            [sys.executable, "-I", "-c", _RUNNER, str(path)],
-            input=arguments or "{}",
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",  # output that is not UTF-8 still reports; a strict decode would read as a failed launch
-            check=False,  # the caller reports the exit code to the model
-            cwd=builtin_tools.workdir(),  # a tool's files land in the output folder
-        )
+        proc = builtin_tools.isolated(["-c", _RUNNER, str(path)], builtin_tools.workdir(), arguments or "{}")
     except (OSError, ValueError) as exc:
         return f"error: tool {name!r} could not be run: {type(exc).__name__}: {exc}"
     if proc.returncode != 0:

@@ -9,6 +9,7 @@ import os
 import stat
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -203,18 +204,39 @@ def _list_dir(args: dict) -> str:
     return "\n".join(e.name + ("/" if e.is_dir() else "") for e in entries) or "(empty)"
 
 
+def isolated(argv: list[str], cwd: Path | None = None, given: str = "") -> subprocess.CompletedProcess[str]:
+    """Runs this interpreter on argv, with given as its whole input, until it exits; Ctrl+C ends it and everything it started."""
+    # files, not pipes: a process the child leaves behind holds a pipe open, and reading to its end would wait that process out
+    with (
+        tempfile.TemporaryFile() as stdin,
+        tempfile.NamedTemporaryFile() as out,
+        tempfile.NamedTemporaryFile() as err,
+    ):
+        stdin.write(given.encode("utf-8", "replace"))
+        stdin.seek(0)
+        proc = subprocess.Popen(
+            # -I: a json.py the model left in the output folder must not shadow what reviewed code imports; UTF-8 whatever the locale
+            [sys.executable, "-I", "-X", "utf8", *argv],
+            stdin=stdin,  # the terminal's input is the user's, and input() must end rather than wait on it
+            stdout=out,
+            stderr=err,
+            start_new_session=True,
+            cwd=cwd,
+        )
+        try:
+            proc.wait()
+        except BaseException:
+            jobs.kill_group(proc)
+            raise
+        # opened again by name: a process left behind writes at the offset out and err share with it, which a read through them would move
+        texts = [Path(stream.name).read_text(encoding="utf-8", errors="replace") for stream in (out, err)]
+    return subprocess.CompletedProcess(proc.args, proc.returncode, *texts)
+
+
 def _calc(args: dict) -> str:
     # a subprocess keeps Ctrl+C reachable where an in-process pow() would freeze the REPL; the interrupt is the bound
     try:
-        proc = subprocess.run(
-            # the leaf module as the script, isolated (-I): nothing in the working directory or the environment reaches it
-            [sys.executable, "-I", arith.__file__, args["expression"]],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,  # the caller reports the exit code to the model
-        )
+        proc = isolated([arith.__file__, args["expression"]])
     except (OSError, ValueError) as exc:
         # the expression rides argv, so an oversized one or an embedded NUL fails at spawn
         return f"error: expression could not be run: {type(exc).__name__}: {exc}"
@@ -279,18 +301,9 @@ def python_source(code: str) -> str:
 
 
 def run_python(code: str) -> str:
-    """Runs the script executors approved to completion in the output folder; Ctrl+C reaches the child and ends it."""
+    """Runs the script executors approved to completion in the output folder, where whatever it writes lands."""
     try:
-        proc = subprocess.run(
-            # isolated (-I): a json.py the model left in the output folder must not shadow what the reviewed script imports
-            [sys.executable, "-I", "-c", code],
-            stdin=subprocess.DEVNULL,  # the terminal's input is the user's, and input() must end rather than wait on it
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",  # output that is not UTF-8 still reports; a strict decode would read as a failed launch
-            check=False,
-            cwd=workdir(),  # whatever the script writes lands in the output folder
-        )
+        proc = isolated(["-c", code], workdir())
     except (OSError, ValueError) as exc:
         return f"error: the script could not be run: {type(exc).__name__}: {exc}"
     parts = [f"exit_code: {proc.returncode}"]

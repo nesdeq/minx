@@ -77,10 +77,10 @@ func protocolChecks(_ t: Tester) {
     }
 
     t.test("the idle snapshot is read whole") {
-        // every field differs from its default and from its neighbours, so a field read into the wrong property shows
+        // every field differs from its default and from its neighbours, so a field read into the wrong property shows; booleans can only differ from their default, so each is read alone below
         let line = #"{"ev":"idle","id":3,"state":{"model":"gpt-6-luna","instructions":"be brief","#
             + #""effort":"high","summary":"detailed","show_reasoning":true,"reasoning_context":"all_turns","#
-            + #""verbosity":null,"temperature":0.5,"top_p":0.9,"max_output_tokens":1000,"#
+            + #""verbosity":"medium","temperature":0.5,"top_p":0.9,"max_output_tokens":1000,"#
             + #""tool_choice":"required","parallel_tool_calls":false,"service_tier":"flex","#
             + #""cache_retention":"in_memory","cache_key":"minx-abc","enabled_tools":["functions","shell"],"#
             + #""image":{"model":"gpt-image-2","size":"1024x1024","quality":"high","output_format":"webp","#
@@ -88,10 +88,10 @@ func protocolChecks(_ t: Tester) {
             + #""mcp_servers":[{"label":"docs","url":"https://d","require_approval":"never","#
             + #""authorized":true}],"vector_store_ids":["vs_1"],"web_allowed_domains":["a.org"],"#
             + #""web_blocked_domains":["b.org"],"web_context_size":"low","ci_memory_limit":"4g","#
-            + #""out_dir":"/out","stats":false,"log_json":true,"#
-            + #""log_path":"/out/log.jsonl","yes":true,"auto":false,"stall_notice_seconds":5.5,"#
+            + #""out_dir":"/out","stats":true,"log_json":true,"#
+            + #""log_path":"/out/log.jsonl","yes":true,"auto":true,"stall_notice_seconds":5.5,"#
             + #""auto_compact_threshold":0.8,"memory_dir":"/home/.minx","memory_user":"u","#
-            + #""memory_digest":"- a fact","usertools":false,"user_tools":["weather"],"#
+            + #""usertools":false,"user_tools":["weather"],"#
             + #""history_items":4,"context_tokens":1234,"context_window":272000,"#
             + #""attachments":["/a.png"],"usage":{"summary":"2 API calls"},"#
             + #""jobs":[{"id":1,"status":"running, 3s","running":true,"commands":["sleep 60"],"#
@@ -126,6 +126,7 @@ func protocolChecks(_ t: Tester) {
         expected.summary = "detailed"
         expected.showReasoning = true
         expected.reasoningContext = "all_turns"
+        expected.verbosity = "medium"
         expected.temperature = 0.5
         expected.topP = 0.9
         expected.maxOutputTokens = 1000
@@ -143,14 +144,15 @@ func protocolChecks(_ t: Tester) {
         expected.webContextSize = "low"
         expected.ciMemoryLimit = "4g"
         expected.outDir = "/out"
+        expected.stats = true
         expected.logJson = true
         expected.logPath = "/out/log.jsonl"
         expected.yes = true
+        expected.auto = true
         expected.stallNoticeSeconds = 5.5
         expected.autoCompactThreshold = 0.8
         expected.memoryDir = "/home/.minx"
         expected.memoryUser = "u"
-        expected.memoryDigest = "- a fact"
         expected.usertools = false
         expected.userTools = ["weather"]
         expected.historyItems = 4
@@ -160,7 +162,18 @@ func protocolChecks(_ t: Tester) {
         expected.usage = usage
         expected.jobs = [job]
         t.equal(state, expected)
-        t.equal(state.headline, "gpt-6-luna · effort high · approving y/N gates")
+        t.equal(state.headline, "gpt-6-luna · effort high · answering every gate")
+        expected.auto = false
+        t.equal(expected.headline, "gpt-6-luna · effort high · approving y/N gates")
+        let unset = StateSnapshot()
+        let booleans: [(String, KeyPath<StateSnapshot, Bool>)] = [
+            ("show_reasoning", \.showReasoning), ("stats", \.stats), ("log_json", \.logJson), ("yes", \.yes),
+            ("auto", \.auto), ("usertools", \.usertools),
+        ]
+        for (key, field) in booleans {
+            let read = StateSnapshot(.object([key: .bool(!unset[keyPath: field])]))
+            t.isTrue(read[keyPath: field] != unset[keyPath: field], key)
+        }
     }
 
     t.test("only the placeholder before minx's first snapshot is not started") {

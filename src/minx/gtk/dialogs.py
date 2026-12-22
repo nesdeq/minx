@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from types import MethodType
 from typing import TYPE_CHECKING
 
 from gi.repository import Adw, GObject, Gtk, GtkSource
@@ -48,6 +49,18 @@ class _Latest:
         return answer
 
 
+def _weakly(method: MethodType) -> Callable[..., object]:
+    """A dialog's method as a handler for its own children: the dialog is held weakly, since Python's collector cannot see a cycle through a child's handler and the closed dialog would never be freed."""
+    # GObject's reference, not Python's: a dialog only its window holds outlives the Python object it was built with
+    found, function = method.__self__.weak_ref(), method.__func__
+
+    def handler(*args: object) -> object:
+        dialog = found()
+        return function(dialog, *args) if dialog is not None else None
+
+    return handler
+
+
 def _scrolled(child: Gtk.Widget) -> Gtk.ScrolledWindow:
     return Gtk.ScrolledWindow(
         hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True, vexpand=True, child=child
@@ -77,6 +90,11 @@ class _Dialog(Adw.Dialog):
         self.toolbar.add_top_bar(self.header)
         self.set_child(self.toolbar)
 
+    def do_unroot(self) -> None:
+        Adw.Dialog.do_unroot(self)
+        # libadwaita never frees the sheet it showed a dialog on, nor what is still on it; "closed" comes too early, before the closing animation
+        self.set_child(None)
+
 
 class MemoryDialog(_Dialog):
     """The mem0 archive: list, search, forget, save, and the core digest."""
@@ -86,9 +104,10 @@ class MemoryDialog(_Dialog):
         self._window = window
         self._query = ""
         self._newest = _Latest()
+        self._newest_digest = _Latest()
         stack = Adw.ViewStack()
         self.header.set_title_widget(Adw.ViewSwitcher(stack=stack, policy=Adw.ViewSwitcherPolicy.WIDE))
-        # a command's own idle refreshes the dialog, so none of them asks again when done
+        # a command's idle refreshes the dialog, and so does the status line of a save that lands after it, so none asks again when done
         reload = icon_button("view-refresh-symbolic", "Reload the digest from the store",
                              lambda: window.run_command("/memory reload"))
         _while_idle(window, reload)
@@ -96,9 +115,9 @@ class MemoryDialog(_Dialog):
 
         archive = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self._search = Gtk.SearchEntry(placeholder_text="Search the archive (Enter runs it)")
-        self._search.connect("activate", self._searched)
-        self._search.connect("stop-search", self._cleared)
-        self._search.connect("changed", self._maybe_cleared)
+        self._search.connect("activate", _weakly(self._searched))
+        self._search.connect("stop-search", lambda entry: entry.set_text(""))
+        self._search.connect("changed", _weakly(self._maybe_cleared))
         archive.append(self._search)
         self._status = text_label("", "caption", "dim-label")
         archive.append(self._status)
@@ -114,13 +133,13 @@ class MemoryDialog(_Dialog):
         stack.add_titled_with_icon(_page(_scrolled(digest)), "digest", "Core Digest", "starred-symbolic")
 
         form = Adw.PreferencesGroup(
-            description="Explicit saves are stored verbatim. A core fact joins the digest at once."
+            description="Explicit saves are stored verbatim. A core fact joins the digest as soon as it is written."
         )
         self._fact = Adw.EntryRow(title="Fact")
-        self._fact.connect("entry-activated", lambda _row: self._save())
+        self._fact.connect("entry-activated", _weakly(self._save))
         self._core = Adw.SwitchRow(title="Core Fact", subtitle="Always in the prompt")
         save = Adw.ButtonRow(title="Save", start_icon_name="document-save-symbolic")
-        save.connect("activated", lambda _row: self._save())
+        save.connect("activated", _weakly(self._save))
         _while_idle(window, save)
         for row in (self._fact, self._core, save):
             form.add(row)
@@ -132,20 +151,24 @@ class MemoryDialog(_Dialog):
         self.refresh()
 
     def refresh(self) -> None:
-        digest = self._window.state.get("memory_digest")
-        self._digest.set_text(digest or "The digest is empty: no core facts yet.")
+        """Asks again for everything shown."""
+        self.refresh_stored()
         if self._query:
             self._window.query("memory_search", self._query, self._newest(self._found))
-        else:
+
+    def refresh_stored(self) -> None:
+        """Asks again for what the store answers alone, the digest and the listing; a search shown stays, since each one is a call at OpenAI."""
+        self._window.query("memory_digest", None, self._newest_digest(self._show_digest))
+        if not self._query:
             self._window.query("memory_list", None, self._newest(self._listed))
+
+    def _show_digest(self, ok: bool, data: object) -> None:
+        self._digest.set_text(str(data or "The digest is empty: no core facts yet.") if ok else f"error: {data}")
 
     def _searched(self, entry: Gtk.SearchEntry) -> None:
         self._query = entry.get_text().strip()
         self._status.set_text("Searching...")
         self.refresh()
-
-    def _cleared(self, entry: Gtk.SearchEntry) -> None:
-        entry.set_text("")
 
     def _maybe_cleared(self, entry: Gtk.SearchEntry) -> None:
         if self._query and not entry.get_text().strip():
@@ -186,17 +209,18 @@ class MemoryDialog(_Dialog):
         self._status.set_text(f"Results for “{self._query}”, best match first")
 
     def _row(self, meta: str, text: str, memory_id: str | None) -> Adw.ActionRow:
+        window = self._window
         row = plain_row(Adw.ActionRow(title_selectable=True), text, meta)
         if memory_id:
             forget = icon_button("user-trash-symbolic", "Forget this memory", lambda: confirm(
                 "Forget This Memory?", text, "Forget",
-                lambda: self._window.run_command(f"/memory forget id:{memory_id}"),
-            ).present(self._window))
-            _while_idle(self._window, forget)
+                lambda: window.run_command(f"/memory forget id:{memory_id}"),
+            ).present(window))
+            _while_idle(window, forget)
             row.add_suffix(forget)
         return row
 
-    def _save(self) -> None:
+    def _save(self, *_args) -> None:
         fact = self._fact.get_text().strip()
         if not fact:
             return
@@ -227,12 +251,12 @@ class JobsDialog(_Dialog):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         box.append(self._empty)
         box.append(self._listing)
-        self.header.pack_start(icon_button("view-refresh-symbolic", "Refresh", self.refresh))
+        self.header.pack_start(icon_button("view-refresh-symbolic", "Refresh", _weakly(self.refresh)))
         self.toolbar.set_content(box)
         self._nav = Adw.NavigationView()
         self.set_child(self._nav)  # frees the toolbar to become the first page
         self._nav.add(Adw.NavigationPage(title="Background Jobs", child=self.toolbar))
-        self._nav.connect("popped", self._popped)
+        self._nav.connect("popped", _weakly(self._popped))
         self._show(window.state.get("jobs", []))
         self.refresh()  # a job can end after the last snapshot; the bridge knows now
 
@@ -256,6 +280,7 @@ class JobsDialog(_Dialog):
                 self._stop.set_visible(bool(running.get(job_id)))
         self._running = running
         self._jobs.remove_all()
+        open_job = _weakly(self._open)
         for job in items:
             row = plain_row(
                 Adw.ActionRow(activatable=True),
@@ -263,23 +288,24 @@ class JobsDialog(_Dialog):
                 "; ".join(job.get("commands", [])),
             )
             row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
-            row.connect("activated", lambda _row, job=job: self._open(job))
+            row.connect("activated", lambda _row, job=job: open_job(job))
             self._jobs.append(row)
         self._empty.set_visible(not items)
         self._listing.set_visible(bool(items))
 
     def _open(self, job: dict) -> None:
+        window, load = self._window, _weakly(self._load)
         view = TermView()
         job_id = int(job.get("id", 0))
         header = Adw.HeaderBar()
-        header.pack_start(icon_button("view-refresh-symbolic", "Reload the log", lambda: self._load(job_id, view)))
+        header.pack_start(icon_button("view-refresh-symbolic", "Reload the log", lambda: load(job_id, view)))
         header.pack_end(icon_button("document-open-symbolic", "Open the log file",
-                                    lambda: self._window.open_file(str(job.get("log", "")))))
+                                    lambda: window.open_file(str(job.get("log", "")))))
         stop = Gtk.Button(label="Stop", tooltip_text="End the job: SIGTERM to its process group",
                           visible=bool(self._running.get(job.get("id"))))
         stop.add_css_class("destructive-action")
-        stop.connect("clicked", lambda _button: self._window.run_command(f"/jobs stop {job_id}"))
-        _while_idle(self._window, stop)
+        stop.connect("clicked", lambda _button: window.run_command(f"/jobs stop {job_id}"))
+        _while_idle(window, stop)
         header.pack_end(stop)
         page = Adw.ToolbarView()
         page.add_top_bar(header)
@@ -304,17 +330,16 @@ class SystemPromptDialog(_Dialog):
     def __init__(self, window: MainWindow) -> None:
         super().__init__("System Prompt", window)
         self._window = window
-        self._buffer = SourceBuffer("markdown")
-        self._buffer.set_text(window.state.get("instructions", ""))
-        view = GtkSource.View(buffer=self._buffer, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        buffer = self._buffer = SourceBuffer("markdown")
+        buffer.set_text(window.state.get("instructions", ""))
+        view = GtkSource.View(buffer=buffer, wrap_mode=Gtk.WrapMode.WORD_CHAR)
         view.add_css_class("prompt-view")
-        self._buffer.follow_theme(view)
+        buffer.follow_theme(view)
         default = Gtk.Button(label="Default", tooltip_text="Fill in minx's built-in instructions")
-        default.connect("clicked", lambda _button: self._buffer.set_text(
-            window.hello.get("default_instructions", "")))
+        default.connect("clicked", lambda _button: buffer.set_text(window.hello.get("default_instructions", "")))
         apply = Gtk.Button(label="Apply")
         apply.add_css_class("suggested-action")
-        apply.connect("clicked", self._apply)
+        apply.connect("clicked", _weakly(self._apply))
         _while_idle(window, apply)
         self.header.pack_start(default)
         self.header.pack_end(apply)
@@ -333,12 +358,12 @@ class DiagnosticsDialog(_Dialog):
 
     def __init__(self, window: Gtk.Window, text: str) -> None:
         super().__init__("minx Stderr", window)
-        self._view = TermView()
+        view = self._view = TermView()
         self._placeholder = not text
-        self._view.reset(text or "(nothing yet)")
+        view.reset(text or "(nothing yet)")
         self.header.pack_start(icon_button("edit-copy-symbolic", "Copy all",
-                                           lambda: self.get_clipboard().set(self._view.text)))
-        self.toolbar.set_content(_page(_scrolled(self._view)))
+                                           lambda: view.get_clipboard().set(view.text)))
+        self.toolbar.set_content(_page(_scrolled(view)))
 
     def feed(self, text: str) -> None:
         if self._placeholder:

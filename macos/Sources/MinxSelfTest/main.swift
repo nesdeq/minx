@@ -8,6 +8,8 @@ memoryChecks(tester)
 protocolChecks(tester)
 refusalChecks(tester)
 latestChecks(tester)
+quietLinesChecks(tester)
+inputWalkChecks(tester)
 transcriptChecks(tester)
 fontChecks(tester)
 

@@ -1,6 +1,8 @@
 """cli.main: the eager failures, their exit codes and order, saved settings under the switches, the REPL loop that nothing typed may end, and memory flushed and jobs reported however the session ends."""
 
+import io
 import json
+import sys
 from types import SimpleNamespace
 
 import httpx2
@@ -19,7 +21,8 @@ def harness(tmp_path, monkeypatch):
     """Neutralises everything main() reaches outside the process."""
     monkeypatch.setenv("HOME", str(tmp_path))
     seen = SimpleNamespace(
-        turns=[], flushes=0, listeners=[], loops=0, tools_dir=None, held=None, workdir=None, configured=[]
+        turns=[], flushes=0, listeners=[], loops=0, tools_dir=None, held=None, workdir=None, configured=[],
+        real_loop=cli._repl_loop,
     )
 
     client = SimpleNamespace(models=SimpleNamespace(retrieve=lambda model: None))
@@ -76,6 +79,13 @@ def test_prompt_runs_one_turn_and_never_enters_the_repl(harness, capsys):
     assert repl.transcript == [("you", "how many moons")]
     assert harness.flushes == 1  # retention drained before exit
     assert "/help" not in capsys.readouterr().out  # no banner on a one-shot
+
+
+def test_a_prompt_that_is_not_utf8_is_sent_and_kept_with_the_byte_marked(harness):
+    # argv hands the byte over as a lone surrogate, which encodes nowhere
+    cli.main(["--prompt", "caf\udce9"])
+    repl, items = harness.turns[0]
+    assert (items[0]["content"], repl.transcript) == ("caf?", [("you", "caf?")])
 
 
 def test_startup_loads_the_digest_and_registers_the_listener(harness):
@@ -404,6 +414,12 @@ def test_a_typed_line_becomes_one_turn_then_compacts(monkeypatch):
     assert len(compactions) == 1  # between turns, never inside one
 
 
+def test_a_line_holding_half_a_character_is_sent_and_kept_with_it_marked(monkeypatch):
+    # a program's JSON can carry one; it encodes neither into a request nor into /save's file
+    repl, turns, _ = _loop(monkeypatch, ["half \ud83d"])
+    assert (turns[0][0]["content"], repl.transcript) == ("half ?", [("you", "half ?")])
+
+
 def test_queued_attachments_ride_the_next_message_and_are_cleared(monkeypatch):
     part = {"type": "input_image", "image_url": "data:image/png;base64,AA"}
     repl, turns, _ = _loop(
@@ -436,6 +452,28 @@ def test_a_command_that_raises_does_not_end_the_session(monkeypatch, capsys):
     _, turns, _ = _loop(monkeypatch, ["/whatever", "still alive"])
     assert turns == [[{"role": "user", "content": "still alive"}]]
     assert "unexpected error: ZeroDivisionError" in capsys.readouterr().out
+
+
+def test_a_second_ctrl_c_inside_a_command_does_not_end_the_session(monkeypatch, capsys):
+    # handle reports the first; one landing in its own cleanup, the settings write among it, leaves handle
+    def interrupted(repl, line):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli.commands, "handle", interrupted)
+    try:
+        _, turns, _ = _loop(monkeypatch, ["/compact", "still alive"])
+    except KeyboardInterrupt:
+        pytest.fail("a Ctrl+C inside a command left the loop")
+    assert turns == [[{"role": "user", "content": "still alive"}]]
+    assert "command interrupted" in capsys.readouterr().out
+
+
+def test_a_byte_stdin_cannot_decode_is_marked_and_costs_no_line(harness, monkeypatch):
+    # decoded strictly it raises out of input(), and every line read in the same chunk goes with it
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"one\ncaf\xe9\nlast\n"), encoding="utf-8"))
+    monkeypatch.setattr(cli, "_repl_loop", harness.real_loop)
+    cli.main([])
+    assert [items[0]["content"] for _, items in harness.turns] == ["one", "caf\ufffd", "last"]
 
 
 def test_a_turn_that_raises_does_not_end_the_session(monkeypatch, capsys):

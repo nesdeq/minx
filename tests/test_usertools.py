@@ -139,9 +139,17 @@ def test_strictify_rejects_a_non_dict_property_value():
 
 def test_strictify_rejects_keywords_the_api_refuses():
     import pytest
-    for keyword in ("not", "if", "then", "else"):
-        with pytest.raises(ValueError):
-            usertools._strictify({"type": "object", "properties": {}, keyword: {"type": "string"}})
+    for keyword in ("allOf", "not", "dependentRequired", "dependentSchemas", "if", "then", "else"):
+        with pytest.raises(ValueError, match=f"'{keyword}' is not a supported"):
+            usertools._strictify({"type": "object", "properties": {"a": {"type": "string", keyword: {}}}})
+
+
+def test_strictify_closes_definitions_under_either_keyword():
+    for keyword in ("$defs", "definitions"):
+        schema = {"type": "object", keyword: {"step": {"type": "object", "properties": {"k": {"type": "string"}}}}}
+        usertools._strictify(schema)
+        assert schema[keyword]["step"]["additionalProperties"] is False, keyword
+        assert schema[keyword]["step"]["required"] == ["k"], keyword
 
 
 def test_strictify_rejects_properties_under_another_type():
@@ -249,7 +257,7 @@ def test_run_reports_a_spawn_failure(tmp_path, monkeypatch):
     def boom(*args, **kwargs):
         raise OSError("cannot spawn")
 
-    monkeypatch.setattr(usertools.subprocess, "run", boom)
+    monkeypatch.setattr(subprocess, "Popen", boom)
     out = usertools.run("word_count", "{}")
     assert out.startswith("error:") and "could not be run" in out
 
@@ -322,10 +330,14 @@ def test_loading_skips_a_file_whose_tool_literal_is_malformed(tmp_path, capsys):
         "'parameters': {'type': 'object', 'properties': {'n': {'type': 'number', 'maximum': 1e999}}, "
         "'required': ['n'], 'additionalProperties': False}}\n\n" + CODE
     )
+    _write_tool(tmp_path, "norun", {**good, "name": "norun"}, "def main(args):\n    return ''\n")
+    _write_tool(tmp_path, "half", {**good, "name": "half", "description": "half \ud83d"})
     usertools.configure(tmp_path)
     assert usertools.definitions() == []
     out = capsys.readouterr().out
     for stem, why in (
+        ("norun", "run(args) must be defined at module level"),
+        ("half", "the text holds a lone surrogate, which UTF-8 cannot encode"),
         ("no_tool", "no TOOL definition found"),
         ("not_a_dict", "TOOL must be a dict with a name"),
         ("nodesc", "description must be a string"),
@@ -423,8 +435,12 @@ def test_a_name_the_bridges_client_holds_is_no_user_tools(tmp_path, capsys):
 def test_create_tool_refuses_a_schema_or_code_it_could_not_run(tmp_path):
     usertools.configure(tmp_path)
     assert _create(parameters_json="not json").startswith("error: parameters_json is not valid JSON")
-    assert _create(parameters_json='{"type": "string"}') == "error: parameters_json must be a JSON Schema of type object"
-    assert _create(python_code="x = 1\n") == "error: python_code must define run(args) at module level"
+    for root in ('{"type": "string"}', '[{"type": "object"}]', '{"type": "object", "anyOf": [{"type": "object"}]}'):
+        assert _create(parameters_json=root) == "error: parameters must be a JSON Schema of type object, with no anyOf at its root", root
+    assert _create(python_code="x = 1\n") == "error: python_code: run(args) must be defined at module level"
+    half = "error: the text holds a lone surrogate, which UTF-8 cannot encode"
+    assert _create(description="half \ud83d") == half
+    assert _create(parameters_json='{"type": "object", "properties": {"a": {"type": "string", "description": "\\ud83d"}}}') == half
     assert usertools.handle_create("not json").startswith("error: arguments were not valid JSON")
     assert list(tmp_path.glob("*.py")) == [] and usertools.definitions() == []
 
@@ -465,7 +481,7 @@ def test_create_tool_refuses_a_schema_holding_a_non_finite_number(tmp_path):
         out = usertools.handle_create(json.dumps({
             "name": "bounded", "description": "d", "parameters_json": schema, "python_code": CODE,
         }))
-        assert out == "error: invalid parameters_json: numbers must be finite", literal
+        assert out == "error: invalid parameters: numbers must be finite", literal
     assert list(tmp_path.glob("*.py")) == []
     assert not usertools.handles("bounded")
 

@@ -119,8 +119,8 @@ struct BlockView: View {
                 AnyView(BlocksView(blocks: inner))
             }
             .opacity(0.85)
-        case let .list(ordered, start, items):
-            ListBlock(ordered: ordered, start: start, items: items)
+        case let .list(ordered, start, delimiter, items):
+            ListBlock(ordered: ordered, start: start, delimiter: delimiter, items: items)
         case let .table(header, rows, alignment):
             TableBlock(header: header, rows: rows, alignment: alignment)
         case .rule:
@@ -133,13 +133,14 @@ struct ListBlock: View {
     @Environment(\.fonts) private var fonts
     let ordered: Bool
     let start: Int
+    let delimiter: Character
     let items: [[MDBlock]]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(ordered ? "\(start + index)." : "•")
+                    Text(verbatim: ordered ? "\(start + index)\(delimiter)" : "•")
                         .font(fonts.body)
                         .foregroundStyle(.secondary)
                         .frame(minWidth: ordered ? 22 : 10, alignment: .trailing)

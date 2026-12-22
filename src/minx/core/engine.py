@@ -23,7 +23,7 @@ from minx.core.conversation import (
     history_items,
 )
 from minx.saved import Saved
-from minx.settings import Settings, window_for
+from minx.settings import MAX_OUTPUT_TOKENS, Settings, window_for
 from minx.tools import clienttools, executors, usertools
 
 # the tool groups that run in the working directory, user tools beside them, which the instructions then name
@@ -67,7 +67,7 @@ def instructions(settings: Settings) -> str:
             "\n\n# Memory digest (persistent facts about the user)\n"
             + settings.memory_digest
         )
-    return text
+    return content.encodable(text)
 
 
 def build_request(settings: Settings, input_items: list[dict], tool_round: bool = False) -> dict:
@@ -150,13 +150,18 @@ def _user_text(items: list[dict]) -> str:
     return ""
 
 
-def _is_context_overflow(exc: APIStatusError) -> bool:
-    """True when a 400 reports the input exceeding the model's context window."""
-    if exc.status_code != HTTPStatus.BAD_REQUEST:
+def _is_bad_request(error: object) -> bool:
+    """Whether an error puts the request itself at fault: a 400, or one reported inside a stream, which has no status of its own."""
+    return getattr(error, "status_code", HTTPStatus.BAD_REQUEST) == HTTPStatus.BAD_REQUEST
+
+
+def _is_context_overflow(error: object) -> bool:
+    """True when an error reports the input exceeding the model's context window."""
+    if not _is_bad_request(error):
         return False
-    if getattr(exc, "code", None) == "context_length_exceeded":
+    if getattr(error, "code", None) == "context_length_exceeded":
         return True
-    message = str(exc).lower()
+    message = str(getattr(error, "message", "")).lower()
     if "context window" in message or "context length" in message:
         # matched on non-contractual wording; stay loud so a rewording cannot kill overflow recovery silently
         ui.warn("overflow detected from the error text (no structured error code)")
@@ -164,16 +169,29 @@ def _is_context_overflow(exc: APIStatusError) -> bool:
     return False
 
 
-def compact_history(repl: Repl) -> tuple[int, int, int]:
-    """Replaces the history with its server-side compaction, counted in the session usage; returns (items before, items after, tokens used)."""
-    before = len(repl.state.history)
-    result = repl.client.responses.compact(
+def _compacted(repl: Repl, items: list[dict]):
+    """The server's compaction of items, under the instructions and the cache key every call carries."""
+    return repl.client.responses.compact(
         model=repl.settings.model,
-        input=repl.state.history,
+        input=items,
         instructions=instructions(repl.settings),
         prompt_cache_key=repl.settings.cache_key,
         prompt_cache_retention=repl.settings.cache_retention,
     )
+
+
+def compact_history(repl: Repl) -> tuple[int, int, int]:
+    """Replaces the history with its server-side compaction, counted in the session usage; returns (items before, items after, tokens used)."""
+    before = len(repl.state.history)
+    try:
+        result = _compacted(repl, repl.state.history)
+    except APIStatusError as exc:
+        # a tool output that overflowed its request overflows the compaction too, and the thread could never shrink
+        smaller = executors.without_last_outputs(repl.state.history)
+        if smaller == repl.state.history or not _is_context_overflow(exc):
+            raise
+        ui.warn("the history is too large to compact; compacting it without the last tool outputs...")
+        result = _compacted(repl, smaller)
     repl.usage.add(result.usage, repl.settings.model, 0, 0)
     repl.state.history = history_items(result.output)
     repl.last_context_tokens = 0  # unknown until the next response reports usage
@@ -181,7 +199,7 @@ def compact_history(repl: Repl) -> tuple[int, int, int]:
 
 
 def maybe_auto_compact(repl: Repl) -> None:
-    """Between-turns compaction, forced by a mid-turn overflow or armed once total_tokens crosses the bound: the token count given, else the threshold fraction of the window."""
+    """Between-turns compaction, forced by a mid-turn overflow or armed once total_tokens crosses the bound: the token count given, else the threshold fraction of the window, never past the input the model takes."""
     forced = repl.compact_pending
     repl.compact_pending = False
     if not repl.state.history:
@@ -196,7 +214,7 @@ def maybe_auto_compact(repl: Repl) -> None:
         window = window_for(repl.settings.model)
         bound: float | None = repl.settings.auto_compact_tokens
         if bound is None and window is not None:
-            bound = threshold * window
+            bound = min(threshold * window, window - MAX_OUTPUT_TOKENS)
         if bound is None or not repl.last_context_tokens >= bound:
             return
         of = f" of {window:,} token window" if window is not None else " tokens"
@@ -216,15 +234,37 @@ def maybe_auto_compact(repl: Repl) -> None:
 
 _INPUT_PARAM_RE = re.compile(r"input\[(\d+)\]")
 
+# the codes that blame the input where no param does (openai.types.responses.ResponseError.code)
+_INPUT_CODES = frozenset({
+    "invalid_prompt",
+    "invalid_image",
+    "invalid_image_format",
+    "invalid_base64_image",
+    "invalid_image_url",
+    "image_too_large",
+    "image_too_small",
+    "image_parse_error",
+    "image_content_policy_violation",
+    "invalid_image_mode",
+    "image_file_too_large",
+    "unsupported_image_media_type",
+    "empty_image_file",
+    "failed_to_download_image",
+    "image_file_not_found",
+})
 
-def _blames_new_input(exc: APIStatusError, history_len: int) -> bool:
-    """True for a 400 that on a turn's first request blames the new message: a param naming an item past the history, or the whole input, as an unreadable attachment is named."""
-    if exc.status_code != HTTPStatus.BAD_REQUEST:
-        return False
-    if exc.param == "input":
-        return True
-    match = _INPUT_PARAM_RE.match(exc.param or "")
-    return match is not None and int(match.group(1)) >= history_len
+
+def _blamed(error: object, held: int, new: int) -> set[int]:
+    """Which of a request's new items, sent after the held ones, an error blames: the one its param names, or every one for the whole input, as an unreadable attachment is named."""
+    if not _is_bad_request(error):
+        return set()
+    param = getattr(error, "param", None) or ""
+    match = _INPUT_PARAM_RE.match(param)
+    if match is not None:
+        return {int(match.group(1)) - held} & set(range(new))
+    if param == "input" or (not param and getattr(error, "code", None) in _INPUT_CODES):
+        return set(range(new))
+    return set()
 
 
 def _create(client, request: dict, ctx: events.StreamContext):
@@ -253,102 +293,137 @@ def _reply_text(final) -> str:
     return "\n\n".join(texts)
 
 
+def _exchange(repl: Repl, ctx: events.StreamContext, pending: list[dict], tool_round: bool):
+    """Sends one request and renders its stream; returns the response it ended with, or None when none came."""
+    request = build_request(repl.settings, repl.state.build_input(pending), tool_round)
+    _log(repl, "request", request)
+    try:
+        stream = _create(repl.client, request, ctx)
+    except APIStatusError as exc:
+        ctx.error = exc  # shown by _after_refusal, unless a compaction answers it
+        return None
+    except APIError as exc:
+        ui.error(f"API error: {exc}")
+        return None
+    final = None
+    try:
+        final = events.render_stream(stream, ctx)
+    except (APIError, httpx2.HTTPError) as exc:
+        # a transport failure during iteration arrives wrapped (APIConnectionError) or raw (httpx2), by SDK release; either ends the turn here
+        ui.ensure_line_start()
+        ui.error(f"stream failed: {exc}")
+        ctx.error = exc
+    finally:
+        if final is None:
+            # the API took the request and sent no usage, so what the call cost is unknown rather than nothing
+            repl.usage.add(None, repl.settings.model, 0, len(ctx.saved_images))
+            try:
+                stream.close()
+            except Exception:
+                pass
+    if final is not None:
+        _log(repl, "response", final)
+    return final
+
+
+def _book(repl: Repl, ctx: events.StreamContext, pending: list[dict], final) -> str:
+    """Books a response and commits a completed one before showing what came with it, since a file download is where Ctrl+C lands; returns the reply."""
+    settings = repl.settings
+    web_calls = sum(1 for i in final.output if i.type == "web_search_call")
+    service_tier = getattr(final, "service_tier", None)
+    repl.usage.add(final.usage, settings.model, web_calls, len(ctx.saved_images), service_tier)
+    if final.usage is not None:
+        repl.last_context_tokens = final.usage.total_tokens
+    if final.status == "completed":
+        repl.state.commit(pending, final)
+    reply = _reply_text(final)
+    if reply:
+        repl.transcript.append(("minx", reply))
+    ui.print_citations(ctx.citations)
+    if ctx.container_files:
+        stores.download_container_files(repl.client, settings.out_dir, ctx.container_files)
+    if settings.stats:
+        session_cost = repl.usage.cost if repl.usage.cost_complete else None
+        ui.print_usage(final.usage, settings.model, web_calls, session_cost, service_tier)
+    return reply
+
+
+def _after_refusal(repl: Repl, ctx: events.StreamContext, pending: list[dict], tool_round: bool, retried: bool) -> str:
+    """Rules on a request that got no completed response: "retry" it without what the API could not take, "drop" a message it never will, or "keep" the turn."""
+    error, history = ctx.error, repl.state.history
+    overflow = _is_context_overflow(error)
+    compacts = overflow and repl.settings.auto_compact_threshold > 0
+    # compaction would erase the call ids held outputs answer, and a retry would repeat the hosted calls of a response that began
+    fresh = not (tool_round or ctx.began)
+    if compacts and fresh and history and not retried:
+        ui.warn("context window exceeded; compacting history and retrying...")
+        try:
+            before, after, _ = compact_history(repl)
+        except APIError as exc:
+            ui.error(f"compact failed: {exc}")
+            return "keep"
+        ui.status(f"history compacted: {before} -> {after} items")
+        return "retry"
+    if isinstance(error, APIStatusError):
+        ui.error(f"API {error.status_code}: {error} (request id {error.request_id})")
+    if compacts and not fresh:
+        repl.compact_pending = True
+        return "keep"
+    if overflow and fresh and (retried or not history):
+        # kept, the oversized message would overflow every later request
+        ui.warn(
+            "still over the context window after compaction, so this message is not kept; "
+            "send it in smaller parts, or /new starts a fresh thread"
+            if retried
+            else "this message alone exceeds the context window, so it is not kept; send it in smaller parts"
+        )
+        return "drop"
+    if overflow:
+        ui.warn("context window exceeded; /compact or /new can free space")
+        return "keep"
+    blamed = set() if ctx.began else _blamed(error, len(history), len(pending))
+    if blamed and not tool_round:
+        # kept, the refused message would ride every later request and fail each one the same way
+        ui.warn("the API refused this message, so it is not kept; fix it, re-attach any file, and send again")
+        return "drop"
+    left = [executors.withheld(item) if i in blamed else item for i, item in enumerate(pending)]
+    if left == pending:
+        return "keep"
+    ui.warn("the API refused a tool's output; the model is told so in its place")
+    # evicted, the note would claim an output was dropped to save context
+    repl.ephemeral_ids.difference_update(pending[i].get("call_id") for i in blamed)
+    pending[:] = left
+    return "retry"
+
+
 def run_turn(repl: Repl, pending: list[dict]) -> bool:
     """Runs one turn and says whether it finished; one that ends early is preserved, its dangling calls stubbed so the thread stays valid, except a message the API cannot take, which is not kept."""
-    client, settings, state = repl.client, repl.settings, repl.state
+    settings, state = repl.settings, repl.state
     turn_user_text = _user_text(pending)
-    committed = False
     clean = False
-    pending_committed = False
     tool_round = False
-    stream = None
-    overflow_retried = False
+    retried = False
+    lasting = 0  # tokens counted before the turn's first ephemeral output, all that its eviction is sure to leave
     try:
         while True:
-            request = build_request(settings, state.build_input(pending), tool_round)
-            _log(repl, "request", request)
             ctx = events.StreamContext(settings)
-            try:
-                stream = _create(client, request, ctx)
-            except APIStatusError as exc:
-                overflow = _is_context_overflow(exc)
-                reactive = overflow and settings.auto_compact_threshold > 0
-                # salvageable only before a commit: mid-turn, compaction would erase the call ids the held outputs answer
-                if reactive and not committed and not overflow_retried and state.history:
-                    overflow_retried = True
-                    ui.warn("context window exceeded; compacting history and retrying...")
-                    try:
-                        before, after, _ = compact_history(repl)
-                    except APIError as compact_exc:
-                        ui.error(f"compact failed: {compact_exc}")
-                        return False
-                    ui.status(f"history compacted: {before} -> {after} items")
+            final = _exchange(repl, ctx, pending, tool_round)
+            reply = "" if final is None else _book(repl, ctx, pending, final)
+            if final is None or final.status != "completed":
+                verdict = _after_refusal(repl, ctx, pending, tool_round, retried)
+                if verdict == "retry":
+                    retried = True
                     continue
-                ui.error(f"API {exc.status_code}: {exc} (request id {exc.request_id})")
-                if reactive and committed:
-                    repl.compact_pending = True  # the finally preserves the turn first
-                elif overflow and overflow_retried:
-                    # both this branch and the next run before any commit; kept, the oversized message would overflow every later request
-                    clean = True
-                    ui.warn(
-                        "still over the context window after compaction, so this message is not kept; "
-                        "send it in smaller parts, or /new starts a fresh thread"
-                    )
-                elif overflow and not state.history:
-                    clean = True
-                    ui.warn("this message alone exceeds the context window, so it is not kept; send it in smaller parts")
-                elif overflow:
-                    ui.warn("context window exceeded; /compact or /new can free space")
-                elif not committed and _blames_new_input(exc, len(state.history)):
-                    # kept, the refused message would ride every later request and fail each one the same way
-                    clean = True
-                    ui.warn("the API refused this message, so it is not kept; fix it, re-attach any file, and send again")
-                return False
-            except APIError as exc:
-                ui.error(f"API error: {exc}")
-                return False
-
-            try:
-                final = events.render_stream(stream, ctx)
-            except (APIError, httpx2.HTTPError) as exc:
-                # a transport failure during iteration arrives wrapped (APIConnectionError) or raw (httpx2), by SDK release; either ends the turn here
-                ui.ensure_line_start()
-                ui.error(f"stream failed: {exc}")
-                return False
-            if final is None:
-                return False
-            _log(repl, "response", final)
-
-            if final.status == "completed":
-                state.commit(pending, final)
-                committed = True
-                pending_committed = True
-
-            ui.print_citations(ctx.citations)
-            if ctx.container_files:
-                stores.download_container_files(client, settings.out_dir, ctx.container_files)
-
-            web_calls = sum(1 for i in final.output if i.type == "web_search_call")
-            service_tier = getattr(final, "service_tier", None)
-            repl.usage.add(final.usage, settings.model, web_calls, len(ctx.saved_images), service_tier)
-            if final.usage is not None:
-                repl.last_context_tokens = final.usage.total_tokens
-            if settings.stats:
-                session_cost = repl.usage.cost if repl.usage.cost_complete else None
-                ui.print_usage(final.usage, settings.model, web_calls, session_cost, service_tier)
-
-            reply = _reply_text(final)
-            if reply:
-                repl.transcript.append(("minx", reply))
-
-            if final.status != "completed":
+                clean = verdict == "drop"
                 return False
             work = executors.collect_work(final)
             if work:
-                repl.ephemeral_ids |= executors.ephemeral_call_ids(work, settings)
+                ephemeral = executors.ephemeral_call_ids(work, settings)
+                if ephemeral and not repl.ephemeral_ids:
+                    lasting = final.usage.total_tokens if final.usage is not None else 0
+                repl.ephemeral_ids |= ephemeral
                 # outputs land here one by one, so an interrupt mid-batch keeps every one that finished
                 pending = []
-                pending_committed = False
                 tool_round = True
                 executors.execute_all(work, settings, pending)
                 # a response of calls alone has said nothing yet: the model speaks after them
@@ -356,33 +431,27 @@ def run_turn(repl: Repl, pending: list[dict]) -> bool:
                     continue
                 # terminal calls: their outputs close the turn, and no request answers them
                 state.history.extend(pending)
-                pending_committed = True
             if turn_user_text and reply:
                 memory.auto_add(turn_user_text, reply)
             if state.evict_ephemeral(repl.ephemeral_ids):
-                repl.last_context_tokens = 0
+                repl.last_context_tokens = lasting
             repl.ephemeral_ids.clear()
             clean = True
             return True
     except KeyboardInterrupt:
-        if stream is not None:
-            try:
-                stream.close()
-            except Exception:
-                pass
         ui.ensure_line_start()
         ui.warn("interrupted")
         return False
     finally:
         if not clean:
-            _preserve_aborted_turn(repl, pending, pending_committed)
+            _preserve_aborted_turn(repl, pending)
 
 
-def _preserve_aborted_turn(repl: Repl, pending: list[dict], pending_committed: bool) -> None:
-    """Appends an aborted turn's uncommitted items and stubs every unanswered call, which the API rejects on the next request."""
+def _preserve_aborted_turn(repl: Repl, pending: list[dict]) -> None:
+    """Appends the items of an aborted turn that the history lacks and stubs every unanswered call, which the API rejects on the next request."""
     history = repl.state.history
-    if not pending_committed and pending:
-        history.extend(pending)
+    kept = {id(item) for item in history}
+    history.extend([item for item in pending if id(item) not in kept])
     stubs = executors.interrupted_outputs(history)
     if stubs:
         history.extend(stubs)

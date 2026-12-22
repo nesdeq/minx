@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from gi.repository import Adw, Gio, GLib, GObject, Gtk, GtkSource, Pango
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, GtkSource, Pango
 
 from minx.gtk.termtext import TermText
 
@@ -126,6 +126,9 @@ class SourceBuffer(GtkSource.Buffer):
     def append(self, text: str) -> None:
         self.insert(self.get_end_iter(), text)
 
+    def copy_all(self) -> None:
+        Gdk.Display.get_default().get_clipboard().set(self.text)
+
     def follow_theme(self, view: Gtk.Widget) -> None:
         view.connect("realize", self._follow)
         view.connect("unrealize", self._unfollow)
@@ -159,8 +162,9 @@ class CodeView(Gtk.Box):
         caption.add_css_class("caption")
         caption.add_css_class("dim-label")
         header.append(caption)
-        header.append(icon_button("edit-copy-symbolic", "Copy", self._copy))
         self.buffer = SourceBuffer(language)
+        # the button's handler holds the buffer alone: Python's collector cannot see a cycle through a child widget's handler
+        header.append(icon_button("edit-copy-symbolic", "Copy", self.buffer.copy_all))
         view = GtkSource.View(
             buffer=self.buffer,
             editable=False,
@@ -170,8 +174,7 @@ class CodeView(Gtk.Box):
         )
         view.add_css_class("code-view")
         self.buffer.follow_theme(view)
-        remeasure = Remeasure(view)
-        self.buffer.connect("changed", lambda _buffer: remeasure.request())
+        self._remeasure = Remeasure(view)
         self.buffer.set_text(text)
         self.append(header)
         self.append(view)
@@ -185,15 +188,14 @@ class CodeView(Gtk.Box):
             self.buffer.append(text[len(current):])
         else:
             self.buffer.set_text(text)
+        self._remeasure.request()
 
     def feed(self, text: str) -> None:
         self.buffer.append(text)
+        self._remeasure.request()
 
     def finish(self) -> None:
         """Streamed code needs no closing step."""
-
-    def _copy(self) -> None:
-        self.get_clipboard().set(self.buffer.text)
 
 
 class TermView(Gtk.TextView):

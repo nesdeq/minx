@@ -107,6 +107,7 @@ class Mem0Memory:
             self.searches += 1
             self.mem.search("warmup", filters={"user_id": self.user_id}, top_k=1)
             self._check_capabilities()
+            self._zero_deleted_text()
         except BaseException:
             # the store opened for a start that fails is closed, and a close error must not mask the failure
             try:
@@ -126,6 +127,14 @@ class Mem0Memory:
                 "BM25 keyword search is unavailable: fastembed's Qdrant/bm25 model did not load, "
                 "or the collection predates mem0's hybrid search"
             )
+
+    def _zero_deleted_text(self) -> None:
+        """Has SQLite overwrite what a delete frees, in mem0's history and in both Qdrant collections, instead of leaving the text in the file."""
+        # reading entity_store opens it, and mem0 clears a deleted memory's entities only once it is open
+        stores = (self.mem.vector_store, self.mem.entity_store)
+        connections = [store.client._client.collections[store.collection_name].storage.storage for store in stores]
+        for connection in (self.mem.db.connection, *connections):
+            connection.execute("PRAGMA secure_delete = ON")
 
     def _stored_count(self) -> int:
         """Points the collection actually holds."""
@@ -199,29 +208,34 @@ class Mem0Memory:
         )
 
     def _delete(self, ids: list[str]) -> tuple[int, list[str]]:
-        """Deletes each id on its own, then purges their history; returns how many went and what went wrong."""
-        deleted: list[str] = []
+        """Deletes each id on its own, then purges their history, after a Ctrl+C too; returns how many went and what went wrong."""
+        deleted = 0
         problems: list[str] = []
-        for memory_id in ids:
-            try:
-                self.mem.delete(memory_id)
-            except Exception as exc:
-                problems.append(f"could not delete {memory_id}: {type(exc).__name__}: {exc}")
-            else:
-                deleted.append(memory_id)
-        if deleted:
-            try:
-                self._purge_history(deleted)
-            except Exception as exc:
-                problems.append(f"their history was not purged: {type(exc).__name__}: {exc}")
-        return len(deleted), problems
+        try:
+            for memory_id in ids:
+                try:
+                    self.mem.delete(memory_id)
+                except Exception as exc:
+                    problems.append(f"could not delete {memory_id}: {type(exc).__name__}: {exc}")
+                else:
+                    deleted += 1
+        finally:
+            if ids:
+                try:
+                    self._purge_history(ids)
+                except Exception as exc:
+                    problems.append(f"their history was not purged: {type(exc).__name__}: {exc}")
+        return deleted, problems
 
     def _purge_history(self, ids: list[str]) -> None:
-        """Erases mem0's history rows for deleted memories, whose DELETE row keeps the text, zeroed on disk rather than freed."""
+        """Erases mem0's history of the ids the store no longer holds and of every memory it marks deleted, whose DELETE row keeps the text."""
+        # the store is asked, since Ctrl+C can land after mem0 took a memory out and before it marked the history
+        gone = [(memory_id,) for memory_id in ids if self.mem.vector_store.get(vector_id=memory_id) is None]
         db = self.mem.db
         with db._lock, db.connection:
-            db.connection.execute("PRAGMA secure_delete = ON")
-            db.connection.executemany("DELETE FROM history WHERE memory_id = ?", [(i,) for i in ids])
+            db.connection.executemany("DELETE FROM history WHERE memory_id = ?", gone)
+            # the mark leads to what an earlier purge failed to erase
+            db.connection.execute("DELETE FROM history WHERE memory_id IN (SELECT memory_id FROM history WHERE is_deleted = 1)")
 
     def search(self, query: str, max_results: int | None) -> list[str]:
         kwargs: dict = {"filters": {"user_id": self.user_id}}

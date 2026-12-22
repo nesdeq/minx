@@ -29,8 +29,8 @@ class StatelessState:
         return self.history + pending
 
     def commit(self, sent: list[dict], response) -> None:
-        self.history.extend(sent)
-        self.history.extend(history_items(response.output))
+        # one extend, so an interrupt leaves the whole exchange or none of it
+        self.history.extend([*sent, *history_items(response.output)])
 
     def reset(self) -> None:
         self.history.clear()

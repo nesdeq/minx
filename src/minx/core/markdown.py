@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 
 from minx import ui
 
@@ -12,20 +13,28 @@ _FENCE_MIN = 3
 _GUTTER = "│ "  # the left rule a fenced block and a quote both hang from
 _BULLET = "• "
 
+# the whitespace CommonMark reads around a line's markers, and the columns it counts a tab to, as both windows do
+_BLANK = " \t"
+_TAB_STOP = 4
+
 # CommonMark's longest line prefix (a nine-digit ordered marker) plus one char, since at that length a complete and a growing marker look alike
 _PREFIX_WINDOW = len("123456789. ") + 1
 
-_HEADER_RE = re.compile(r"^(#{1,6}) ")
-_BULLET_RE = re.compile(r"^[-*+] ")
-_ORDERED_RE = re.compile(r"^(\d{1,9}[.)]) ")
-_QUOTE_RE = re.compile(r"^> ?")
+_HEADER_RE = re.compile(rf"^(#{{1,6}})[{_BLANK}]")
+_BULLET_RE = re.compile(rf"^[-*+][{_BLANK}]")
+_ORDERED_RE = re.compile(rf"^(\d{{1,9}}[.)])[{_BLANK}]")
+_QUOTE_RE = re.compile(rf"^>[{_BLANK}]?")
 _SEP_CELL_RE = re.compile(r":?-+:?")  # one separator-row cell, e.g. ---, :--:, --:
 _ANSI_RE = re.compile(r"\033\[[0-9;]*m")
 
 # A line start short enough to still grow into one of the prefixes above.
 _PARTIAL_PREFIX_RE = re.compile(r"#{1,6}|[-*+]|>|\d{1,9}[.)]?")
-# In a fence only spaces, a run of its own character, spaces can still close it; the rest streams.
-_PARTIAL_CLOSE_RE = {char: re.compile(f" *{re.escape(char)}* *") for char in _FENCE_CHARS}
+# In a fence only blanks, a run of its own character, blanks can still close it; the rest streams.
+_PARTIAL_CLOSE_RE = {char: re.compile(f"[{_BLANK}]*{re.escape(char)}*[{_BLANK}]*") for char in _FENCE_CHARS}
+
+# what a scan for a closer stops at: the line's end, a code span's edge, a bracket, a run of the delimiter
+_CLOSER_SCAN_RE = {mark: re.compile(rf"[\n`\[]|{re.escape(mark)}+") for mark in "*_"}
+_PAREN_RE = re.compile(r"[()]")
 
 # Per header level 1-6; the top two carry color so ## and ### differ on sight.
 _HEADER_STYLES = (ui.BOLD + ui.CYAN, ui.BOLD + ui.CYAN, ui.BOLD, ui.BOLD, ui.BOLD, ui.BOLD)
@@ -72,7 +81,7 @@ def _visible_len(text: str) -> int:
 
 
 def _ansi_state(text: str) -> str:
-    """The styling still in effect after text, which a wrapped cell reopens on each line since the column border resets it."""
+    """The styling still in effect after text, which a wrapped cell ends with each of its lines and reopens on the next."""
     state: list[str] = []
     for seq in _ANSI_RE.findall(text):
         if seq == ui.RESET:
@@ -80,6 +89,37 @@ def _ansi_state(text: str) -> str:
         else:
             state.append(seq)
     return "".join(state)
+
+
+def _indent(line: str, limit: int | None = None) -> tuple[int, int]:
+    """A line's leading blanks as (characters, columns), counted no further than the character that reaches limit."""
+    columns = 0
+    for chars, ch in enumerate(line):
+        if ch not in _BLANK or (limit is not None and columns >= limit):
+            return chars, columns
+        columns += _TAB_STOP - columns % _TAB_STOP if ch == "\t" else 1
+    return len(line), columns
+
+
+def _brackets(buf: str, start: int, final: bool) -> tuple[int, int] | None:
+    """Where the label of the '[' at start ends and where the text goes on, past a destination's balanced parentheses; None while the line may still change either."""
+    newline = buf.find("\n", start)
+    line_end = newline if newline >= 0 else len(buf)
+    label_end = buf.find("]", start, line_end)
+    after = label_end + 1
+    if label_end < 0:
+        label_end = after = start + 1  # never closed, it is a character like any other
+    elif after < len(buf) and buf[after] != "(":
+        return label_end, after
+    else:
+        depth = 0
+        for paren in _PAREN_RE.finditer(buf, after, line_end):
+            depth += 1 if paren.group() == "(" else -1
+            if not depth:
+                return label_end, paren.end()
+        after = line_end
+    return (label_end, after) if newline >= 0 or final else None
+
 
 def _is_punct(ch: str) -> bool:
     """Flanking's punctuation class: neither alphanumeric nor space; "" (the end of the text) is neither."""
@@ -97,8 +137,54 @@ def _flanking(prev: str, nxt: str) -> tuple[bool, bool]:
     return left, right
 
 
-# Link capture phases.
-_LINK_NONE, _LINK_LABEL, _LINK_URL = 0, 1, 2
+def _opens(mark: str, prev: str, nxt: str) -> bool:
+    """Whether a mark between these characters may open emphasis: a lone star only where a word starts, an underscore never inside one."""
+    left, right = _flanking(prev, nxt)
+    if mark == "_":
+        return left and (not right or _is_punct(prev))
+    return left and (mark == "**" or prev.isspace() or prev in "([{'\"-")
+
+
+def _closes(mark: str, run: int, prev: str, nxt: str) -> bool:
+    """Whether a run that long between these characters holds a closer of mark: pairs go first, so only an odd run has a lone star."""
+    left, right = _flanking(prev, nxt)
+    if mark == "_":
+        return run == 1 and right and (not left or _is_punct(nxt))
+    return right and (run >= 2 if mark == "**" else run % 2 == 1)
+
+
+def _runs(buf: str, start: int, ch: str, final: bool) -> Iterator[tuple[int, int]]:
+    """Each run of ch left on the line, as (start, end), but for those in a code span, a label or a destination, which close nothing outside it."""
+    in_code = False
+    pos = start
+    while found := _CLOSER_SCAN_RE[ch].search(buf, pos):
+        pos = found.end()
+        match found.group():
+            case "\n":
+                return
+            case "`":
+                in_code = not in_code
+            case _ if in_code:
+                pass
+            case "[":
+                ends = _brackets(buf, found.start(), final)
+                if ends is None:
+                    return
+                pos = ends[1]
+            case _:
+                yield found.span()
+
+
+def _closer_follows(buf: str, start: int, mark: str, final: bool) -> bool | None:
+    """Whether a run from start on closes mark before the line ends; None while only the rest of the line can tell."""
+    for at, end in _runs(buf, start, mark[0], final):
+        if end == len(buf) and not final:
+            return None  # the run, and the character judging it, may still grow
+        if _closes(mark, end - at, buf[at - 1], buf[end:end + 1]):
+            return True
+        if mark == "_" and not any(ch.isspace() for ch in buf[start:at]):
+            return False  # snake_case: the opener belongs to the identifier
+    return False if final or buf.find("\n", start) >= 0 else None
 
 
 class MarkdownStream:
@@ -114,27 +200,27 @@ class MarkdownStream:
         self._fence_char = ""
         self._fence_len = 0
         self._fence_indent = 0
-        self._bold = False
-        self._italic = False
-        self._italic_mark = ""  # the delimiter that opened it; only it may close it
+        # each holds the delimiter that opened it, since only that may close it
+        self._bold = ""
+        self._italic = ""
         self._code = False
         self._header = 0  # heading level, 0 outside one
         self._quote = False
-        self._prev = "\n"  # last visible character emitted
-        # link capture: [label](url) collapses to label, the url is dropped; an image's ![alt](src) to its alt text
-        self._link = _LINK_NONE
-        self._link_label = ""
-        self._link_bang = False
-        self._url_depth = 0
+        self._prev = "\n"  # the source character before the next one, which judges a delimiter
         # table capture: raw |-rows buffered until the block ends
         self._table: list[str] | None = None
         # citation capture: a split \ue200…\ue201 token held until it closes
         self._cite_hold = ""
-        # wrapping: visible column, this line's continuation indent, and the unplaced trailing word (raw text, visible width)
+        # wrapping: visible column, the one this row's text starts at, its continuation indent, and the unplaced trailing word (raw text, visible width)
         self._col = 0
+        self._row_start = 0
         self._hang = ""
         self._word = ""
         self._wordw = 0
+
+    def start_at(self, column: int) -> None:
+        """Counts the first row from column, behind what is already printed on it."""
+        self._col = column
 
     def feed(self, chunk: str) -> str:
         # untrusted model text: strip control bytes, then drop citation tokens
@@ -179,10 +265,6 @@ class MarkdownStream:
             out.append(self._drain(final=True))
         if self._table is not None:  # the stream ended inside a table
             self._emit_table(out)
-        if self._link == _LINK_LABEL:  # dangling "[label" was never a link
-            self._emit_bracketed(out, closed=False)
-        elif self._link == _LINK_URL:  # dangling "[label](url" without its close
-            self._emit_label(out, self._link_label)
         self._flush_word(out)
         if self._any_style():
             out.append(ui.RESET)
@@ -226,9 +308,11 @@ class MarkdownStream:
         self._prev = ch
         if self.width is None:
             out.append(ch)
-        else:
-            self._word += ch
-            self._wordw += ui.cell_width(ch)
+            return
+        if ui.breaks_before(ch):
+            self._flush_word(out)
+        self._word += ch
+        self._wordw += ui.cell_width(ch)
 
     def _emit_ansi(self, out: list[str], seq: str) -> None:
         """A zero-width styling sequence; travels with the current word."""
@@ -244,8 +328,8 @@ class MarkdownStream:
             out.append(" ")
             return
         self._flush_word(out)
-        # past the hang indent and strictly inside the width: at the edge the next word wraps anyway
-        if len(self._hang) < self._col < self.width:
+        # behind a word and strictly inside the width: at the edge the next word wraps anyway
+        if self._row_start < self._col < self.width:
             out.append(" ")
             self._col += 1
 
@@ -255,9 +339,7 @@ class MarkdownStream:
 
     def _emit_label(self, out: list[str], label: str) -> None:
         """A link label as the inline markdown it is, as both windows render it, placed by this line's wrapping."""
-        sub = MarkdownStream(self.color)
-        sub._line_start = False  # a label is mid-line content, as a table cell is
-        rendered = sub.feed(label) + sub.flush()
+        [rendered] = self._inline(label)
         styled = False
         pos = 0
         for seq in _ANSI_RE.finditer(rendered):
@@ -268,28 +350,17 @@ class MarkdownStream:
         if styled:
             self._emit_ansi(out, self._restyle())  # the label's own reset ended this line's style
 
-    def _emit_bracketed(self, out: list[str], closed: bool) -> None:
-        """Bracketed text that never became a link: its brackets as typed, what they hold as inline markdown."""
-        self._emit_plain(out, "![" if self._link_bang else "[")
-        self._emit_label(out, self._link_label)
-        if closed:
-            self._emit_plain(out, "]")
-        self._end_link()
-
-    def _end_link(self) -> None:
-        self._link, self._link_label, self._link_bang = _LINK_NONE, "", False
-
     def _flush_word(self, out: list[str]) -> None:
         if not self._word:
             return
         if (
             self.width is not None
             and not self._fence
-            and self._col > len(self._hang)
+            and self._col > self._row_start
             and self._col + self._wordw > self.width
         ):
             out.append("\n" + self._hang)
-            self._col = len(self._hang)
+            self._col = self._row_start = len(self._hang)
         out.append(self._word)
         self._col += self._wordw
         self._word = ""
@@ -309,20 +380,27 @@ class MarkdownStream:
                 break
         return "".join(out)
 
-    def _start_line(self, col: int, hang: str) -> None:
-        self._col = col
+    def _start_line(self, taken: int, hang: str) -> None:
+        self._col += taken
+        self._row_start = self._col
         self._hang = hang
         self._line_start = False
+
+    def _leave_prefix(self, out: list[str]) -> None:
+        """Starts a block whose rows must line up, a table or code, below the reply prefix instead of beside it."""
+        if self._col:
+            out.append("\n")
+            self._col = 0
 
     def _classify_line_start(self, out: list[str], final: bool):
         """Handles constructs that only exist at column 0; returns None to wait."""
         if self._fence:
             return self._in_fence(out, final)
         buf = self._buf
-        indent = len(buf) - len(buf.lstrip(" "))
-        if indent == len(buf) and not final:
-            return None  # only spaces so far; this line's marker may still follow
-        rest = buf[indent:]
+        blanks, indent = _indent(buf)
+        if blanks == len(buf) and not final:
+            return None  # only blanks so far; this line's marker may still follow
+        rest = buf[blanks:]
         window = rest[:_PREFIX_WINDOW]
         complete = len(rest) >= _PREFIX_WINDOW or "\n" in rest or final
 
@@ -393,7 +471,7 @@ class MarkdownStream:
         if nl < 0 and not final:
             return None
         line = self._buf if nl < 0 else self._buf[:nl]
-        if char == "`" and "`" in line[indent + run:]:
+        if char == "`" and "`" in line.lstrip(_BLANK)[run:]:
             return False
         self._buf = "" if nl < 0 else self._buf[nl + 1:]
         self._fence, self._fence_char, self._fence_len, self._fence_indent = True, char, run, indent
@@ -410,19 +488,20 @@ class MarkdownStream:
             self._buf = "" if nl < 0 else buf[nl + 1:]
             self._fence = False
             return True
-        # the opener's own indent scoped the block, so it is not part of the code
-        strip = min(self._fence_indent, len(line) - len(line.lstrip(" ")))
-        self._buf = buf[strip:]
-        glyph = _GUTTER if line[strip:] else _GUTTER.rstrip()  # no trailing space on a blank line
+        # the opener's own indent scoped the block, so it is not part of the code; what a tab reaches past it is
+        blanks, columns = _indent(line, self._fence_indent)
+        code = " " * (columns - self._fence_indent) + line[blanks:]
+        self._buf = code + buf[len(line):]
+        glyph = _GUTTER if code else _GUTTER.rstrip()  # no trailing space on a blank line
+        self._leave_prefix(out)
         out.append(" " * self._fence_indent + ui.RESET + ui.DIM + glyph + self._restyle())
         self._start_line(self._fence_indent + len(_GUTTER), "")
         return True
 
     def _closes_fence(self, line: str) -> bool:
-        """A closer is a run of the opener's character at least as long, with only spaces after; anything else is code."""
-        stripped = line.lstrip(" ")
-        run = len(stripped) - len(stripped.lstrip(self._fence_char))
-        return run >= self._fence_len and not stripped[run:].strip()
+        """A closer is a run of the opener's character at least as long, with only blanks after; anything else is code."""
+        stripped = line.strip(_BLANK)
+        return len(stripped) >= self._fence_len and not stripped.strip(self._fence_char)
 
     # -- tables: rows buffer until the block ends, then render aligned --
 
@@ -471,6 +550,7 @@ class MarkdownStream:
         if len(rows) < 2 or not _is_separator_row(rows[1]):
             self._replay_plain(out, lines)
             return
+        self._leave_prefix(out)
         aligns = [_alignment(cell) for cell in rows[1]]
         body = [rows[0], *rows[2:]]
         ncols = max(len(row) for row in body)
@@ -499,103 +579,67 @@ class MarkdownStream:
                         cell = " " * (pad // 2) + cell + " " * (pad - pad // 2)
                     elif i < ncols - 1:  # left: the last column needs no padding
                         cell = cell + " " * pad
-                    if r == 0:
-                        cell = ui.BOLD + cell + ui.RESET
+                    if r == 0:  # a span's own reset ends the header's bold too
+                        cell = ui.BOLD + cell.replace(ui.RESET, ui.RESET + ui.BOLD) + ui.RESET
                     cells.append(cell)
                 out.append(border.join(cells) + "\n")
             if r == 0:  # dim rule under the header row
                 out.append(ui.DIM + "─┼─".join("─" * w for w in widths) + ui.RESET + "\n")
-        self._prev = "\n"
 
     def _replay_plain(self, out: list[str], lines: list[str]) -> None:
         """|-lines that never formed a table render as the plain text they are."""
         for line in lines:
-            indent = len(line) - len(line.lstrip(" "))
+            blanks, indent = _indent(line)
             out.append(" " * indent)
             self._start_line(indent, " " * indent)
             pending = self._buf
-            self._buf = line[indent:] + "\n"
+            self._buf = line[blanks:] + "\n"
             self._consume_inline(out, final=False)
             self._buf = pending
 
     def _inline(self, text: str, width: int | None = None) -> list[str]:
-        """One cell's inline markdown as the lines it takes at that width, wrapped as prose is, each line reopening its style."""
+        """A cell's or a label's inline markdown as the lines it takes at that width, wrapped as prose is, each line opening and ending its own style."""
         sub = MarkdownStream(self.color, width)
-        sub._line_start = False  # cells are mid-line content, not line starts
+        sub._line_start = False  # both are mid-line content, not line starts
         rendered: list[str] = []
         carried = ""
         for line in (sub.feed(text) + sub.flush()).split("\n"):
-            rendered.append(carried + line)
-            carried = _ansi_state(rendered[-1])
+            styled = carried + line
+            carried = _ansi_state(styled)
+            rendered.append(styled + ui.RESET if carried else styled)
         return rendered
 
-    def _underscore_closes(self, buf: str, start: int, final: bool):
-        """Whether a lone '_' later on the line, outside code spans, closes emphasis opened before start, so identifiers keep theirs; None while unsure."""
-        n = len(buf)
-        j = start
-        in_first_word = True  # an underscore still inside it makes this a name
-        in_code = False
-        while j < n:
-            ch = buf[j]
-            if ch == "\n":
-                return False
-            if ch == "`":
-                in_code = not in_code
-                j += 1
-                continue
-            if ch.isspace():
-                in_first_word = False
-                j += 1
-                continue
-            if ch != "_" or in_code:
-                j += 1
-                continue
-            run = 1
-            while j + run < n and buf[j + run] == "_":
-                run += 1
-            if j + run >= n and not final:
-                return None
-            if run != 1:
-                if in_first_word:
-                    return False
-                j += run
-                continue
-            nxt = buf[j + 1] if j + 1 < n else ""
-            left, right = _flanking(buf[j - 1], nxt)
-            if right and (not left or _is_punct(nxt)):
-                return True
-            if in_first_word:
-                return False  # snake_case: the opener belongs to the identifier
-            j += 1
-        return False if final else None
-
-    def _star_closes(self, buf: str, start: int, final: bool, double: bool):
-        """Whether a right-flanking closer follows on the line outside code spans ('**' if double, else a lone '*'); None to wait."""
-        n = len(buf)
-        j = start
-        in_code = False
-        while j < n:
-            ch = buf[j]
-            if ch == "\n":
-                return False
-            if ch == "`":
-                in_code = not in_code
-                j += 1
-                continue
-            if ch != "*" or in_code:
-                j += 1
-                continue
-            run = 1
-            while j + run < n and buf[j + run] == "*":
-                run += 1
-            if j + run >= n and not final:
-                return None  # the run, and the char judging it, may still grow
-            nxt = buf[j + run] if j + run < n else ""
-            # pairs go first, so an odd run's lone star is judged by the char before the run, as when its pairs emit no text
-            if (run >= 2 if double else run % 2) and _flanking(buf[j - 1], nxt)[1]:
-                return True
-            j += run
-        return False if final else None
+    def _emphasis(self, out: list[str], buf: str, at: int, final: bool) -> int | None:
+        """Turns the style of the delimiter at that index on or off, or emits it as text; returns where the text goes on, or None to wait."""
+        ch = buf[at]
+        end = at + 1
+        while buf.startswith(ch, end):
+            end += 1
+        if end == len(buf) and not final:
+            return None  # the run, and the character judging it, may still grow
+        run = end - at
+        if ch == "_" and run > 1:  # a __dunder__ run is an identifier here, never a marker
+            self._emit_plain(out, ch * run)
+            return end
+        mark = "**" if run > 1 else ch
+        prev, nxt = self._prev, buf[end:end + 1]
+        opened = self._bold if mark == "**" else self._italic
+        if opened:
+            turns: bool | None = opened == mark and _closes(mark, run, prev, nxt)
+        else:
+            turns = _opens(mark, prev, nxt) and _closer_follows(buf, end, mark, final)
+        if turns is None:
+            return None
+        if not turns:
+            self._emit_plain(out, mark)
+        else:
+            if mark == "**":
+                self._bold = "" if opened else mark
+            else:
+                self._italic = "" if opened else mark
+            self._emit_ansi(out, self._restyle())
+        self._prev = prev if run > len(mark) else ch  # the character before a run judges all of it
+        return at + len(mark)
 
     def _consume_inline(self, out: list[str], final: bool) -> bool:
         """Emits until the line ends or lookahead runs dry; False means wait."""
@@ -604,52 +648,12 @@ class MarkdownStream:
         i = 0
         while i < n:
             ch = buf[i]
-
-            # inside a [label](url): capture the label, then drop the url
-            if self._link == _LINK_LABEL:
-                if ch == "]":
-                    if i + 1 < n:
-                        if buf[i + 1] == "(":
-                            self._link, self._url_depth = _LINK_URL, 1
-                            i += 2
-                            continue
-                        self._emit_bracketed(out, closed=True)
-                        i += 1
-                        continue
-                    if final:
-                        self._emit_bracketed(out, closed=True)
-                        i += 1
-                        continue
-                    self._buf = buf[i:]  # need the char after ']' to decide
-                    return False
-                if ch == "\n":  # a label never spans lines; it was not a link
-                    self._emit_bracketed(out, closed=False)
-                else:
-                    self._link_label += ch
-                    i += 1
-                    continue
-            elif self._link == _LINK_URL:
-                if ch == "\n":  # unterminated url; keep the label, drop the rest
-                    self._emit_label(out, self._link_label)
-                    self._end_link()
-                else:
-                    if ch == "(":
-                        self._url_depth += 1
-                    elif ch == ")":
-                        self._url_depth -= 1
-                        if self._url_depth == 0:
-                            self._emit_label(out, self._link_label)
-                            self._end_link()
-                    i += 1
-                    continue
-
             if ch == "\n":
                 self._flush_word(out)
                 if self._any_style():
                     out.append(ui.RESET)
-                self._bold = self._italic = self._code = False
-                self._italic_mark = ""
-                self._header, self._quote = 0, False
+                self._bold = self._italic = ""
+                self._code, self._header, self._quote = False, 0, False
                 out.append("\n")
                 self._prev = "\n"
                 self._col, self._hang = 0, ""
@@ -658,105 +662,38 @@ class MarkdownStream:
                 return True
             if self._fence:
                 out.append(ch)  # verbatim, never wrapped
-                self._prev = ch
-                i += 1
-                continue
-            if ch == "!" and not self._code:
-                if i + 1 >= n and not final:
-                    self._buf = buf[i:]
-                    return False  # a '[' next would make it an image
-                if buf[i + 1:i + 2] == "[":
-                    self._link, self._link_label, self._link_bang = _LINK_LABEL, "", True
-                    i += 2
-                    continue
-            if ch == "[" and not self._code:
-                self._link, self._link_label = _LINK_LABEL, ""
                 i += 1
                 continue
             if ch == "`":
                 self._code = not self._code
                 self._emit_ansi(out, self._restyle())
+                self._prev = ch
                 i += 1
                 continue
-            if ch == "*" and not self._code:
-                run = 1
-                while i + run < n and buf[i + run] == "*":
-                    run += 1
-                if i + run >= n and not final:
+            if ch == "!" and not self._code and i + 1 >= n and not final:
+                self._buf = buf[i:]
+                return False  # a '[' next would make it an image
+            if not self._code and (ch == "[" or buf.startswith("![", i)):
+                label_start = buf.index("[", i) + 1
+                ends = _brackets(buf, label_start - 1, final)
+                if ends is None:
                     self._buf = buf[i:]
-                    return False  # the run, and the char judging it, may still grow
-                nxt = buf[i + run] if i + run < n else ""
-                left, right = _flanking(self._prev, nxt)
-                if run >= 2:  # pairs go first, each a ** that opens, closes or stays text
-                    if self._bold:
-                        if right:
-                            self._bold = False
-                            self._emit_ansi(out, self._restyle())
-                        else:
-                            self._emit_plain(out, "**")
-                        i += 2
-                        continue
-                    closes = self._star_closes(buf, i + run, final, True) if left else False
-                    if closes is None:
-                        self._buf = buf[i:]
-                        return False  # only the rest of the line can decide
-                    if closes:
-                        self._bold = True
-                        self._emit_ansi(out, self._restyle())
-                    else:
-                        self._emit_plain(out, "**")
-                    i += 2
-                    continue
-                if not self._italic and nxt and not nxt.isspace() and (
-                    self._prev.isspace() or self._prev in "([{'\"-"
-                ):
-                    closes = self._star_closes(buf, i + 1, final, False)
-                    if closes is None:
-                        self._buf = buf[i:]
-                        return False  # only the rest of the line can decide
-                    if closes:
-                        self._italic, self._italic_mark = True, "*"
-                        self._emit_ansi(out, self._restyle())
-                        i += 1
-                        continue
-                if self._italic_mark == "*" and right:
-                    self._italic, self._italic_mark = False, ""
-                    self._emit_ansi(out, self._restyle())
-                    i += 1
-                    continue
-                self._emit_char(out, "*")
-                i += 1
+                    return False
+                label_end, after = ends
+                # with a destination a link shows as its label and an image as its alt text; without, the brackets are text
+                linked = after > label_end + 1
+                self._emit_plain(out, "" if linked else buf[i:label_start])
+                self._emit_label(out, buf[label_start:label_end])
+                self._emit_plain(out, "" if linked else buf[label_end:after])
+                self._prev = buf[after - 1]
+                i = after
                 continue
-            if ch == "_" and not self._code:
-                run = 1
-                while i + run < n and buf[i + run] == "_":
-                    run += 1
-                if i + run >= n and not final:
+            if ch in "*_" and not self._code:
+                goes_on = self._emphasis(out, buf, i, final)
+                if goes_on is None:
                     self._buf = buf[i:]
-                    return False  # the run, and the char judging it, may still grow
-                if run != 1:  # a __dunder__ run is an identifier here, never a marker
-                    self._emit_plain(out, "_" * run)
-                    i += run
-                    continue
-                nxt = buf[i + 1] if i + 1 < n else ""
-                left, right = _flanking(self._prev, nxt)
-                if self._italic_mark == "_" and right and (not left or _is_punct(nxt)):
-                    self._italic, self._italic_mark = False, ""
-                    self._emit_ansi(out, self._restyle())
-                    i += 1
-                    continue
-                if not self._italic and left and (not right or _is_punct(self._prev)):
-                    closes = self._underscore_closes(buf, i + 1, final)
-                    if closes is None:
-                        self._buf = buf[i:]
-                        return False  # only the rest of the line can decide
-                    if closes:
-                        self._italic, self._italic_mark = True, "_"
-                        self._emit_ansi(out, self._restyle())
-                        i += 1
-                        continue
-                self._emit_char(out, "_")
-                i += 1
+                    return False
+                i = goes_on
                 continue
             if ch == " ":
                 self._emit_space(out)

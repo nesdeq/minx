@@ -126,7 +126,6 @@ public struct StateSnapshot: Equatable, Sendable {
     public var autoCompactThreshold = 0.0
     public var memoryDir = ""
     public var memoryUser: String?
-    public var memoryDigest: String?
     public var usertools = true
     public var userTools: [String] = []
     public var historyItems = 0
@@ -173,7 +172,6 @@ public struct StateSnapshot: Equatable, Sendable {
         autoCompactThreshold = value["auto_compact_threshold"]?.double ?? 0
         memoryDir = value["memory_dir"]?.string ?? ""
         memoryUser = value["memory_user"]?.string
-        memoryDigest = value["memory_digest"]?.string
         usertools = value["usertools"]?.bool ?? true
         userTools = value["user_tools"]?.strings ?? []
         historyItems = value["history_items"]?.int ?? 0
@@ -196,10 +194,9 @@ public struct StateSnapshot: Equatable, Sendable {
     }
 }
 
-public struct Citation: Equatable, Identifiable, Sendable {
+public struct Citation: Equatable, Sendable {
     public let url: String
     public let title: String
-    public var id: String { url }
 
     public init(url: String, title: String) {
         self.url = url
@@ -306,6 +303,9 @@ public extension MinxEvent {
     static func cardText(_ body: String) -> String {
         body.hasSuffix("\n") ? String(body.dropLast()) : body
     }
+
+    /// The data of a query that failed, as the dialogs show it.
+    static func failure(_ data: JSONValue) -> String { "error: \(data.string ?? "failed")" }
 }
 
 /// A request to the bridge: a line to run, an answer to a gate, or a read-only query.

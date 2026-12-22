@@ -425,8 +425,13 @@ class MainWindow(Adw.ApplicationWindow):
             self.toast(text)
             return
         self.chat.out(kind, text)
-        if self._jobs is not None and kind == "status":
+        if kind != "status":
+            return
+        # a job's end and a background save each arrive as a status line, with no idle after it
+        if self._jobs is not None:
             self._jobs.refresh()
+        if self._memory is not None:
+            self._memory.refresh_stored()
 
     def _ev_reply(self, _event: dict) -> None:
         self.chat.reply()

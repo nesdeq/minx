@@ -47,6 +47,13 @@ def test_the_memory_policy_can_be_replaced_or_dropped():
     assert text.startswith(s.instructions + " Your working directory") and "persistent memory" not in text
 
 
+def test_instructions_from_a_file_that_is_not_utf8_still_encode():
+    # argv hands over a byte UTF-8 cannot read as a lone surrogate, which would fail every request
+    s = Settings()
+    s.instructions = "Caf\udce9 only."
+    assert engine.instructions(s).startswith("Caf? only.")
+
+
 def test_default_instructions_carry_every_reasoning_module_numbered():
     text = engine.build_request(Settings(), [])["instructions"]
     assert len(_REASONING_MODULES) == 39
