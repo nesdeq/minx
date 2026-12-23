@@ -259,8 +259,9 @@ everything else becomes a user message item and enters
    those as `pending` until a response carries no work, or until it says
    something and every call in it is a client tool flagged `terminal`
    (`clienttools.ends_turn`): their outputs then join the history and the turn
-   ends with no request answering them. A response of terminal calls alone
-   loops back like any tool round, so the model speaks after them.
+   ends with no request answering them. A response of terminal calls alone, or
+   one with no text after its last hosted call (`engine._last_words`), loops
+   back like any tool round, so the model speaks after them.
 5. **Settle.** On the clean exit: post-turn memory extraction fires in the
    background (`memory.auto_add`, with the turn's first user text and the
    final response's reply), and ephemeral tool outputs (fetch_news, and client

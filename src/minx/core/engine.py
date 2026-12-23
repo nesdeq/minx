@@ -277,10 +277,10 @@ def _create(client, request: dict, ctx: events.StreamContext):
         raise
 
 
-def _reply_text(final) -> str:
-    """The reply as the user read it, messages a blank line apart, where output_text runs them together."""
+def _reply_text(output: list) -> str:
+    """The reply in output items as the user read it, messages a blank line apart, where output_text runs them together."""
     texts = []
-    for item in final.output:
+    for item in output:
         if getattr(item, "type", None) != "message":
             continue
         text = "".join(
@@ -291,6 +291,13 @@ def _reply_text(final) -> str:
         if text:
             texts.append(text)
     return "\n\n".join(texts)
+
+
+def _last_words(output: list, settings: Settings) -> str:
+    """What a response says after its last hosted call: text before one cannot tell what the call found."""
+    kinds = [toolkit.call_kind(item, settings) for item in output]
+    hosted = [i for i, kind in enumerate(kinds) if kind is not None and kind[1] == "hosted"]
+    return _reply_text(output[hosted[-1] + 1 :] if hosted else output)
 
 
 def _exchange(repl: Repl, ctx: events.StreamContext, pending: list[dict], tool_round: bool):
@@ -336,7 +343,7 @@ def _book(repl: Repl, ctx: events.StreamContext, pending: list[dict], final) -> 
         repl.last_context_tokens = final.usage.total_tokens
     if final.status == "completed":
         repl.state.commit(pending, final)
-    reply = _reply_text(final)
+    reply = _reply_text(final.output)
     if reply:
         repl.transcript.append(("minx", reply))
     ui.print_citations(ctx.citations)
@@ -426,8 +433,8 @@ def run_turn(repl: Repl, pending: list[dict]) -> bool:
                 pending = []
                 tool_round = True
                 executors.execute_all(work, settings, pending)
-                # a response of calls alone has said nothing yet: the model speaks after them
-                if not (reply and clienttools.ends_turn(work, settings)):
+                # calls alone, or text before a hosted call's result, leave the answer unsaid: the model speaks after them
+                if not (_last_words(final.output, settings) and clienttools.ends_turn(work, settings)):
                     continue
                 # terminal calls: their outputs close the turn, and no request answers them
                 state.history.extend(pending)

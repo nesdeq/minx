@@ -648,6 +648,42 @@ def test_terminal_calls_with_no_reply_yet_let_the_model_speak_after_them(monkeyp
     assert repl.state.history[-1]["type"] == "message"
 
 
+def test_a_terminal_call_after_an_unanswered_hosted_call_lets_the_model_tell_what_it_found(monkeypatch):
+    from minx.tools import clienttools
+
+    added = []
+    monkeypatch.setattr(memory, "auto_add", lambda user, reply: added.append((user, reply)))
+    monkeypatch.setattr(clienttools, "ask", lambda name, args: "done")
+    search = _Item({"type": "web_search_call", "id": "ws1"})
+    for output in (
+        [_message("One moment."), search, _client_call("perform", "p1")],
+        [_message("One moment."), _client_call("perform", "p1"), search],
+        [search, _message("Half of it."), _Item({"type": "web_search_call", "id": "ws2"}), _client_call("perform", "p1")],
+    ):
+        added.clear()
+        repl = _repl(script=[
+            _Stream(_completed_events(output=output)),
+            _Stream(_completed_events(output=[_message("It rains.", "m2")])),
+        ], client_tools=[_client_tool("perform", terminal=True)])
+        assert engine.run_turn(repl, list(PENDING)) is True
+        assert len(repl.client.responses.calls) == 2  # ended here, the search's answer would never be said
+        assert added == [("hi", "It rains.")]
+
+
+def test_a_terminal_call_beside_a_hosted_call_already_answered_ends_the_turn(monkeypatch):
+    from minx.tools import clienttools
+
+    monkeypatch.setattr(clienttools, "ask", lambda name, args: "done")
+    search = _Item({"type": "web_search_call", "id": "ws1"})
+    for output in (
+        [_message("One moment."), search, _message("It rains.", "m2"), _client_call("perform", "p1")],
+        [search, _client_call("perform", "p1"), _message("It rains.", "m2")],
+    ):
+        repl = _repl(script=[_Stream(_completed_events(output=output))], client_tools=[_client_tool("perform", terminal=True)])
+        assert engine.run_turn(repl, list(PENDING)) is True
+        assert len(repl.client.responses.calls) == 1
+
+
 def test_a_terminal_call_beside_any_other_call_lets_the_model_answer_them(monkeypatch):
     from minx.tools import clienttools
 

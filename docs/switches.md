@@ -110,8 +110,9 @@ takes it, plus two optional flags that are never sent:
 - `terminal` (default `false`): when a response says something and every call
   in it is to a terminal tool, their outputs join the history and the turn ends
   without another request; memory's extraction still runs on the turn's reply.
-  A response of calls alone gets the next request as any tool round does, so
-  the model speaks after them.
+  A response of calls alone, or one that says nothing after its last hosted
+  call (a web search among them), gets the next request as any tool round
+  does, so the model speaks after them.
 - `ephemeral` (default `false`): the call's output leaves the history once the
   turn ends cleanly, as `fetch_news`'s does.
 
