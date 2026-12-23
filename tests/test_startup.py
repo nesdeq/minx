@@ -27,6 +27,7 @@ def harness(tmp_path, monkeypatch):
 
     client = SimpleNamespace(models=SimpleNamespace(retrieve=lambda model: None))
     monkeypatch.setattr(cli, "OpenAI", lambda: client)
+    monkeypatch.setattr(cli.connection, "Connection", lambda client: ("open to", client))
     monkeypatch.setattr(memory, "configure", seen.configured.append)
     monkeypatch.setattr(memory, "digest", lambda: "- a durable fact")
     monkeypatch.setattr(memory, "set_digest_listener", seen.listeners.append)
@@ -49,6 +50,7 @@ def harness(tmp_path, monkeypatch):
 
     def loop(repl):
         seen.loops += 1
+        seen.connection = repl.connection
         repl.usage.add(None, repl.settings.model, 0, 0)
 
     monkeypatch.setattr(cli, "_repl_loop", loop)
@@ -77,6 +79,7 @@ def test_prompt_runs_one_turn_and_never_enters_the_repl(harness, capsys):
     repl, items = harness.turns[0]
     assert items == [{"role": "user", "content": "how many moons"}]
     assert repl.transcript == [("you", "how many moons")]
+    assert repl.connection is None  # one request gains nothing by a connection held open
     assert harness.flushes == 1  # retention drained before exit
     assert "/help" not in capsys.readouterr().out  # no banner on a one-shot
 
@@ -190,6 +193,7 @@ def test_saved_auto_is_said_at_startup(harness, tmp_path, capsys):
 def test_repl_path_banners_loops_and_reports_the_session(harness, capsys):
     cli.main([])
     assert harness.loops == 1
+    assert harness.connection == ("open to", harness.client)
     assert harness.flushes == 1
     out = capsys.readouterr().out
     assert "minx" in out and "stateless" in out and "/help" in out

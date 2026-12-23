@@ -82,7 +82,7 @@ state is `~/.minx/`. everything minx produces lands in `~/.minx/output/<yyyymmdd
 - **a real shell, asked first.** shell, python and `apply_patch` run on your machine, each call shown in full before it runs. `b` at the shell gate sends the command to the background as a job.
 - **tools it writes itself.** when a capability is missing the model writes the tool, you read the code and approve it once, and it is callable from then on.
 - **the rest is wired.** web search with the sources printed, image generation and rss news are on. code interpreter, file search, remote mcp and programmatic tool calling are off until you turn them on.
-- **stateless.** every request carries `store: false` and the whole conversation. no response is kept at openai.
+- **stateless.** every request carries `store: false`, and minx alone keeps the conversation. a session holds one connection open to the api and sends over it only what is new; without one, each request carries the whole conversation over http.
 - **one harness, four faces.** both windows run the same minx in a child process, so every switch, slash command and gate works everywhere. `minx --bridge` hands a program that same protocol on stdin and stdout, plus tools of its own that it answers, typed events for each tool call, an interrupt, and the session's cost as numbers.
 
 ## what asks and what does not

@@ -16,6 +16,7 @@ from openai import APIError, APIStatusError
 
 from minx import memory, ui
 from minx.core import content, events, stores, toolkit
+from minx.core.connection import Connection
 from minx.core.conversation import (
     SessionUsage,
     StatelessState,
@@ -47,6 +48,7 @@ class Repl:
     compact_pending: bool = False  # set by a mid-turn overflow; forces compaction between turns
     saved: Saved | None = None  # where slash commands save settings; None keeps them to this session
     ephemeral_ids: set[str] = field(default_factory=set)  # call ids of ephemeral outputs the next clean finish evicts
+    connection: Connection | None = None  # carries the turns' requests; None sends each over HTTP
 
 
 def instructions(settings: Settings) -> str:
@@ -105,7 +107,7 @@ def build_request(settings: Settings, input_items: list[dict], tool_round: bool 
         req["tool_choice"] = settings.tool_choice
     if tools:
         req["tools"] = tools
-    req["store"] = False  # stateless only: nothing is kept at OpenAI, every call resends the history
+    req["store"] = False  # stateless only: nothing is stored at OpenAI, every request holds the whole history
     req["stream"] = True
     return req
 
@@ -267,11 +269,11 @@ def _blamed(error: object, held: int, new: int) -> set[int]:
     return set()
 
 
-def _create(client, request: dict, ctx: events.StreamContext):
+def _create(repl: Repl, request: dict, ctx: events.StreamContext):
     """Sends the request under the stall watchdog, which render_stream takes over once a stream exists."""
     events.start_watchdog(ctx)
     try:
-        return client.responses.create(**request)
+        return (repl.connection or repl.client.responses).create(**request)
     except BaseException:
         events.stop_watchdog(ctx)
         raise
@@ -305,7 +307,7 @@ def _exchange(repl: Repl, ctx: events.StreamContext, pending: list[dict], tool_r
     request = build_request(repl.settings, repl.state.build_input(pending), tool_round)
     _log(repl, "request", request)
     try:
-        stream = _create(repl.client, request, ctx)
+        stream = _create(repl, request, ctx)
     except APIStatusError as exc:
         ctx.error = exc  # shown by _after_refusal, unless a compaction answers it
         return None

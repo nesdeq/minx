@@ -37,10 +37,11 @@ Five decisions define the architecture; every module serves at least one:
    or `/system` never edits the history, which on gpt-6.2 would also drop
    every reasoning item after the edit. An edit inside the history still
    does: evicting an ephemeral output drops the reasoning that followed it.
-2. **Stateless only.** Every request carries `store: false` and the full
-   item history, reasoning items included (encrypted passback). No response
-   is kept at OpenAI for minx to fetch later. One threading model, no
-   switches.
+2. **Stateless only.** Every request carries `store: false` and stands on the
+   full item history, reasoning items included (encrypted passback). HTTP sends
+   all of it; the open connection sends what the API does not hold on it yet.
+   No response is kept at OpenAI for minx to fetch later. One threading model,
+   no switches.
 3. **Memory is mem0+auto, ride or die.** One embedded-Qdrant store, always
    on, auto-extraction always on, no fallback. A store that cannot open, or
    opens without its lemmas, entity links or keyword search, fails startup
@@ -75,6 +76,7 @@ src/minx/
 ├── ui.py            terminal rendering: colors, line-start tracking, approval prompts, control reveal
 ├── core/
 │   ├── engine.py        instructions, build_request, and the send -> render -> execute turn loop
+│   ├── connection.py    the open connection to the Responses API, with HTTP for what it does not serve
 │   ├── conversation.py  StatelessState (history, commit, eviction) + SessionUsage
 │   ├── events.py        streaming event dispatch, stall watchdog
 │   ├── markdown.py      incremental markdown -> ANSI renderer (streaming-safe)
@@ -129,8 +131,8 @@ through `content.claim` (the first free numbered name, taken in one exclusive
 open) or `content.created` (the same, removed again if the write fails); a
 patch, a user tool and `settings.json` are written whole in their place, through
 `content.write_atomic`. `core/engine.py` is the hub: it reaches events,
-conversation, toolkit, stores, executors, memory, usertools and clienttools,
-and none of them reach back. `tools/clienttools.py` sits above usertools,
+connection, conversation, toolkit, stores, executors, memory, usertools and
+clienttools, and none of them reach back. `tools/clienttools.py` sits above usertools,
 whose strict-form check and built-in names it reuses; usertools learns the
 names the client holds from `cli`, at `configure`, so the two never import
 each other both ways. `commands.py` sits above the engine, `cli.py` above both, and
@@ -231,9 +233,12 @@ everything else becomes a user message item and enters
    `tool_choice: required` binds the turn's first request only; after a tool
    round the next request goes without it, as the Agents SDK's
    `reset_tool_choice` does, so a forced turn can end.
-2. **Send and render.** The stall watchdog starts, then
-   `client.responses.create(**request)` streams; the wait for response
-   headers is silence too. `events.render_stream` dispatches semantic events:
+2. **Send and render.** The stall watchdog starts, then the request streams:
+   through `Repl.connection`, the WebSocket `cli` opens before the first
+   prompt, or through `client.responses.create` over HTTP in a `--prompt` run,
+   while no connection stands, and for a request the connection refused. The
+   wait for the first event is silence too. `events.render_stream` dispatches
+   semantic events:
    text deltas through the `markdown` renderer, reasoning summaries dim (when
    enabled), tool progress as status lines, images to disk as their item
    completes, citations collected. The final Response object arrives on the
@@ -292,8 +297,8 @@ everything else becomes a user message item and enters
    - A history too large for its own compaction is compacted with the outputs
      of its last tool round withheld (`compact_history`, for `/compact` too).
 
-Ctrl+C mid-stream closes the SSE connection and ends the turn, which is then
-preserved like any other aborted turn; in `calc`, `run_python` or a user tool
+Ctrl+C mid-stream closes the connection the response came over and ends the
+turn, which is then preserved like any other aborted turn; in `calc`, `run_python` or a user tool
 it also ends the child, with everything the child started; mid-shell it kills
 only that command, reports the interrupt to the model, and skips the call's
 remaining commands. A bridge client's `interrupt` op ends the turn the same way and,
@@ -832,6 +837,11 @@ enforces and any change must keep:
   identical across turns, tools in TOOL_KEYS order, rivals never coexist.
 - **The request** (`test_engine.py`): each setting reaches the wire under the
   API's name and only when set, and the instructions carry what they promise.
+- **The open connection** (`test_connection.py`): a request over it carries only
+  what the API does not hold, and the whole history once that was edited; what it
+  gives no response to goes over HTTP and is never asked twice once a response
+  began; a response left before its end is never read as the next one's; a
+  connection that will not open is told once.
 - **Exit paths** (`test_run_turn.py`, `test_autocompact.py`): every way a
   turn dies leaves history free of unanswered tool calls (interrupt stubs
   answer them) while keeping the turn's context and every output that
@@ -997,6 +1007,12 @@ XCTest ships with Xcode, and the Command Line Tools are all minx asks for.
   transport's own error or wrapped in `APIConnectionError` depends on the SDK
   release, and `test_run_turn` pins the `httpx2` family: a test built on the
   legacy one passes against a handler that catches nothing.
+- The open connection carries one response at a time and the API closes it
+  after 60 minutes. A response left before its end would go on arriving in the
+  next one's place, so `Connection.reopen` drops the socket and opens another
+  in the background. `Connection._held` is a copy of the history the API holds
+  there: once an eviction or a compaction has changed the thread, the next
+  request no longer extends it and goes whole.
 - The SDK encodes a request as strict UTF-8, so one lone surrogate in the
   history fails it and every request after it. A program's JSON can carry one,
   and Python makes one of an argv or file-name byte that is not UTF-8, so
@@ -1116,7 +1132,8 @@ Which OpenAI capabilities minx wires; the API itself is documented in
 | `truncation`, `metadata` | not wired: truncation drops items off the front of a thread minx owns and compacts itself, and metadata is inert under `store: false` | engine.py |
 | `stream_options.include_obfuscation` | not wired: setting it false trades a side-channel mitigation for bandwidth, which a local CLI does not need | engine.py |
 | Structured outputs | used by `/save` to name a reply (a strict `json_schema` text format); `responses.parse` is not used | commands.py |
-| Background mode, WebSocket, prompt templates | not wired | docu_openai.md section 3 |
+| WebSocket mode | wired for every turn of a session, one response at a time, no lanes and no steering; HTTP beneath it | connection.py |
+| Background mode, prompt templates | not wired | docu_openai.md section 3 |
 | Computer use, tool_search, skills | not wired | docu_openai.md sections 7.10, 7.11, 7.13 |
 | Images/Audio/Realtime/Evals/Admin APIs | not wired | docu_openai.md section 10 |
 

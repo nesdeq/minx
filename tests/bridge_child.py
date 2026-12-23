@@ -8,6 +8,9 @@ import sys
 import threading
 from types import SimpleNamespace
 
+import httpx2
+from openai import APIConnectionError
+
 from minx import cli, launch, memory
 
 
@@ -62,6 +65,9 @@ class _Responses:
         with open(self._record, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(request, ensure_ascii=False) + "\n")
         return _Stream(self._script.pop(0))
+
+    def connect(self, **_options):
+        raise APIConnectionError(request=httpx2.Request("GET", "wss://api.openai.com/v1/responses"))
 
 
 def _noisy_open(_settings) -> None:

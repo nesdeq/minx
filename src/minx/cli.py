@@ -18,7 +18,7 @@ except ImportError:
 from openai import APIError, APIStatusError, OpenAI, OpenAIError
 
 from minx import __version__, commands, memory, saved, ui
-from minx.core import content, conversation, engine
+from minx.core import connection, content, conversation, engine
 from minx.settings import (
     AUTO_COMPACT_RANGE,
     CACHE_RETENTIONS,
@@ -464,6 +464,7 @@ def _session(args: argparse.Namespace, memory_dir: Path) -> None:
                 raise SystemExit(1)  # the finally flushes first; a script sees the turn did not finish
             return
 
+        repl.connection = connection.Connection(client)
         banner(repl)
         history_path = _init_readline(settings)
         _repl_loop(repl)
